@@ -1380,6 +1380,28 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
     | 分配之前先把数组部分摘掉，分配之后从留下的旧块复制 | P：`FailureLeavesTheTableAlone` | 通过 |
     | 不释放换下来的旧数组块 | G：`KeepsArrayAndNeverShrinks`（下一块同样大小的分配应该拿到它） | 通过 |
 
+    重新得到这张表的办法：把 `internal/crescent/rawtable.go` 复制一份，按下面的说明改 `growArray`，用 `go test -overlay` 换上去
+    （overlay 文件是 `{"Replace": {"<rawtable.go 的绝对路径>": "<改过的副本>"}}`），执行
+
+    ```
+    go test -overlay <overlay 文件> ./internal/crescent/ ./test/api/ -run 'TestGrowArray|Preallocate|TestRawTable_ModelCheck' -count=1
+    go test -tags "wangshu_p3 wangshu_profile" -overlay <overlay 文件> ./test/api/ -run 'TestPreallocate_(CompiledAccessAfterwards|DuringCompiledLoop)' -count=1
+    go test -tags "wangshu_p4 wangshu_profile" -overlay <overlay 文件> ./test/api/ -run 'TestPreallocate_(CompiledAccessAfterwards|DuringCompiledLoop)' -count=1
+    ```
+
+    各行的改法：
+    - 换回修改前的 `alloc.go`：overlay 换的是 `internal/crescent/alloc.go`，内容取 `git show f6bf18d:internal/crescent/alloc.go`。
+    - 重建哈希部分：`growArray` 换成先把哈希部分里有值的条目收集起来（从最后一个节点往前，或者从第一个节点往后），把旧数组的值读出来，分配新数组和一块同样大小的节点块、
+      `lastfree` 设成节点数，推进 gen，释放两块旧的，再把收集的条目逐个 `rawSet` 回去。
+    - 什么都不做：函数开头直接返回。
+    - 不搬键：扫描哈希部分的循环里，去掉写数组格子和清节点值的两行。
+    - 搬了值但不清原节点：去掉 `st.nodeSetVal(t, i, value.Nil)`。
+    - 不推进 gen：去掉 `object.BumpGen(st.arena, t)`。
+    - 不复制旧数组：复制旧数组的循环不写新数组。
+    - 分配之前先把数组大小改成新值：在 `AllocTableArray` 之前加 `object.SetTableArray(st.arena, t, object.TableArrayRef(st.arena, t), nasize)`。
+    - 分配之前先把数组部分摘掉：在 `AllocTableArray` 之前记下旧数组块、执行 `object.SetTableArray(st.arena, t, 0, 0)`，复制时从记下的旧块读。
+    - 不释放旧数组块：去掉末尾的 `st.arena.Free`。
+
     几点说明：`growArray` 什么都不做时 `TestPreallocate_FixesQuadraticBuild` 仍然通过，它比较的是两个规模下每个元素耗时的比值，不预留时比值也在限内，
     所以它不能说明预留生效（[#374](https://github.com/Liam0205/wangshu/issues/374)）；说明预留生效的是直接看数组部分大小的测试。
     不推进 gen 在脚本层面看不出来，因为内联缓存命中时都检查节点的值，被搬走的键的节点没有值，本来就不会命中；推进 gen 是按 `rawtable.go` 文件头的约定做的
