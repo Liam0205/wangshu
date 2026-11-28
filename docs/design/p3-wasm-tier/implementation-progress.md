@@ -773,3 +773,4 @@ end
   | 去掉 `case bytecode.TFORLOOP` | `TestTiered_StepBudgetLineInGenericForBranches`、`TestTiered_ContextCancelLineInLoops` |
   | TFORLOOP 一支返回 `head`（TFORLOOP 自己）而不是 `head + 1` | `TestTiered_StepBudgetLineInGenericFor`、`…InGenericForBranches`、`TestTiered_ContextCancelLineInLoops` |
   | 最后一行返回 `head`（所有循环都取循环头） | `TestTiered_StepBudgetLineInWhileAndRepeat`、`TestTiered_ContextCancelLineInLoops` |
+- linux/arm64 上用 `qemu-aarch64` 执行过这六个测试，P3、P4 两种构建都通过。
