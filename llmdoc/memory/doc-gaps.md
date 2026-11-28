@@ -186,7 +186,7 @@
 
 - **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上要分配的执行大多失败** — `Program.Run` 返回
   `internal VM panic: arena: …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。分两种情况。
-  只是一次分配请求放不下时，失败的请求不占用 arena，State 可以照常接着用。arena 被循环占满之后，同一个 State 上的执行成不成功，
+  只是一次分配请求放不下时，失败的请求不占用 arena，这次失败不影响 State 之后的执行（存活量大的 State 另有下一条说的情况）。arena 被循环占满之后，同一个 State 上的执行成不成功，
   取决于它要不要新分配、空闲链表里有没有它要的那种大小的块：出错之前执行过、自己不分配的程序照常成功，要新分配的执行大多失败
   （第一次执行一个程序要加载，加载也要分配）；宿主调用 `Collect()` 只能让其中一部分恢复，哪些能恢复没有保证。
   两种情况的报错可以是同一段文字（`cannot grow to … bytes`），凭报错文字分不出来。README 只写了「超阈 fail-fast」，
