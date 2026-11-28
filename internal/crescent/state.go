@@ -980,7 +980,8 @@ func (st *State) SetCancelHook(fn func() error) {
 // CancelHookActive reports whether a cancellation callback is currently installed (diagnostics/tests).
 func (st *State) CancelHookActive() bool { return st.ctx.Load() != nil }
 
-// GCCollect triggers one full GC (used by collectgarbage("collect")).
+// GCCollect triggers one full GC (collectgarbage("collect") and ("step")). Like every
+// collection it switches automatic collection back on after a collectgarbage("stop").
 func (st *State) GCCollect() { st.gc.Collect() }
 
 // GCSetPause sets the collector's pause ratio in percent and returns the previous one
@@ -991,7 +992,8 @@ func (st *State) GCSetPause(percent int) int { return st.gc.SetPause(percent) }
 // (collectgarbage("setstepmul")). The value has no effect on this collector.
 func (st *State) GCSetStepMul(mul int) int { return st.gc.SetStepMul(mul) }
 
-// GCSetStopped pauses/resumes automatic GC (collectgarbage("stop"/"restart")).
+// GCSetStopped switches automatic GC off or on (collectgarbage("stop"/"restart")); the end
+// of a collection switches it on as well.
 func (st *State) GCSetStopped(on bool) { st.gc.SetStopped(on) }
 
 // getArgsBuf / putArgsBuf: the callHost argument buffer pool.
@@ -1052,7 +1054,8 @@ func (st *State) ArenaCapKB() float64 {
 // collectgarbage script call. Under short scripts / host-driven allocation,
 // calling it periodically keeps the arena's internal accounting bounded; the
 // backing shrinks only when it is more than twice the expected need (see
-// ArenaCapKB / arena.Compact).
+// ArenaCapKB / arena.Compact). If a script switched automatic collection off with
+// collectgarbage("stop"), this switches it back on, as lua_gc(L, LUA_GCCOLLECT, 0) does.
 func (st *State) Collect() {
 	st.gc.Collect()
 }

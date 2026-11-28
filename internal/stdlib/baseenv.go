@@ -35,9 +35,10 @@ func registerBaseEnv(st *crescent.State) {
 // baseFnCollectGarbage: collectgarbage([opt [, arg]]) (10 §4.6; 06 GC control).
 //
 // collect runs a full collection. count returns the arena bytes in use, in KB; the number is
-// this implementation's own and is not comparable with 5.1's. stop and restart switch automatic
-// collection off and on; unlike in 5.1, a collect or step after stop leaves it off, and restart
-// does not make the next allocation collect (#354). setpause sets the collector's pause ratio
+// this implementation's own and is not comparable with 5.1's. stop switches automatic
+// collection off until restart or the next collect or step, as in 5.1. After restart the
+// collector goes by the threshold it had, where 5.1 starts a cycle at the next allocation;
+// that is a difference in timing only. setpause sets the collector's pause ratio
 // and setstepmul stores a value the collector does not use; both return the previous value, as
 // lua_gc does. step runs a full collection (there is no incremental collector to step) and
 // returns true, where 5.1 returns whether the step finished a cycle.
