@@ -182,13 +182,14 @@
   固定现状。接上去要先定 #353（比例的口径），并核对升层代码里按常量写的深度检查。见
   [#356](https://github.com/Liam0205/wangshu/issues/356)。
 
-- **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上需要分配的执行都失败** — `Program.Run` 返回
+- **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上的执行大多失败** — `Program.Run` 返回
   `internal VM panic: arena: cannot grow …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。之后分两种情况：
-  单次请求超过上限（`string.rep` 要一个比上限大的字符串）不会把 arena 占满，State 可以照常接着用；arena 被循环占满之后，同一个 State 上凡是需要新分配的执行都失败
-  （第一次加载一个程序也要分配），宿主调用 `Collect()` 把占用降下来也不行，已经加载过、自己不分配的程序还能执行。README 只写了「超阈 fail-fast」，
+  单次请求超过上限（`string.rep` 要一个比上限大的字符串）不会把 arena 占满，State 可以照常接着用；arena 被循环占满之后，同一个 State 上的执行成不成功
+  取决于它要不要新分配、空闲链表里有没有它要的那种大小的块：实测会分配的脚本全部失败，每次重新编译再执行的 `return 1 + 1` 大多失败（8 次里成功 0 到 2 次），
+  已经加载过、自己不分配的程序大多成功；宿主调用 `Collect()` 把占用降下来之后，前两种仍然失败。README 只写了「超阈 fail-fast」，
   09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
   一行写的是「返 Lua 错误（可被 pcall 兜住）」，arena 的容量上限不是这样。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
-  各种情况的实测结果在 issue 里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
+  每种情况的实测结果在 issue 的表里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
   算阈值，官方按总字节数算，比例 `p` 大约相当于官方的 `p + 100`。
