@@ -196,6 +196,7 @@
   以上都是在主线程上量的。分配失败发生在协程里时（脚本自己在协程里分配，或者协程里的宿主函数分配），这个协程收不回，见 #377 的条目：
   单次请求放不下时每失败一次多占一份，循环在协程里占满 arena 时 `Collect()` 降不下占用。
   每种情况的实测结果在 issue 的表里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
+
 - **【未做，等维护者决定】回收器不会在 arena 到达上限之前先回收** — 回收的时机按上次回收以来新分配的字节数定（阈值是存活量乘以 pause 比例，
   默认下总量预计涨到存活量的 3 倍，见 #353），不看 arena 的上限；分配放不下时直接 panic，不回收。存活量占到上限的四分之一左右及以上时，
   反复执行一段会分配的脚本，可以回收的垃圾还在 arena 里就报到达上限，之后每次执行都失败，直到宿主调用 `Collect()`。
@@ -203,6 +204,19 @@
   宿主每次执行之后调用 `Collect()`、或者脚本开头先 `collectgarbage()`，100 次都成功；打开 `SetHostTriggeredCollect` 没有用（它检查的是同一个阈值）。
   官方 5.1.5 分配失败时同样不先回收（`lmem.c` 的 `luaM_realloc_` 直接抛 `LUA_ERRMEM`）。阈值要不要按上限封顶、还是在文档里写明上限要留出存活量 3 倍以上的空间，等维护者决定。
   见 [#378](https://github.com/Liam0205/wangshu/issues/378)。
+
+- **【未做，等维护者决定】arena 不搬移对象，空闲的小块散在中间时占用的范围降不下来** — 回收空出来的块，64 个字以内的各自回到按大小分类的
+  空闲链表、互不合并；更大的块与相邻的空闲大块合并，合并后正好在 `bump` 下面时 `bump` 才后退。存活量已经降下来的 State，只要顶上还有一个存活的对象、
+  或者空出来的都是小块，`bump` 就停在高处，需要一块链表里没有的大小时只能继续往上长。`Arena.Compact` 只在 `cap` 比需要的大很多时换一块小的底层内存，
+  不搬对象。要做的是带搬移的整理（搬对象、改写 GCRef）。上面两条里「`Collect()` 之后仍然失败」的那部分与它是同一件事。
+  见 [#12](https://github.com/Liam0205/wangshu/issues/12)。
+
+- **【未做，等维护者决定】P4 构建下 State 被回收后，它升层产生的可执行代码页不释放** — 已编译代码挂在每个 State 自己的 `Bridge` 上，
+  释放代码页的 `Dispose` 只有单元测试调用；State 没有公开的 `Close`，也没有 finalizer。长期复用 State 时没有影响，
+  反复创建并丢弃 State 的宿主每个 State 泄漏「升层的函数个数 × 至少一页」。`p2-bridge/05-p3-p4-interface.md` §6.1 写的「由 Program 持有、
+  Program 销毁时自动 Dispose」和 `p4-method-jit/05-system-pipeline.md` §2.1.3 的三个释放时机都没有实现。加公开的 `Close()`、
+  用 `runtime.AddCleanup` 自动释放、还是改成由 Program 持有，等维护者决定。见 [#328](https://github.com/Liam0205/wangshu/issues/328)。
+
 - **【未做，等维护者决定】Go panic 穿过协程之后，这个协程一直是 running，回收不掉** — `Resume` 进入协程之前把状态设成 running，
   改回去的那一步不在 defer 里；Go panic 穿过之后，`coroutine.status` 一直报 `running`，不能再 resume，`Collect()` 收不回它和它栈上引用的对象
   （空协程每次约 3.1 KB）。arena 没有被占满时，别的协程照常工作。panic 有两类来源。一类是宿主函数自己 panic。另一类是 arena 到达上限（#376），
