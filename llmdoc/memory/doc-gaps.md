@@ -19,7 +19,9 @@
 
 - **【未做，不影响结果】过时的注释、由过时说法而来的保守限制，和一处走不到内联路径的常量键** —
   `internal/gibbous/jit` 下 arm64 和 amd64 两边都有注释把已经启用的路径写成尚未启用，或者列出实际没有发出的检查（`arch_arm64.go`、`arm64/pj4_template.go`、
-  `amd64/emitter_pj4.go`、`compiler.go`、`peroptranslator` 的两个 emit 文件），另有一条让 arm64 编码函数在偏移放不下时 panic 的加固建议；位置清单在
+  `amd64/emitter_pj4.go`、`compiler.go`、`peroptranslator` 的两个 emit 文件）；`peroptranslator/emit_arm64.go` 里有两项检查都叫 Guard 4，
+  而 [[design-claims-vs-codebase-physics]] §2.1 引用了这个编号；`arm64/pj4_template.go` 有两处注释引用未入仓的路径；
+  另有一条让 arm64 编码函数在偏移放不下时 panic 的加固建议。位置清单在
   [#361](https://github.com/Liam0205/wangshu/issues/361) 的正文和评论里。P3 里「字符串常量在编译期是 Nil 占位」的说法已经不成立，由它而来的两处限制
   （函数里有装载字符串常量的 LOADK 就不升层、SETTABLE 写入字符串常量时走助手）可以去掉（[#365](https://github.com/Liam0205/wangshu/issues/365)）。
   P4 取常量键时不把 -0 换成 +0，常量键是 -0 的哈希访问永远走慢路径，结果正确（[#366](https://github.com/Liam0205/wangshu/issues/366)）。
@@ -183,11 +185,13 @@
   [#356](https://github.com/Liam0205/wangshu/issues/356)。
 
 - **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上的执行大多失败** — `Program.Run` 返回
-  `internal VM panic: arena: cannot grow …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。之后分两种情况：
-  单次请求超过上限（`string.rep` 要一个比上限大的字符串）不会把 arena 占满，State 可以照常接着用；arena 被循环占满之后，同一个 State 上的执行成不成功
+  `internal VM panic: arena: …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。分两种情况：
+  单次请求超过上限（`string.rep` 要一个比上限大的字符串，报 `allocation of … words exceeds max capacity`）不会把 arena 占满，State 可以照常接着用；
+  arena 被循环占满（报 `cannot grow to … bytes`）之后，同一个 State 上的执行成不成功
   取决于它要不要新分配、空闲链表里有没有它要的那种大小的块：实测会分配的脚本全部失败，每次重新编译再执行的 `return 1 + 1` 大多失败（8 次里成功 0 到 2 次），
   已经加载过、自己不分配的程序大多成功；宿主调用 `Collect()` 把占用降下来之后，前两种仍然失败。README 只写了「超阈 fail-fast」，
-  09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
+  09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去，同一节写的「Thread 标损坏、后续调用直接拒绝」
+  与实测也不符（出错之后同一个 State 上的调用照常进入执行）；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
   一行写的是「返 Lua 错误（可被 pcall 兜住）」，arena 的容量上限不是这样。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
   每种情况的实测结果在 issue 的表里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 
