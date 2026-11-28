@@ -97,4 +97,4 @@
   是第六轮审查员把 `growArray` 改成什么都不做的变异发现的：一个本该失败的旧测试照常通过。
 - [#376](https://github.com/Liam0205/wangshu/issues/376)：arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后，这个 State 上要分配的执行大多失败。
 - [#377](https://github.com/Liam0205/wangshu/issues/377)：Go panic 穿过协程之后（宿主函数 panic，或者脚本在协程里碰到 arena 上限），这个协程一直是 running，回收不掉。收尾的文档审查核对「分配失败之后 State 还能不能用」时发现的。
-- [#378](https://github.com/Liam0205/wangshu/issues/378)：回收器不会在 arena 到达上限之前先回收，存活量大的 State 反复执行会分配的脚本会一直失败。核对 #376 的实测表时发现的。
+- [#378](https://github.com/Liam0205/wangshu/issues/378)：回收器不会在 arena 到达上限之前先回收，常驻的数据加上脚本执行中途的存活量够大时，反复执行会分配的脚本会一直失败。核对 #376 的实测表时发现的。
