@@ -821,8 +821,8 @@ STW §7.3)。本文只列 opt 字符串 → 行为映射(对齐 Lua 5.1):
 | `"step"` | 跑一步增量 GC(arg = 步长 KB) | bool(是否完成一轮) | △ | **P1 只 full GC**(06 §8.3:无增量步长);P1 把 `step` 实现为「触发一次 full GC,返回 true」(语义近似,记口径) |
 | `"setpause"` | 设 GCPAUSE(arg = 百分比),返回旧值 | number(旧值) | △ | 06 §8.3 GCPAUSE(每个 State 从 200 开始);新值从下一次回收结束、计算下次触发阈值时起生效,与官方相同。返回值和参数转换与官方一致;**比例的含义不同**(见下面「`setpause` 的比例」) |
 | `"setstepmul"` | 设步长倍率,返回旧值 | number(旧值) | △ | P1 无增量,`setstepmul` 存值但不生效(记口径);默认 200 |
-| `"stop"` | 停止自动 GC | 0 | △ | P1:把 collector 的 `stopped` 置为 true(`SetStopped`),此后 `MaybeCollect` 直接返回,安全点不再回收(06 §8.2)。官方在 `stop` 之后的 `collectgarbage()` / `("step")` 会恢复自动回收,望舒要等 `restart`(存量缺陷 [#354](https://github.com/Liam0205/wangshu/issues/354)) |
-| `"restart"` | 重启自动 GC | 0 | ✅ | 把 `stopped` 置回 false。官方 `restart` 之后下一次分配就回收,望舒按原来的阈值继续,只是时机不同([#354](https://github.com/Liam0205/wangshu/issues/354)) |
+| `"stop"` | 停止自动 GC | 0 | ✅ | 把 collector 的 `stopped` 置为 true(`SetStopped`),此后 `MaybeCollect` 直接返回,安全点不再回收(06 §8.2)。与官方一样,停止状态持续到 `restart`,或者下一次 `collectgarbage()` / `("step")` 做完回收为止(见下面「`stop` 到什么时候为止」) |
+| `"restart"` | 重启自动 GC | 0 | ✅ | 把 `stopped` 置回 false。官方 `restart` 之后下一次分配就回收,望舒按原来的阈值继续,只是回收时机不同 |
 
 - **第二个参数**对所有 opt 都按官方的 `luaL_optint(L, 2, 0)` 读取：不给或给 nil 是 0，数字字符串可以，小数截断，超出 int 范围的按
   `double → lua_Integer → int` 收窄；给了又不是数字时报 `bad argument #2 ... (number expected, got X)`。所以 `collectgarbage("setpause")`
@@ -832,6 +832,11 @@ STW §7.3)。本文只列 opt 字符串 → 行为映射(对齐 Lua 5.1):
   截到 32 位之后也是 0，与 x86-64 相同；正方向溢出（`1e20`、`+inf`、`2^63`）得 `INT64_MAX`，截到 32 位是 -1，与 x86-64 不同
   （这是按指令语义推出来的，没有在 arm64 的官方解释器上实测）。望舒在所有平台上固定采用 x86-64 的结果，与 `string.char` 的做法相同
   （README 的「C 未定义行为」一行）。
+- **`stop` 到什么时候为止**：官方没有「停止」这个状态，`stop` 只是把触发阈值设成最大值；一轮完整回收结束、或者执行一次 `step`，阈值就重新算成正常值。
+  所以 `collectgarbage("stop")` 之后再调一次 `collectgarbage()` 或 `collectgarbage("step")`，自动回收就恢复了，不需要 `restart`；
+  `setpause`、`setstepmul`、`count` 不改阈值，停止状态保持。望舒的 collector 在每次回收的结尾清掉 `stopped`（[06](./06-memory-gc.md) §8.2），结果与官方相同；
+  宿主的 `State.Collect()` 走同一条路径，也会结束脚本留下的停止状态（官方的 `lua_gc(L, LUA_GCCOLLECT, 0)` 同样如此）。
+  `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用逐个与 `lua5.1` 比较。
 - **`setpause` 的比例**：望舒拿 `live × 比例 / 100` 与**上次回收以来新分配的字节数**比较（06 §8.3），官方拿它与**总字节数**比较
   （`lgc.c` 的 `setthreshold`）。所以望舒的比例 `p` 大约相当于官方的 `p + 100`：200 在官方是总量翻倍时回收，在望舒是总量到三倍时回收；
   100 在官方是回收刚结束就接着回收，在望舒是再分配与存活量一样多的字节之后回收。这是登记的
@@ -841,7 +846,7 @@ STW §7.3)。本文只列 opt 字符串 → 行为映射(对齐 Lua 5.1):
   （官方的 0 是几乎不停地回收）；负数与官方一样相当于极大的比例（官方把它当无符号数乘），实际效果是不再自动回收，与
   `collectgarbage("stop")` 能做到的事相同，arena 的容量上限照常生效。
 - **池化复用**：脚本设置的比例、`stop` / `restart` 的状态都留在 `State` 上，`ResetGlobalsToBaseline` 不恢复它们，下一个借用同一个
-  `State` 的脚本会沿用（[#353](https://github.com/Liam0205/wangshu/issues/353)）。
+  `State` 的脚本会沿用（[#353](https://github.com/Liam0205/wangshu/issues/353)）。其中停止状态在宿主调用 `State.Collect()` 之后结束，比例不会。
 - **`gcinfo()`**(5.1 遗留全局):= `collectgarbage("count")` 的旧形式,返回 KB 数(**整数**,5.1 `gcinfo` 返回
   int KB)。**5.1 有此函数**(已废弃但存在),P1 提供以求 5.1 完整(差分基准里 `gcinfo` 非 nil)。
 - **`"count"` 的差分问题**:返回的 KB 数 = arena 存活字节 / 1024,**与官方 Lua 的 C 堆字节数必然不同**(arena
@@ -2464,8 +2469,7 @@ stdlib 的 shadow stack 纪律(§3)漏 Pin 是**最难调的 bug 类**(06 §6.3:
 - **`collectgarbage` step/setstepmul 简化**(§4.6):P1 只 full GC(06 §8.3),`"step"` 近似为触发 full GC,
   `setstepmul` 存而不用。脚本依赖增量步进精确语义会微差,记口径。增量 GC 是 P3+。
 - **`collectgarbage` 的另外两处差异**（§4.6）：`setpause` 的比例含义与官方差 100，要不要改成官方的口径见
-  [#353](https://github.com/Liam0205/wangshu/issues/353)；`stop` 之后的 `collectgarbage()` / `("step")` 不恢复自动回收、`restart` 之后的回收时机
-  与官方不同，见 [#354](https://github.com/Liam0205/wangshu/issues/354)。
+  [#353](https://github.com/Liam0205/wangshu/issues/353)；`restart` 之后官方下一次分配就回收，望舒按原来的阈值继续，只是回收时机不同。
 - **`%q` / `%f`/`%g`/`%e` / pattern 的精确差分**(§5.2/§6.6):`%q` 转义集、format 浮点的 C printf 复刻细节
   (指数位数/尾零/inf-nan)、pattern 各构造的边角语义(空匹配推进、`%f` 边界、贪婪回溯顺序)、`matchDepth`
   上限与 `"pattern too complex"` 措辞——**全部待 12 差分核对**,本文给骨架不编造精确字节。

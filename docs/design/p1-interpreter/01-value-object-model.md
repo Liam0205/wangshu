@@ -237,7 +237,7 @@ nil 的节点里可回收的键改成 `LUA_TDEADKEY`（`removeentry`），不管
 `next(t, 已删除的键)` 的结果跟着变。对象键是在删除之前还是之后插入的都一样（`TestNextOnRemovedKey_ObjectKeysInsertedAfterwards`、
 `TestNextOnRemovedKey_ObjectKeyInsertedBeforehand`），后来把它删掉了也一样，它的节点还在原处。
 从来没有放过对象键（键一直只有字符串、数字和布尔值）、回收器又从来没有清掉过条目的表，删除之后的结果（写回、插入新键、`next`）不随回收时机变化；一直是强表的表属于这一种，
-没有条目被清掉的弱表也是（`TestRemovedStringKeysOfWeakValuedTable`，值都是数字）。回收器清掉过条目的表不一样：被清掉的条目也成了已删除的
+没有条目被清掉的弱表也是（`TestRemovedStringKeysOfWeakTables`，三种弱表模式，键都是字符串、值都是数字，弱表不清字符串）。回收器清掉过条目的表不一样：被清掉的条目也成了已删除的
 节点，之后插入的键是接管这样的节点、用掉空闲节点还是引起 rehash，取决于插入之前回收有没有发生，脚本删掉的键的节点会不会在 rehash 里
 被丢掉也就跟着变。官方也是这样（`TestDiff_InsertionsAfterClearedEntries` 固定同一段脚本加不加一次回收的两种结果，两边相同）。
 这样的表后来用 `setmetatable` 变成强表也还是不一样：被清掉的条目的节点带着回收器的标记，表变成强表之后下一次回收仍然不保活它的字符串键，

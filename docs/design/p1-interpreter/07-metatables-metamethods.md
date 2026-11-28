@@ -990,13 +990,21 @@ table t 的元表有 __mode 字段(字符串):
 - **weak key**(`"k"`):若某 entry 的**键**所指对象只被弱表引用,GC 回收键对象并移除 entry。典型用途:对象属性表(键是对象,对象消失则属性自动清)。
 - **weak kv**(`"kv"`):键**或**值任一被回收 ⇒ 移除 entry。
 
-**只有可回收类型(table/userdata/function/thread/string,tag ∈ [0xFFFB,0xFFFF])的键/值才受弱引用影响**。number/bool/nil/lightuserdata 是**值类型,不可回收**,作为弱键/弱值时**永不被「回收」**(它们一直「存活」,entry 不因它们被移除)。Lua 5.1 语义:弱表中以「不可回收值」为键/值的 entry 不会因弱性被清(除非另一侧弱且被回收)。
+**只有 table/userdata/function/thread 这四种对象作键/值时才受弱引用影响**。number/bool/nil/lightuserdata 是**值类型,不可回收**,作为弱键/弱值时**永不被「回收」**(它们一直「存活」,entry 不因它们被移除)。Lua 5.1 语义:弱表中以「不可回收值」为键/值的 entry 不会因弱性被清(除非另一侧弱且被回收)。
+
+**字符串虽然可回收，在弱表里也按值类型对待**：官方 `lgc.c` 的 `iscleared` 遇到字符串就把它标活并返回「不清」（原注释 `strings are 'values', so are never weak`）。
+所以弱的一侧是字符串的条目不会因为这个字符串被清掉，只被弱表引用的字符串也因此一直存活到条目因为另一侧被清掉、或者被脚本删掉为止。
+用弱值表缓存计算出来的字符串（`cache[key] = 拼接结果`）依赖这一点。望舒的做法见 [06](./06-memory-gc.md) §8.4 第 2 点。
 
 ### 13.2 `__mode` 何时读取、弱性何时确定
 
 - **`__mode` 在 GC 的 mark 阶段读取**:GC 标记一个 table 时,查其元表 `__mode`(`rawget(mt, "__mode")`)决定它是否弱表、哪侧弱。
 - **改 `__mode` 的时机**:Lua 5.1 允许运行期改 `__mode`(改元表的 `__mode` 字段)。但**弱性在「该表被 GC 标记的那一刻」确定**(读当时的 `__mode`)。中途改 `__mode` 在下一轮 GC 生效。**P1 STW** 下每轮 GC 开始时各表的 `__mode` 是确定的,无并发问题。
-- **`__mode` 是字符串值**:`rawget(mt, "__mode")` 得一个 string,检查是否含 `'k'`/`'v'` 字节。
+- **`__mode` 是字符串值**:`rawget(mt, "__mode")` 得一个 string,检查是否含 `'k'`/`'v'` 字节。不是字符串的 `__mode`（数字、`true`、表）不起作用。
+- **同一个元表的所有表一起变**：弱性不存在表自己身上，每轮回收都从元表读，所以多张表共用一个元表时，改一次 `__mode` 对它们全部生效；
+  用 `rawset` 改、在 `setmetatable` 之后才设置、设置之后又去掉，都以回收时元表里的值为准。
+- **含 `\0` 的 `__mode`**：望舒在整个字符串里找 `k` 和 `v`，官方用 `strchr`，只看第一个 `\0` 之前的部分（`"k\0v"` 在官方只是键弱）。
+  这是登记在 [#355](https://github.com/Liam0205/wangshu/issues/355) 里的差异，与其他按 C 字符串处理的选项一起决定。
 
 ### 13.3 弱表的 GC 协作流程(本文定义,06 实现)
 
@@ -1021,8 +1029,8 @@ mark 阶段(06 §5)遇到一个 table:
 cleartable 阶段(mark 完成后、sweep 前,原子):
   for each table in weaklist:
     for each entry (k, v) in table:
-      dead_k := isCollectable(k) && colorOf(k) == deadWhite  // 键所指对象本轮将被回收
-      dead_v := isCollectable(v) && colorOf(v) == deadWhite
+      dead_k := isCollectable(k) && !isString(k) && colorOf(k) == deadWhite  // 键所指对象本轮将被回收;字符串从不算已死(§13.1),遇到就标活
+      dead_v := isCollectable(v) && !isString(v) && colorOf(v) == deadWhite
       if (weak_key && dead_k) || (weak_value && dead_v):
         从 table 移除该 entry:清掉值、保留键(节点成为已删除状态,06 §8.4);键所指对象已死时把键换成占位值
         // 移除可能影响 pairs 序 → 可观察(06 §11)
@@ -1037,7 +1045,7 @@ sweep 阶段(06 §8):
 
 1. **`Collector.weakList`**:GC 增一个弱表登记列表(类比 Lua `g->weak`)。mark 阶段(06 §5.3 `scanObject` 处理 Table 时)发现弱表 ⇒ 不按常规标记弱侧 ⇒ 把该 table GCRef 登记到 `weakList`。**对 06 §5.2 的修改**:Table 的扫描从「无条件扫 key+val+metaRef」改为「先查 `__mode`,弱侧不扫并登记 weakList」。
 2. **`cleartable` 阶段**(06 §8.2 GC 主流程,mark 后 sweep 前,原子):遍历 `weakList`,对每个弱表遍历 entry,移除「弱侧对象本轮死白」的 entry。这是 06 §11 所说「弱表 cleartable 是可观察行为」的实现点。**对 06 §8.2 主流程的修改**:在 mark 与 sweep 之间插入 `cleartable()` 步骤(也是 `separateFinalizers` 之后,因为 finalizer 复活的对象不应被弱表 cleartable 误清——**顺序:mark → separateFinalizers(复活)→ cleartable(清弱表死 entry)→ sweep → runFinalizers**,待 06 确认顺序)。
-3. **mark 算法**(06 §5.3)的 `scanObject(Table)` 分支需读 `__mode`:这要求 mark 能访问 table 的元表与其 `__mode` 字段(`rawget`)。本文的 `getMetamethod`/`getMetatable` 是 crescent 侧;06 的 mark 在 gc 侧——**需把 `__mode` 读取下沉为 object 侧 helper**(`object.Table.WeakMode() uint8`),供 gc 与 crescent 共用,不跨包依赖 crescent。
+3. **mark 算法**(06 §5.3)的 `scanObject(Table)` 分支需读 `__mode`:这要求 mark 能访问 table 的元表与其 `__mode` 字段(`rawget`)。本文的 `getMetamethod`/`getMetatable` 是 crescent 侧;06 的 mark 在 gc 侧——**需把按字符串键的原始查找下沉到 object 侧**(`object.TableGetStr`),gc 用它读元表,不跨包依赖 crescent。
 
 记入文档缺口(§15)与对 06 的回填请求。
 
@@ -1136,7 +1144,7 @@ sweep 阶段(06 §8):
 
 1. **`Collector.weakList`** + mark 阶段登记:06 §8.4 第 1 项 + §5.2 Table 行弱表例外。✅
 2. **`clearWeakTables` 阶段**:06 §8.2 主流程已插入,顺序定稿 **mark → separateFinalizers(复活)→ clearWeakTables → sweep → runFinalizers**(06 §8.2 注采纳本文建议)。✅
-3. **`object.Table.WeakMode() uint8`**:06 §8.4 已采纳为 object 侧 helper(STW 下 mark 期读元表安全)。✅
+3. **mark 期读元表的 `__mode`**:06 §8.4 第 1 点,`Collector.weakMode` 经 object 侧的 `object.TableGetStr` 读(STW 下 mark 期读元表安全)。✅
 4. **可观察性**:cleartable 已纳入 06 §8.4 第 3 项差分口径。✅
 
 ### 对 01/02 的依赖确认(无新增字段)

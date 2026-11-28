@@ -369,7 +369,7 @@ mark 的核心是「从一个对象出发,找出它引用的所有子 arena 对�
 | otype | 要扫的字段(承 [01](./01-value-object-model.md) §5 布局) | 说明 |
 |---|---|---|
 | **String** | **无** | 字符串是叶子,内容是字节,不引用任何对象。标黑即止 |
-| **Table** | ① array 段 `Value[asize]` 每槽(若 `IsCollectable`)② node 段每 Node 的 `key`、`val`(若 `IsCollectable`);已删除的节点(val 为 Nil,[01](./01-value-object-model.md) §5.2)只标记赋 nil 留下的字符串键,其他可回收的键、回收器清掉的条目的键都不标记;有不标记的可回收键时把强表登记进 deadKeyList(§8.4)③ `metaRef`(若非 0)。**弱表例外**:先经 `WeakMode()` 判 `__mode`,弱侧不标记并登记 weakList(§8.4,承 07 §13) | array/node 是附属块(§1.3),由表头顺带遍历;遍历 node 全部 `nsize` 槽(含空槽,空槽 key/val 为 Nil 不可回收,跳过) |
+| **Table** | ① array 段 `Value[asize]` 每槽(若 `IsCollectable`)② node 段每 Node 的 `key`、`val`(若 `IsCollectable`);已删除的节点(val 为 Nil,[01](./01-value-object-model.md) §5.2)只标记赋 nil 留下的字符串键,其他可回收的键、回收器清掉的条目的键都不标记;有不标记的可回收键时把强表登记进 deadKeyList(§8.4)③ `metaRef`(若非 0)。**弱表例外**:先读元表的 `__mode`(`Collector.weakMode`),弱侧不标记并登记 weakList(§8.4,承 07 §13) | array/node 是附属块(§1.3),由表头顺带遍历;遍历 node 全部 `nsize` 槽(含空槽,空槽 key/val 为 Nil 不可回收,跳过) |
 | **Closure(Lua)** | `upvalRef[nupvals]` 每个(指向 Upvalue 对象) | flags bit0=0;protoID 是整数 ID,**不扫** |
 | **Closure(Host)** | `upval[nupvals]` 每个(是 Value,若 `IsCollectable`) | flags bit0=1;hostFnID 是整数 ID,**不扫**;host upvalue 是直接 Value 非 Upvalue 对象 |
 | **Upvalue** | ① `value`(word2,关闭态存值;若 `IsCollectable`)② 开放态:标记所属线程栈槽 `thread.stack[idx]` 里的值(经 `Roots.OpenUpvalue`;槽在所属线程 top 之上时不标记) | 所属线程可能是没有引用的挂起协程，它的栈不会被扫，而共享这个 upvalue 的闭包还活着，所以在 upvalue 处标记(同 `lgc.c` `reallymarkobject`,#291);该协程回收前先关闭这些 upvalue,见 [08](./08-coroutines.md) §6.1 |
@@ -582,11 +582,12 @@ func (c *Collector) collect() {              // STW full GC,一趟跑完
     c.markRoots()                            // §5.1:枚举 R1..R9 入 gray
     c.markAll()                              // §5.3:gray stack 跑空,存活全黑;弱表弱侧不标记并登记 weakList(§8.4)
     c.separateFinalizers()                   // §10:把待终结 userdata 从死白中分出,标记其可达图(复活)
-    c.clearWeakTables()                      // §8.4:遍历 weakList,移除弱侧已死的 entry(承 07 §13 弱表语义)
+    c.clearWeakTables()                      // §8.4:遍历 weakList,先把弱侧的字符串标活,再移除弱侧已死的 entry(承 07 §13 弱表语义)
     c.clearDeadKeys()                        // §8.4:遍历 deadKeyList,替换已删除节点里对象已死的键
     c.sweep()                                // §8.1:回收死白,存活翻当前白,flipWhite
     c.runFinalizers()                        // §10:在安全点逐个调 __gc(创建逆序)
     c.updatePacing()                         // §8.3:据本轮存活量设下次触发阈值
+    c.stopped = false                        // collectgarbage("stop") 到此为止，见下面 MaybeCollect 之后的说明
 }
 ```
 
@@ -606,6 +607,18 @@ func (c *Collector) MaybeCollect() {
 后者(触及 cap)是 grow 的条件(§3),分配时立刻 grow,不先收集。两个阈值分工:**threshold 控制 GC 频率,cap 控制物理扩容**。
 打开 `SetHostTriggeredCollect(true)` 后，会分配的公开 API 在返回前也调一次同样的阈值检查(`Collector.HostSafepoint`,此时它产生的对象都已 pin 或写进表里);默认关闭。
 
+**`stopped` 何时置位、何时清掉**：`collectgarbage("stop")` 置位（`SetStopped(true)`），此后两个检查点都不回收，分配量照常记账。
+清掉它的有两处：`collectgarbage("restart")`，以及任何一次回收的结尾（上面 `collect()` 的最后一步）。停止期间检查点不会发起回收，
+所以这时走到 `collect()` 的只有明确要求的回收：脚本的 `collectgarbage("collect")` / `("step")` 和宿主的 `State.Collect()`。
+官方没有「停止」这个状态：`lua_gc(L, LUA_GCSTOP)` 只是把 `GCthreshold` 设成最大值，一轮回收结束时 `setthreshold` 把它重新算成正常值，
+`LUA_GCSTEP` 也先改写它，所以官方的 `collectgarbage()` 和 `collectgarbage("step")` 之后自动回收就恢复了，宿主调 `lua_gc(L, LUA_GCCOLLECT, 0)` 也一样。
+`setpause`、`setstepmul`、`count` 不碰阈值，两边都保持停止。`test/difftest` 的 `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用
+逐个与 `lua5.1` 比较，`TestTiered_GCStopEndedByCollectOrStep` 让分配的循环在 P3 / P4 的升层代码里执行（P3 的循环在跳回开头时读 gcPending 标志字，
+不调 `MaybeCollect`，这个字要跟着 `stopped` 变），`test/api` 的 `TestCollect_EndsAScriptsStop` 断言宿主的 `Collect()`。
+`restart` 之后官方把阈值设成当前总量，下一次分配检查就开始一轮回收；望舒只清标志，按原来的阈值继续。这只是回收时机的差别。
+实测（`stop`、放一个只被弱表引用的对象、`restart`，再分配 n 个小表，看这个对象还在不在）：没有别的存活数据时两边都是 n = 50 时还在、n = 500 时已经回收；
+另有 5 万个存活的小表时，官方 n = 5000 时还在、n = 50000 时已经回收，望舒 n = 50000 时还在、n = 500000 时已经回收。
+
 ### 8.3 GC pacing / 触发阈值(分配量驱动)
 
 承任务要求「分配达到上次存活量的某倍数触发 full GC」,对齐 Lua 的 `gcpause` 思路:
@@ -623,7 +636,7 @@ updatePacing():
 - **首次触发**:`threshold` 初值 = 创建 collector 时 arena 容量的 1/4(既不过早 GC,也不拖到太晚)。
 - **下限**：每轮回收之后算出的 `threshold` 不低于 arena 容量的 1/16。所以比例再小（包括 0），两次自动回收之间也要分配这么多字节；
   要让每个安全点都回收，用的是压力模式（`Collector.SetStressMode`，公开入口 `State.SetGCStressMode`，§11），不是把比例调小。
-  脚本执行过 `collectgarbage("stop")` 之后压力模式也不回收（`MaybeCollect` 先看 `stopped`）。
+  脚本执行过 `collectgarbage("stop")` 之后压力模式也不回收（`MaybeCollect` 先看 `stopped`），直到 `restart` 或者下一次明确要求的回收。
 - P1 **只做 full GC**(无增量步长 `GCstepmul`);threshold 是「下次 full GC 的分配水位」。增量步长是 P3+ 的事。
 - **存活量估计**:精确 live = sweep 时累加存活对象字节;或近似 = `bump - sum(freelist 空闲块)`。P1 用 sweep 时精确累加(简单准确)。
   协程的值栈和 CallInfo 段不属于任何对象的大小:存活协程的段字节由 `Roots.ReleaseThreads` 报给 pacing,在 sweep 之后
@@ -642,16 +655,32 @@ updatePacing():
 // internal/gc —— Collector 增字段(类比 Lua 5.1 g->weak 链)
 type Collector struct {
     // ...(§4.3 字段)
-    weakList []value.GCRef   // 本轮 mark 中发现的弱表登记(每轮 GC 重建)
+    weakList []weakTable     // 本轮 mark 中发现的弱表,连同标记时读到的模式(每轮 GC 重建)
     deadKeyList []value.GCRef // 本轮 mark 中发现的、含有「已删除且键可回收」节点的强表(每轮 GC 重建)
 }
 ```
 
-1. **mark 阶段登记**(修改 §5.2 Table 扫描行):`scanObject(Table)` 先经 `object.Table.WeakMode()`(07 §13.4 下沉的 object 侧 helper,读元表 `__mode` 解析 `'k'`/`'v'`)判定——非弱表照旧全扫;弱表**弱侧不标记**(weak value 不扫 val、weak key 不扫 key;P1 简化:weak key 表的 val 无条件标活,07 §13.5),并把该表 GCRef 登记进 `weakList`。metaRef 恒扫(元表自身是强引用)。
-2. **clearWeakTables 阶段**(§8.2 主流程,位于 separateFinalizers 之后、sweep 之前):遍历 `weakList`,对每表遍历全部 entry,移除「弱侧对象为本轮死白」的 entry(key 或 val 是 collectable 且 `colorOf == deadWhite()`)。移除即把值置 Nil(数组槽置 Nil;node 只清 val,key 和 next 保留,节点成为已删除状态,并在 word2 的第 32 位记下「值是回收器清掉的」,[01](./01-value-object-model.md) §5.2),**不**触发 rehash(GC 内不分配)。键本身指向本轮死白对象时,把键换成 `object.DeadKey`(这种节点第 32 位不置位:`SetNode` 写键时把高 32 位清掉,`DeadKey` 不可回收,标记时不看这一位;置位的只是键还活着、值被清掉的节点)。该表的哈希部分有条目被清或有键被替换时 `BumpGen` 一次(只清了数组槽时不 bump,与 `rawSet` 在数组部分赋 nil 一样;数组部分的内联消费者各自检查槽位的值)。
+1. **mark 阶段登记**(修改 §5.2 Table 扫描行):`scanObject(Table)` 先经 `Collector.weakMode` 读元表的 `__mode`(值是字符串时解析 `'k'`/`'v'`)判定——非弱表照旧全扫;弱表**弱侧不标记**(weak value 不扫 val、weak key 不扫 key;P1 简化:weak key 表的 val 无条件标活,07 §13.5),并把该表 GCRef 连同读到的模式登记进 `weakList`。metaRef 恒扫(元表自身是强引用)。
+   模式每轮回收都重新读，不存在表自己身上（07 §13.2）：元表的 `__mode` 在 `setmetatable` 之后才设置、之后改掉或去掉、用 `rawset` 改，都以这一轮标记时元表里的值为准，
+   共用这个元表的表一起变；`clearWeakTables` 用登记的模式，不再读一遍。官方的 `traversetable` 也是每次标记时读，把两位存进 `h->marked` 给 `cleartable` 用。
+   读的办法：gc 包不能用 crescent 的表查找，`object.TableGetStr` 是放在 object 包里的按字符串键的原始查找（从键的主位置沿冲突链比较键的位模式，不分配）。
+   键 `"__mode"` 的字符串对象每轮回收开始时在驻留表里找一次（`findInterned`，不创建）；找不到说明整个 State 里没有这个字符串，也就没有哪个元表有这个字段，
+   所有表直接按强表处理。找得到时，每个元表查过一次之后，结果记在一个按元表地址直接映射的 256 项缓存里（每轮回收清空），
+   因为带元表的对象很多时不同的元表通常很少。实测两种堆（State 里都另有一张弱表，所以每个元表都要查）：30 万个存活的表轮流用 8 个元表时，
+   一次完整回收的耗时修改前后相同（11.5 ms）；20 万个存活的表各有一张自己的元表时，缓存起不了作用，从 18.7 ms 变成 19.8 ms。`TestWeakMode_*`（`internal/crescent`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
+2. **clearWeakTables 阶段**(§8.2 主流程,位于 separateFinalizers 之后、sweep 之前):遍历 `weakList`,对每表遍历全部 entry,移除「弱侧对象为本轮死白」的 entry(key 或 val 是 collectable 且 `colorOf == deadWhite()`;字符串不在此列,见本点末尾)。移除即把值置 Nil(数组槽置 Nil;node 只清 val,key 和 next 保留,节点成为已删除状态,并在 word2 的第 32 位记下「值是回收器清掉的」,[01](./01-value-object-model.md) §5.2),**不**触发 rehash(GC 内不分配)。键本身指向本轮死白对象时,把键换成 `object.DeadKey`(这种节点第 32 位不置位:`SetNode` 写键时把高 32 位清掉,`DeadKey` 不可回收,标记时不看这一位;置位的只是键还活着、值被清掉的节点)。该表的哈希部分有条目被清或有键被替换时 `BumpGen` 一次(只清了数组槽时不 bump,与 `rawSet` 在数组部分赋 nil 一样;数组部分的内联消费者各自检查槽位的值)。
    保留键是为了让正停在这个条目上的遍历能继续：`for k, v in pairs(weak) do ... collectgarbage() end` 里，回收清掉了当前条目的值，
    下一步 `next(weak, k)` 仍然要能找到 `k`。官方的 `cleartable` 清值之后用 `removeentry` 把可回收的键改成 `LUA_TDEADKEY`，键指向的对象还活着也一样；
    它的 `next` 按地址认得 dead key，遍历同样可以继续。望舒只在键指向的对象已死时才替换键，由此带来的差异见第 3 点末尾。
+   **字符串从不被清掉**（07 §13.1）。mark 阶段没有标记弱侧，所以只被弱表的弱侧引用的字符串这时还是死白；`clearWeakTables` 在清任何条目之前，
+   先对 `weakList` 里的全部表走一遍（`markWeakStrings`），照官方 `cleartable` 的判断 `iscleared(key) || iscleared(value)` 把字符串标活：
+   每个有值条目的键是字符串就标活；键没有死，再看值，值是字符串也标活。键是已死的对象时不看值，这个条目反正要清掉，它的字符串值不因此存活。
+   字符串没有子对象，直接改颜色即可。标活和清条目分成两遍，是为了让结果与表的先后顺序无关：别的表（或者同一张表）里可能有一个
+   回收器以前清掉的条目，它的节点还拿这个字符串当键、又不让它存活（第 3 点），这个节点要等所有弱表都标完才能判断键死没死；
+   变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
+   `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
+   `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前四段断言；官方测试套件 `gc.lua` 的弱表一段
+   （第 131–200 行，其中第 167 行的断言旁边写着 `strings are *values*`）经 `resumeAt` 运行。
 3. **已删除节点里的键（clearDeadKeys）**：脚本用 `t[k] = nil` 删除的键留在节点里（[01](./01-value-object-model.md) §5.2），但节点不该让键指向的
    对象一直存活。mark 阶段遇到已删除的节点时不标记它的键（赋 nil 留下的字符串除外，见下），并把表登记进 `deadKeyList`；`clearDeadKeys` 在 sweep 之前遍历
    这些表，把指向死白对象的键换成 `object.DeadKey` 并 `BumpGen`。弱表里已删除的节点由 `clearWeakTables` 用同样的办法处理。
@@ -662,10 +691,10 @@ type Collector struct {
    在它身上不成立；照常标记的话，字符串作键、对象作值的弱值缓存会把用过的每一个键都留到节点被接管或者表 rehash 为止。两种来源靠节点
    word2 的第 32 位区分：`clearWeakTables` 只清值、键还活着时置位（`object.ClearNodeValue`），之后任何一次写这个节点的键或值都清掉它（`SetNode`），只改
    链接不清（`SetNodeNext`）。对已经是已删除状态的键再赋 nil 不写节点，标记保持原样：回收器清掉的条目，脚本再执行一次 `t[k] = nil`，
-   它的字符串键也不会因此被保活。弱值表（`__mode = "v"`）里，条目被清掉的那一轮，键是作为有值条目的强键标记的，所以它至少活过这一轮，
-   正停在这个条目上的遍历可以继续；从下一轮起只看它有没有别的引用。键也是弱引用的两种模式里，只被这张表引用的字符串键可能在条目被清掉的
-   同一轮死亡（[#348](https://github.com/Liam0205/wangshu/issues/348)）。实测 10 万个约 105 字节的键、值全部死亡之后回收三次，剩 3084KB
-   （官方约 5400KB）。`TestWeak_DeletedStringKeyIsKept`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、
+   它的字符串键也不会因此被保活。条目被清掉的那一轮，它的字符串键在三种弱表模式下都是活的：弱值表（`__mode = "v"`）里它是作为有值条目的强键标记的，
+   键也是弱引用的两种模式里它由 `markWeakStrings` 标活（第 2 点末尾，判断条目时先看键）。所以它至少活过这一轮，
+   正停在这个条目上的遍历可以继续；从下一轮起只看它有没有别的引用。实测 10 万个约 105 字节的键、值全部死亡之后回收三次，
+   `"v"` 和 `"kv"` 两种模式都从 21296KB 降到 3084KB（官方从 28079KB 降到 5402KB）。`TestWeak_DeletedStringKeyIsKept`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、
    `TestWeak_ClearedEntryStoredAgainIsAnOrdinaryNode`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、
    `TestWeak_ClearedEntryInATableMadeStrong` 和 `weak_valued_cache_releases_its_string_keys` 断言。
    保活脚本删掉的字符串键与官方不同，是有意保留的差异，有两面：
@@ -693,9 +722,9 @@ type Collector struct {
    `TestDiff_NextFromFixedKeysOfClearedEntries` 固定两边各自的结果。一个字符串在两边是否另有引用不一定相同，效果相同，
    而且两个方向都有：官方的库表、`package` 表和注册表引用着 `execute`、`tmpname`、`path`、`_LOADED`、`FILE*` 这类名字，官方的函数原型还
    引用着自己的源名、局部变量名和 upvalue 名（调试信息；望舒的这些名字是 Go 字符串，不在 arena 里，[01](./01-value-object-model.md) §5.7），
-   官方的弱表也从不清字符串（`iscleared` 对字符串只做标记），只作为另一张弱键表里条目的键、或者另一张弱值表里条目的值存在的字符串在官方一直活着，
-   望舒会把这样的条目连同字符串清掉（[#348](https://github.com/Liam0205/wangshu/issues/348)；弱值表里条目的键、弱键表里条目的值是强引用，两边都保活）；望舒没有这些引用，这些字符串作键的条目被清掉之后官方的 `next` 成功、望舒报错（`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、
-   `TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`）；反过来，望舒有两种官方没有的引用。一是加载过的每个代码块的字符串常量一直存活（§5.1 的 R6，函数丢掉之后也是，
+   望舒没有这些引用，这些字符串作键的条目被清掉之后官方的 `next` 成功、望舒报错（`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、
+   `TestDiff_NextFromDebugNamesOfClearedEntries`）。另一张弱表引用着的字符串两边相同：不论它在那张表的弱侧（弱键表里条目的键、弱值表里条目的值，弱表从不清字符串）
+   还是强侧，它都活着，两边的 `next` 都成功（`TestDiff_NextFromKeysHeldByWeakTables`）。反过来，望舒有两种官方没有的引用。一是加载过的每个代码块的字符串常量一直存活（§5.1 的 R6，函数丢掉之后也是，
    [#359](https://github.com/Liam0205/wangshu/issues/359)），官方随函数一起回收（`TestDiff_NextFromConstantsOfDroppedChunks`）。
    二是上面说的保活本身：别的表里用赋 nil 删掉的键由那张表的节点保活，官方的已删除节点不算引用，所以同一个字符串在别的表里被这样删过、
    那个节点还没有被接管或者 rehash 掉时，它在望舒里一直活着（`TestDiff_NextFromKeysRemovedFromAnotherTable`，30 轮里望舒成功 30 次；
@@ -712,7 +741,7 @@ type Collector struct {
    遍历过程中继续使用某个键的调用方（`next` 的调用者、`table.foreach`、公开 API 的 `Table.ForEach`）自己保证这个键可达。
 4. **可观察性**:cleartable 移除 entry 影响后续 `pairs`/`next` 产出,与 `pairs` 序、`tostring` 地址同类,纳入 §11 / [12](./12-testing-difftest.md) 的差分口径。
 
-> `WeakMode()` 在 mark 期间读元表是安全的:STW 下对象图静止;helper 下沉到 `internal/object` 避免 gc 包反向依赖 crescent(07 §13.4 第 3 项)。
+> mark 期间读元表是安全的:STW 下对象图静止;按字符串键的原始查找(`object.TableGetStr`)放在 `internal/object`,避免 gc 包反向依赖 crescent(07 §13.4 第 3 项)。
 
 ---
 

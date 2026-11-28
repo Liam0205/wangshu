@@ -9,13 +9,13 @@
   检查节点的值（[[design-claims-vs-codebase-physics]] §2.1 的消费者表）。保留这一次 bump 只是沿用以前的行为，代价是同一张表上所有
   内联缓存在每次删除之后失效一次。去掉它之前要把消费者表逐行重新核对一遍，并且用变异确认每一行的「slot != Nil」都有测试在看。
 
-- **【未修，产品缺陷】弱表会清掉字符串键和字符串值** — 官方的 `iscleared` 对字符串单独处理（把它标活、条目保留），望舒的
-  `clearWeakTables` 把字符串和其他可回收对象同样对待，只被弱表的弱引用那一侧引用的字符串（弱键表里条目的键、弱值表里条目的值）连同条目一起被清掉。用弱值表缓存拼接出来的字符串的脚本，
-  每次回收之后缓存都是空的。07 §13 把 string 列在受弱引用影响的类型里，与官方不符。见
-  [#348](https://github.com/Liam0205/wangshu/issues/348)。
+- **【已完成 2026-11-29，#348】弱表会清掉字符串键和字符串值** — `clearWeakTables` 在清条目之前先把所有弱表弱侧的字符串标活
+  （照官方 `cleartable` 的判断：每个有值条目的键；键没死再看值），字符串不再被清掉。记录在
+  [P1 implementation-progress 的 2026-11-29 一节](../../docs/design/p1-interpreter/implementation-progress.md)，机制在
+  [06 §8.4](../../docs/design/p1-interpreter/06-memory-gc.md) 第 2 点。
 
-- **【未修，产品缺陷】弱表模式在 `setmetatable` 时缓存** — `setmetatable` 读一次 `__mode` 写进表头，之后改元表的 `__mode` 不起作用；
-  官方每次回收都重新读，07 §13.2 和 06 §8.4 第 1 点写的也是标记时读。见 [#367](https://github.com/Liam0205/wangshu/issues/367)。
+- **【已完成 2026-11-29，#367】弱表模式在 `setmetatable` 时缓存** — 回收器每次标记一张表时读它元表的 `__mode`，表头里的缓存位去掉了。
+  记录同上，机制在 06 §8.4 第 1 点。`__mode` 里带 `\0` 时与官方的差别没有动，仍在 [#355](https://github.com/Liam0205/wangshu/issues/355) 里。
 
 - **【未做，不影响结果】过时的注释、由过时说法而来的保守限制，和一处走不到内联路径的常量键** —
   `internal/gibbous/jit` 下 arm64 和 amd64 两边都有注释把已经启用的路径写成尚未启用，或者列出实际没有发出的检查（`arch_arm64.go`、`arm64/pj4_template.go`、
@@ -189,10 +189,11 @@
   `setpause` 接到了回收器的 pause 比例上，`setstepmul` 只存值。比例的含义与官方差 100（见下面「GC 的 pause 比例与官方差 100 个百分点」一条，[#353](https://github.com/Liam0205/wangshu/issues/353)）。`step` 仍然是做一次完整回收并返回 `true`，
   这是登记过的差异。说明在 [10 §4.6](../../docs/design/p1-interpreter/10-stdlib.md)。
 
-- **【未修，产品缺陷】`collectgarbage("stop")` 之后的 `collectgarbage()` / `("step")` 不恢复自动回收** — 官方没有「停止」这个状态，
-  `stop` 只是把阈值设成最大值，一次完整回收或者 step 之后阈值就重新算过；望舒有独立的 `stopped` 标志，只有 `restart` 清它。在官方上
-  写 `stop … collectgarbage()` 就够的脚本，到望舒上自动回收从此关闭。`restart` 之后官方下一次分配就开始回收、望舒按原阈值继续，
-  是时机上的差别。见 [#354](https://github.com/Liam0205/wangshu/issues/354)。
+- **【已完成 2026-11-29，#354】`collectgarbage("stop")` 之后的 `collectgarbage()` / `("step")` 不恢复自动回收** — 回收器在每次回收的结尾
+  清掉停止标志，脚本的 `collect` / `step` 和宿主的 `State.Collect()` 都会结束停止状态，与官方相同。`restart` 之后官方下一次分配就开始回收、
+  望舒按原阈值继续，这个时机上的差别保留。记录在
+  [P1 implementation-progress 的 2026-11-29 一节](../../docs/design/p1-interpreter/implementation-progress.md)，说明在
+  [06 §8.2](../../docs/design/p1-interpreter/06-memory-gc.md) 和 [10 §4.6](../../docs/design/p1-interpreter/10-stdlib.md)。
 
 - **【未修，产品缺陷】选项和格式字符串里带 `\0` 时与官方不同** — 官方把这些参数当 C 字符串，在第一个 `\0` 处结束；望舒按完整的字节串
   处理。`collectgarbage("count\0x")`、`os.date("*t\0x")`、`os.getenv`、`debug.getinfo` 的选项、`__mode` 两边结果不同；
@@ -251,7 +252,7 @@
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
   算阈值，官方按总字节数算，比例 `p` 大约相当于官方的 `p + 100`。
-  `ResetGlobalsToBaseline` 不恢复脚本改过的比例和 `stop` 状态，也不恢复全局表的非字符串键（脚本 `rawset(_G, 2, x)` 之后，下一个
+  `ResetGlobalsToBaseline` 不恢复脚本改过的比例和 `stop` 状态（`stop` 状态在宿主调用 `State.Collect()` 之后结束），也不恢复全局表的非字符串键（脚本 `rawset(_G, 2, x)` 之后，下一个
   借用者不带参数的 `io.stdout.close()` 会按 `x` 检查）。两件事的可选做法写在
   [#353](https://github.com/Liam0205/wangshu/issues/353)；现状登记在 README 的差异表、`exemptions` 和
   [10 §4.6](../../docs/design/p1-interpreter/10-stdlib.md)。
