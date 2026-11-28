@@ -388,9 +388,8 @@ func (c *Compiler) emitEdge(em *emitter, cfg *cfg, plan *structPlan, stack []sco
 	if d, ok := brDepth(stack, dst, scLoop); ok {
 		// back-edge step-budget + GC safepoint (hangs on the only choke point:
 		// covers FORLOOP / while / repeat / compare-driven back-edges all billed,
-		// the #135 family). The back-edge instruction pc = source BB's last
-		// instruction pc (for error-line anchoring).
-		c.emitBackEdgeSafepoint(em, cfg.blocks[srcBB].endPC-1)
+		// the #135 family).
+		c.emitBackEdgeSafepoint(em, backEdgePC(cfg, srcBB, dst))
 		em.br(d)
 		return nil
 	}
@@ -404,4 +403,31 @@ func (c *Compiler) emitEdge(em *emitter, cfg *cfg, plan *structPlan, stack []sco
 		return nil
 	}
 	return fmt.Errorf("p4 relooper: edge %d→%d not on scope stack and not fallthrough", srcBB, dst)
+}
+
+// backEdgePC returns the pc that the safepoint on a back edge into the loop
+// headed by dst hands the host. The host anchors a step-budget or cancellation
+// error there, so it is the instruction on which the interpreter checks the
+// budget for that loop; the two tiers then report the same line.
+//
+//   - A numeric for is entered at its FORLOOP (FORPREP jumps to it), so the
+//     FORLOOP's block heads the loop and the back edges come from wherever the
+//     body ends. The interpreter checks on the FORLOOP.
+//   - A generic for is entered at its TFORLOOP in the same way. The interpreter
+//     checks on the JMP that follows the TFORLOOP and leads back into the body.
+//   - Any other loop (while, repeat) is closed by a backward JMP. That JMP is
+//     where the interpreter checks, and it is the last instruction of the
+//     source block.
+func backEdgePC(cfg *cfg, srcBB, dst int) int32 {
+	code := cfg.proto.Code
+	head := cfg.blocks[dst].startPC
+	switch bytecode.Op(code[head]) {
+	case bytecode.FORLOOP:
+		return head
+	case bytecode.TFORLOOP:
+		if int(head)+1 < len(code) && bytecode.Op(code[head+1]) == bytecode.JMP {
+			return head + 1
+		}
+	}
+	return cfg.blocks[srcBB].endPC - 1
 }
