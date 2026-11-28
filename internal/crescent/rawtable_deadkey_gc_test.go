@@ -414,9 +414,6 @@ func TestWeak_ClearedEntryInATableMadeStrong(t *testing.T) {
 	idx := nodeOf(t, st, weak, key)
 	st.gc.Collect()
 	st.SetMeta(weak, arena.GCRef(0))
-	if object.TableWeakMode(st.arena, weak) != 0 {
-		t.Fatal("the table is still weak after its metatable was removed")
-	}
 	gen0 := object.TableGen(st.arena, weak)
 
 	st.gc.Collect()

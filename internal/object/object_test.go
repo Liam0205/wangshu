@@ -346,3 +346,48 @@ func TestNodeIfInside(t *testing.T) {
 		t.Errorf("index 1 of a table with one node was accepted")
 	}
 }
+
+// TestTableGetStr: the raw string-key lookup the collector uses follows the collision
+// chain from the key's main position, answers Nil for a key that is absent or whose
+// entry was removed, and works on a table without a hash part.
+func TestTableGetStr(t *testing.T) {
+	a := arena.New(arena.Options{})
+	// Three strings with the same main position in a table of four nodes.
+	const hash = 6
+	str := func(s string) arena.GCRef { return AllocString(a, []byte(s), hash) }
+	first, second, removed, absent := str("first"), str("second"), str("removed"), str("absent")
+	key := func(ref arena.GCRef) value.Value { return value.MakeGC(value.TagString, ref) }
+
+	tbl := AllocTable(a, 0, 4)
+	main := uint32(hash & 3)
+	SetNode(a, tbl, main, key(first), value.NumberValue(1), 0)
+	SetNode(a, tbl, 0, key(removed), value.Nil, 3)
+	SetNode(a, tbl, 3, key(second), value.NumberValue(2), -1)
+
+	if v := TableGetStr(a, tbl, first); v != value.NumberValue(1) {
+		t.Errorf("the key at its main position reads %x, want 1", uint64(v))
+	}
+	if v := TableGetStr(a, tbl, second); v != value.NumberValue(2) {
+		t.Errorf("the key at the end of the chain reads %x, want 2", uint64(v))
+	}
+	if v := TableGetStr(a, tbl, removed); v != value.Nil {
+		t.Errorf("a removed key reads %x, want nil", uint64(v))
+	}
+	if v := TableGetStr(a, tbl, absent); v != value.Nil {
+		t.Errorf("an absent key reads %x, want nil", uint64(v))
+	}
+	// A number with the bits of nothing in the table, and DeadKey, match no string.
+	SetNode(a, tbl, 1, DeadKey, value.Nil, -1)
+	other := AllocString(a, []byte("other"), 1)
+	if v := TableGetStr(a, tbl, other); v != value.Nil {
+		t.Errorf("a key whose main position holds DeadKey reads %x, want nil", uint64(v))
+	}
+	if v := TableGetStr(a, AllocTable(a, 4, 0), first); v != value.Nil {
+		t.Errorf("a table without a hash part reads %x, want nil", uint64(v))
+	}
+	one := AllocTable(a, 0, 1)
+	SetNode(a, one, 0, key(second), value.True, -1)
+	if v := TableGetStr(a, one, second); v != value.True {
+		t.Errorf("a table of one node reads %x, want true", uint64(v))
+	}
+}

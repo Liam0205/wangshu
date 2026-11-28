@@ -53,11 +53,9 @@ const (
 // crescent's keyEqual, itself included, so no lookup matches it.
 const DeadKey value.Value = 0x7FF8_0000_0000_0000
 
-// Flag bits (GCHeader.flags, 4 bits; 01 §5.2 bit0 = hasMeta, bit1/bit2 = weak k/v cache)
+// Flag bits (GCHeader.flags, 4 bits; 01 §5.2 bit0 = hasMeta)
 const (
 	tableFlagHasMeta uint8 = 1 << 0
-	tableFlagWeakKey uint8 = 1 << 1
-	tableFlagWeakVal uint8 = 1 << 2
 )
 
 // AllocTable allocates a Table head with the given pre-allocated array/hash sizes.
@@ -294,36 +292,22 @@ func ClearNodeValue(a *arena.Arena, t arena.GCRef, idx uint32) {
 	a.SetWordAt(base+16, a.WordAt(base+16)|nodeClearedByCollector)
 }
 
-// TableWeakMode returns the weak-table mode: 'k'/'v'/'a'(both)/0(strong table).
-//
-// The mode is cached in GCHeader.flags bit1/bit2 (written by SetTableWeakFlags at
-// setmetatable time -- GC does not parse the __mode string during the mark phase,
-// 06 §8.4 cooperation discipline).
-func TableWeakMode(a *arena.Arena, t arena.GCRef) byte {
-	f := FlagsOf(HeaderOf(a, t))
-	wk := f&tableFlagWeakKey != 0
-	wv := f&tableFlagWeakVal != 0
-	switch {
-	case wk && wv:
-		return 'a'
-	case wk:
-		return 'k'
-	case wv:
-		return 'v'
+// TableGetStr returns the value t holds under the string key (a raw get; Nil
+// when the key is absent or its entry was removed). It allocates nothing and
+// needs no State, so the collector can use it while marking.
+func TableGetStr(a *arena.Arena, t, key arena.GCRef) value.Value {
+	node := TableNodeRef(a, t)
+	if node == 0 {
+		return value.Nil
 	}
-	return 0
-}
-
-// SetTableWeakFlags writes the weak-table mode cache bits (called at setmetatable time, 07 §13).
-func SetTableWeakFlags(a *arena.Arena, t arena.GCRef, weakKey, weakVal bool) {
-	h := HeaderOf(a, t)
-	f := FlagsOf(h)
-	f &^= tableFlagWeakKey | tableFlagWeakVal
-	if weakKey {
-		f |= tableFlagWeakKey
+	want := uint64(value.MakeGC(value.TagString, key))
+	i := int32(StringHash(a, key) & TableHMask(a, t))
+	for i >= 0 {
+		base := node + arena.GCRef(uint32(i)*nodeWords*8)
+		if a.WordAt(base) == want {
+			return value.Value(a.WordAt(base + 8))
+		}
+		i = int32(a.WordAt(base + 16))
 	}
-	if weakVal {
-		f |= tableFlagWeakVal
-	}
-	SetHeader(a, t, SetFlags(h, f))
+	return value.Nil
 }

@@ -499,3 +499,22 @@ func TestCollect_EndsAStopInTheGCPendingWord(t *testing.T) {
 		t.Errorf("gcPending = %d after the collection that ended the stop, want 1", a.WordAt(word))
 	}
 }
+
+// TestFindInterned: the lookup that does not allocate finds exactly the strings Intern made.
+func TestFindInterned(t *testing.T) {
+	_, c := newTestVM(t)
+	if ref := c.findInterned([]byte("__mode")); ref != 0 {
+		t.Fatalf("found %x before the string was interned", uint64(ref))
+	}
+	n := c.StringTableSize()
+	want := c.Intern([]byte("__mode"))
+	if got := c.findInterned([]byte("__mode")); got != want {
+		t.Errorf("found %x, want %x", uint64(got), uint64(want))
+	}
+	if ref := c.findInterned([]byte("__modf")); ref != 0 {
+		t.Errorf("found %x for a string that was never interned", uint64(ref))
+	}
+	if c.StringTableSize() != n+1 {
+		t.Errorf("findInterned changed the string table: %d strings, want %d", c.StringTableSize(), n+1)
+	}
+}

@@ -9,6 +9,8 @@ import (
 // markRoots seeds the gray stack from the R1..R9 root set (06 §5.1).
 func (c *Collector) markRoots() {
 	c.gray = c.gray[:0]
+	c.modeKey = c.findInterned(modeName)
+	c.modeCacheMeta = [modeCacheSize]arena.GCRef{}
 	c.markRef(c.roots.Globals)
 	c.markRef(c.roots.Registry)
 	c.markRef(c.roots.MainThread)
@@ -97,16 +99,57 @@ func (c *Collector) scanObject(ref arena.GCRef, ot object.OBJType) {
 	}
 }
 
+// modeName is the metatable field that makes a table weak.
+var modeName = []byte("__mode")
+
+// weakMode reads __mode from t's metatable: the weak side is decided anew each time a
+// table is marked, as traversetable does in 5.1, so a script that changes the field of a
+// metatable changes every table that uses it from the next collection on (07 §13.2). The
+// field counts when it is a string; 'k' in it makes the keys weak and 'v' the values. The
+// whole string is searched, where 5.1 stops at the first NUL byte (#355).
+//
+// The object graph does not change while marking, so what a metatable says is looked up
+// once per collection and remembered: a heap of objects with metatables has few distinct
+// ones.
+func (c *Collector) weakMode(t arena.GCRef) (weakKey, weakVal bool) {
+	mt := object.TableMetaRef(c.a, t)
+	if mt.IsNull() || c.modeKey.IsNull() {
+		// No metatable, or no string "__mode" exists at all, so no table has that field.
+		return false, false
+	}
+	slot := modeSlot(mt)
+	if c.modeCacheMeta[slot] != mt {
+		var bits uint8
+		mode := object.TableGetStr(c.a, mt, c.modeKey)
+		if value.Tag(mode) == value.TagString {
+			for _, b := range object.StringBytes(c.a, value.GCRefOf(mode)) {
+				switch b {
+				case 'k':
+					bits |= modeWeakKey
+				case 'v':
+					bits |= modeWeakVal
+				}
+			}
+		}
+		c.modeCacheMeta[slot], c.modeCacheBits[slot] = mt, bits
+	}
+	bits := c.modeCacheBits[slot]
+	return bits&modeWeakKey != 0, bits&modeWeakVal != 0
+}
+
+// modeSlot spreads a metatable's address over the mode cache (Fibonacci hashing; the top
+// eight bits index modeCacheSize = 256 slots).
+func modeSlot(mt arena.GCRef) uint8 {
+	return uint8(uint64(mt) * 0x9E3779B97F4A7C15 >> 56)
+}
+
 // scanTable: all array-segment slots + hash node key/val + metaRef.
 //
-// Weak-table exception (06 §8.4): if the table metatable's __mode contains
-// 'k'/'v', the weak side is not marked and the table is registered in weakList.
-// M5 stage: object.TableWeakMode is a stub (returns 0), so everything uses
-// strong-reference semantics; this branch activates once M11 wires up metatables.
+// Weak-table exception (06 §8.4): the weak side of a weak table is not marked, and the
+// table is registered in weakList together with the mode read here. clearWeakTables
+// then removes the entries whose weak side died.
 func (c *Collector) scanTable(t arena.GCRef) {
-	mode := object.TableWeakMode(c.a, t)
-	weakKey := mode == 'k' || mode == 'a' // 'a' = both key+value weak (final TableWeakMode value)
-	weakVal := mode == 'v' || mode == 'a'
+	weakKey, weakVal := c.weakMode(t)
 	// Array segment: keys are numbers, so weak keys have no effect; values are governed by weakVal.
 	asize := object.TableASize(c.a, t)
 	for i := uint32(0); i < asize; i++ {
@@ -157,10 +200,8 @@ func (c *Collector) scanTable(t arena.GCRef) {
 		}
 	}
 	c.markRef(object.TableMetaRef(c.a, t))
-	// Weak-table registration (mode only becomes non-zero after M11 lands metatables;
-	// M5 does not reach this branch for now).
-	if mode != 0 {
-		c.weakList = append(c.weakList, t)
+	if weakKey || weakVal {
+		c.weakList = append(c.weakList, weakTable{t: t, weakKey: weakKey, weakVal: weakVal})
 	} else if deadKeys {
 		c.deadKeyList = append(c.deadKeyList, t)
 	}
