@@ -1391,15 +1391,20 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 
     各行的改法：
     - 换回修改前的 `alloc.go`：overlay 换的是 `internal/crescent/alloc.go`，内容取 `git show f6bf18d:internal/crescent/alloc.go`。
-    - 重建哈希部分：`growArray` 换成先把哈希部分里有值的条目收集起来（从最后一个节点往前，或者从第一个节点往后），把旧数组的值读出来，分配新数组和一块同样大小的节点块、
-      `lastfree` 设成节点数，推进 gen，释放两块旧的，再把收集的条目逐个 `rawSet` 回去。
+    - 重建哈希部分：`growArray` 的函数体（开头「没有扩大就返回」之后）换成下面六步。一，把哈希部分里键和值都不是 nil 的条目收集到一个 Go 切片里，
+      从最后一个节点往前（表里的第二行）或者从第一个节点往后（第三行）。二，把旧数组的每一格读进另一个 Go 切片，记下旧数组块和旧节点块。
+      三，`AllocTableArray` 分配新数组、`AllocCharge`、`SetTableArray` 换上去，把第二步读出来的非 nil 值用 `SetTableArrayAt` 写回原来的下标。
+      四，哈希部分不为空时用 `AllocTableNode` 分配一块同样大小的节点块，`SetTableNode` 换上去，`SetTableLastFree` 设成节点数。
+      五，`BumpGen`，释放旧数组块和旧节点块。六，把第一步收集的条目按收集的顺序逐个 `rawSet` 回去。
     - 什么都不做：函数开头直接返回。
     - 不搬键：扫描哈希部分的循环里，去掉写数组格子和清节点值的两行。
     - 搬了值但不清原节点：去掉 `st.nodeSetVal(t, i, value.Nil)`。
     - 不推进 gen：去掉 `object.BumpGen(st.arena, t)`。
     - 不复制旧数组：复制旧数组的循环不写新数组。
     - 分配之前先把数组大小改成新值：在 `AllocTableArray` 之前加 `object.SetTableArray(st.arena, t, object.TableArrayRef(st.arena, t), nasize)`。
-    - 分配之前先把数组部分摘掉：在 `AllocTableArray` 之前记下旧数组块、执行 `object.SetTableArray(st.arena, t, 0, 0)`，复制时从记下的旧块读。
+    - 分配之前先把数组部分摘掉：把 `oldArr := object.TableArrayRef(st.arena, t)` 这一行挪到 `AllocTableArray` 之前，紧接着加
+      `object.SetTableArray(st.arena, t, 0, 0)`；复制旧数组的循环改成从 `oldArr` 读（`value.Value(st.arena.WordAt(oldArr + arena.GCRef(i*8)))`）。
+      末尾释放的仍然是 `oldArr`，也就是摘掉之前记下的那一块。
     - 不释放旧数组块：去掉末尾的 `st.arena.Free`。
 
     几点说明：`growArray` 什么都不做时 `TestPreallocate_FixesQuadraticBuild` 仍然通过，它比较的是两个规模下每个元素耗时的比值，不预留时比值也在限内，
