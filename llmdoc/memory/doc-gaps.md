@@ -20,7 +20,7 @@
 - **【未做，不影响结果】过时的注释、由过时说法而来的保守限制，和一处走不到内联路径的常量键** —
   `internal/gibbous/jit` 下 arm64 和 amd64 两边都有注释把已经启用的路径写成尚未启用，或者列出实际没有发出的检查（`arch_arm64.go`、`arm64/pj4_template.go`、
   `amd64/emitter_pj4.go`、`compiler.go`、`peroptranslator` 的两个 emit 文件）；`peroptranslator/emit_arm64.go` 里有两项检查都叫 Guard 4，
-  而 [[design-claims-vs-codebase-physics]] §2.1 引用了这个编号；`arm64/pj4_template.go` 有两处注释引用未入仓的路径；
+  而 [[design-claims-vs-codebase-physics]] §2.1 引用了这个编号；七处注释引用未入仓的路径 `tmp/wangshu-p4-todo.md`（`arm64/pj4_template.go` 两处，`arch_arm64.go`、`arm64/codepage_darwin.go`、`arm64/codepage_darwin_test.go`、`arm64/codepage_other.go`、`arm64/jitcgo/jitcgo.go` 各一处）；
   另有一条让 arm64 编码函数在偏移放不下时 panic 的加固建议。位置清单在
   [#361](https://github.com/Liam0205/wangshu/issues/361) 的正文和评论里。P3 里「字符串常量在编译期是 Nil 占位」的说法已经不成立，由它而来的两处限制
   （函数里有装载字符串常量的 LOADK 就不升层、SETTABLE 写入字符串常量时走助手）可以去掉（[#365](https://github.com/Liam0205/wangshu/issues/365)）。
