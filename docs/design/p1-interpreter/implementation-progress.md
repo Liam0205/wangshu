@@ -1336,7 +1336,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 - **`Len` 在带空洞的表上可能换一个边界**：整数键有空洞的表有不止一个边界，`#` 返回哪一个取决于键在数组部分还是哈希部分。键搬进数组部分之后，
   `Len` 可能从一个边界变成另一个：只有键 2、3 的表，`Preallocate(4)` 之前 `Len` 是 0，之后是 3，两个都是合法的边界（`t[1]` 是 nil 时 0 也是边界）。godoc 写了这一点，
   `TestPreallocate_LenIsABorderBeforeAndAfter` 对四组带空洞的键断言扩大前后 `Len` 都是边界。
-- **分配失败**：新数组是唯一的一次分配，而且在改动表之前。arena 放不下时 panic（`Program.Run` 会把它转成 error），表保持原样，失败的这次分配也不占用 arena。State 之后能不能照常用，取决于调用之前 arena 还剩多少：arena 已经被占满时，后面的执行大多失败，见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
+- **分配失败**：新数组是唯一的一次分配，而且在改动表之前。arena 放不下时 panic（`Program.Run` 会把它转成 error），表保持原样，失败的这次分配也不占用 arena。State 之后能不能照常用，取决于调用之前 arena 还剩多少：arena 已经被占满时，后面要分配的执行大多失败，见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 - **验证**：
   - `internal/crescent` 的 `TestGrowArray_MovesHashIntegerKeys`（整数键搬进数组部分，字符串键和非整数键留在哈希部分，哈希部分的块没有换，遍历正好 5 个条目，
     被搬走的键之后在数组部分读写）、`TestGrowArray_KeepsArrayAndNeverShrinks`、`TestGrowArray_TraversalGoesOn`（只有字符串键、其中 3 个已删除的表，站在 20 个键里的每一个上，

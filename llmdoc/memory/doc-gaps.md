@@ -184,13 +184,15 @@
   固定现状。接上去要先定 #353（比例的口径），并核对升层代码里按常量写的深度检查。见
   [#356](https://github.com/Liam0205/wangshu/issues/356)。
 
-- **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上的执行大多失败** — `Program.Run` 返回
-  `internal VM panic: arena: …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。分两种情况：
-  单次请求超过上限（`string.rep` 要一个比上限大的字符串，报 `allocation of … words exceeds max capacity`）不会把 arena 占满，State 可以照常接着用；
-  arena 被循环占满（报 `cannot grow to … bytes`）之后，同一个 State 上的执行成不成功
-  取决于它要不要新分配、空闲链表里有没有它要的那种大小的块：实测会分配的脚本全部失败，每次重新编译再执行的 `return 1 + 1` 大多失败（8 次里成功 0 到 2 次），
-  已经加载过、自己不分配的程序在循环放进 `pcall` 或者开头停掉回收器的三种写法下大多成功，在循环不放进 `pcall`、回收器照常运行的写法下 8 次全部失败；
-  宿主调用 `Collect()` 把占用降下来之后，前两种仍然失败。README 只写了「超阈 fail-fast」，
+- **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上要分配的执行大多失败** — `Program.Run` 返回
+  `internal VM panic: arena: …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。分两种情况。
+  只是一次分配请求放不下时，失败的请求不占用 arena，State 可以照常接着用：请求本身比上限大，报 `allocation of … words exceeds max capacity`；
+  请求没有超过上限、只是剩下的空间放不下，报 `cannot grow to … bytes`。arena 被循环占满时报的也是 `cannot grow to … bytes`，凭报错文字分不出这两种情况；
+  占满之后同一个 State 上的执行成不成功，取决于它要不要新分配、空闲链表里有没有它要的那种大小的块。实测：
+  出错之前已经在这个 State 上执行过、自己不分配的程序全部成功；会分配的脚本全部失败；
+  每次重新编译再执行的 `return 1 + 1` 大多失败（一个程序在一个 State 上第一次执行要加载，加载要分配；8 次里成功 0 到 2 次）；
+  出错之前编译好、出错之后才第一次执行的 `return 1 + 1`，在四种占满 arena 的写法里一种 8 次全部失败，一种第一次失败、之后成功，两种全部成功。
+  宿主调用 `Collect()` 把占用降下来之后，会分配的脚本和每次重新编译的脚本仍然全部失败，另外两种程序的结果与回收之前相同。README 只写了「超阈 fail-fast」，
   09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去，同一节写的「Thread 标损坏、后续调用直接拒绝」
   与实测也不符（出错之后同一个 State 上的调用照常进入执行）；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
   一行写的是「返 Lua 错误（可被 pcall 兜住）」，arena 的容量上限不是这样。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
