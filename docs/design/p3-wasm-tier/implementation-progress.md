@@ -740,3 +740,36 @@ end
     修改前 625 毫秒，修改后 697 毫秒，多出来的是每次访问的检查。哈希部分的内联路径从表头读三次 `nodeRef`（判断有没有哈希部分、取键、取槽位各一次）；
     把第一次读到的值存进局部变量、后两次不再读表头的写法实测没有更快（同一个函数 690 对 703 毫秒，循环体换成 6 次常量键哈希访问是 713 对 717 毫秒），所以保留现在的写法。
   - linux/arm64 上用 `qemu-aarch64` 执行过上面五组测试。
+
+## 16. issue #357 循环里步数预算用完或 context 取消时报错的行号（2026-11-29）
+
+- **现象**：升层之后的循环在跳回开头的地方检查步数预算和 context，出错时把一个 pc 交给宿主，宿主用它给报错和栈回溯定行号。P3 交的是「跳回的边的源基本块的最后一条指令」。
+  解释器在数值 for 的 FORLOOP 上检查，报 `for` 那一行；P3 报的是循环体最后一条指令的行。泛型 for 也有同样的问题，只是循环体是一条语句时看不出来：
+  解释器在 TFORLOOP 后面那条跳回的 JMP 上检查，这条 JMP 的行号是循环体最后一个词法单元的行；循环体只有一条语句时它与最后一条指令同行，
+  循环体以 `if … else … end` 结尾时它是 `end` 那一行，而两个分支各自的最后一条指令在别的行。`while` 和 `repeat` 两边一直相同。
+  只影响 `instruction budget exceeded` 和 `context canceled` 这两种报错的位置前缀和栈回溯里这一帧的行号。官方 Lua 没有步数预算，这是分层之间的不一致。
+- **修法**：`internal/gibbous/wasm/structurize.go` 的 `backEdgePC` 按循环头是哪条指令取 pc：FORLOOP 取它自己，TFORLOOP 取它后面那条 JMP，其余取源基本块的最后一条指令
+  （向后的 JMP 本身）。规则写在 [02-translation](./02-translation.md) §3.5.2。pc 只在出错时使用，不影响生成代码的执行路径。
+- **验证**（`test/difftest/tiered_budget_line_test.go`，P3、P4 都构建；每段脚本先用小的上界调用几次让它升层，再用循环跑不完的上界调用一次，
+  要求报错全文连同栈回溯与只用解释器时逐字相同，并断言最后那次调用进入了升层代码；每种循环有一段短内核和一段前面垫 300 条赋值的内核）：
+
+  | 测试 | 循环 | 让循环停下来的 | 修改前的 P3 |
+  |---|---|---|---|
+  | `TestTiered_StepBudgetLineInNumericFor` | 数值 for，循环头跨两行，循环体一条语句 | 步数预算 | 失败 |
+  | `TestTiered_StepBudgetLineInNumericForBranches` | 数值 for，循环体以 if 语句结尾，两个分支各一遍 | 步数预算 | 失败 |
+  | `TestTiered_StepBudgetLineInGenericFor` | 泛型 for（`next` 作迭代器），循环体一条语句 | 步数预算 | 通过 |
+  | `TestTiered_StepBudgetLineInGenericForBranches` | 泛型 for，循环体以 if 语句结尾，两个分支各一遍 | 步数预算 | 失败 |
+  | `TestTiered_StepBudgetLineInWhileAndRepeat` | `while`、`repeat`，循环体以 if 语句结尾，两个分支各一遍 | 步数预算 | 通过 |
+  | `TestTiered_ContextCancelLineInLoops` | 上面四种循环，循环体以 if 语句结尾，两个分支各一遍 | context 取消 | 数值 for 和泛型 for 的 8 段失败 |
+
+  「修改前的 P3」一列是把 `structurize.go` 换回修改前的内容（`go test -overlay`）得到的。P4 在修改前后都全部通过。
+  第一个测试原来只在 P4 构建（`tiered_budget_line_p4_test.go`），现在并进了同一个文件。context 取消用的是一个被询问 40 次之后才报告取消的 context，不依赖定时器；
+  解释器每次跳回都询问，升层代码每用完一批循环配额询问一次，所以两边停在不同的迭代，比较的是报错的行号。
+- **变异**（P3 构建，`./test/difftest/ ./internal/gibbous/wasm/ ./test/regression/`）：
+
+  | `backEdgePC` 的改法 | 失败的测试 |
+  |---|---|
+  | 去掉 `case bytecode.FORLOOP` | `TestTiered_StepBudgetLineInNumericFor`、`…InNumericForBranches`、`TestTiered_ContextCancelLineInLoops` |
+  | 去掉 `case bytecode.TFORLOOP` | `TestTiered_StepBudgetLineInGenericForBranches`、`TestTiered_ContextCancelLineInLoops` |
+  | TFORLOOP 一支返回 `head`（TFORLOOP 自己）而不是 `head + 1` | `TestTiered_StepBudgetLineInGenericFor`、`…InGenericForBranches`、`TestTiered_ContextCancelLineInLoops` |
+  | 最后一行返回 `head`（所有循环都取循环头） | `TestTiered_StepBudgetLineInWhileAndRepeat`、`TestTiered_ContextCancelLineInLoops` |

@@ -843,6 +843,10 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 - 方向敏感判界:`step >= 0 → idx <= limit` / `step < 0 → idx >= limit`,与 execute.go 306-310 行 `if step >= 0 { cont = idx <= limit } else { cont = idx >= limit }` 一致。
 - **step 编译期常量特化**:绝大多数数值 for 是 `for i=1,n do`(step=1)或 `for i=n,1,-1 do`(step=-1),step 是常量。此时 `f64.ge step 0` 是编译期可判定的,翻译器直接发对应方向的单比较(`f64.le` 或 `f64.ge`),不发 step 符号判断分支。这是 §9 文档缺口提到的「locals 缓存槽选择」之外的另一个特化点。
 - back edge safepoint:gcPending 检查覆盖「循环体内经助手分配置了 pending、但 collect 被推迟」的回收时机(承 [05-safepoint-gc](./05-safepoint-gc.md) §3 + 对齐 execute.go 的 opcode 末尾检查)。一次 `i32.load` + 几乎恒不跳的分支,开销极小。
+- **safepoint 传给宿主的 `PC`**：步数预算用完或 context 取消时，宿主用它给报错和栈回溯定行号，所以它取解释器在这个循环上检查预算的那条指令（`structurize.go` 的 `backEdgePC`）。
+  结构化之后，跳回的边是「循环体结束的地方 → 循环头所在的基本块」，循环头是哪条指令决定取哪个 pc：数值 for 的循环头是 FORLOOP（FORPREP 跳到它），解释器在 FORLOOP 上检查，取 FORLOOP 的 pc；
+  泛型 for 的循环头是 TFORLOOP，解释器在它后面那条跳回循环体的 JMP 上检查，取那条 JMP 的 pc；`while`、`repeat` 由向后的 JMP 收尾，这条 JMP 就是跳回的边的源基本块的最后一条指令，解释器也在它上面检查。
+  循环体以 `if … else … end` 结尾时，前两种循环各有两条跳回的边，来自两个分支，它们报的是同一行；`while` 的两个分支各自有一条向后的 JMP，报各自的行，与解释器相同。
 - 异步抢占借 wazero:execute.go 312 行的 `preempt()` 在 P3 不发等价指令(wazero 生成码的 back edge 已有抢占检查点,roadmap §2 税二「已验证」)。我们的 gcPending 检查是另一回事(自己 GC 的事),与 wazero 抢占互不相干、各管各的([00-overview](./00-overview.md) §8 第二行)。
 - **OnBackEdge 不调的论证**:execute.go 318-320 行在解释器 FORLOOP back edge 调 `st.bridge.OnBackEdge(proto, pc)` 做热度计数。但 gibbous 帧是**已升层**的——热度计数的目的是「决定该不该升层」,已升层的 Proto 再计热没有意义(它已经是 gibbous 了,不会「再升」,P3 无更高层)。所以 P3 翻译**不发 OnBackEdge 调用**。这与 ../p3-wasm-tier §2.3 FORLOOP 示例的省略一致。
   - 边角考量:若未来 P4 引入「gibbous → fullmoon 再升层」,热度计数可能要恢复——但那是 P4/P5 的事,P3 范围内 gibbous 是顶层,不计热。记入 §9 文档缺口的相关项(IC 快照失效重编译评估时一并考虑)。

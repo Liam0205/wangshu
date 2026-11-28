@@ -81,10 +81,9 @@
   单独改这一行不行：与官方不同的构造式总数变少，但有一部分原来相同的变得不同，要排在 #342 的修复之后（两个都改之后，量过的两组构造式的 `#t` 与官方全部相同，第二组的 `unpack` 个数也相同；遍历顺序仍然不同，那是 #349）。
   测量在 issue 的评论里。见 [#358](https://github.com/Liam0205/wangshu/issues/358)。
 
-- **【未修，产品缺陷】P3 升层后，数值 for 里步数预算用完或 context 取消时报错的行号不同** — 解释器和 P4 报 `for` 那一行（在 FORLOOP 上检查），
-  P3 报循环体最后一条语句的行号。只有数值 for 这样：泛型 for、`while`、`repeat` 上 P3 与解释器相同。`test/difftest` 的
-  `TestTiered_StepBudgetLineInNumericFor` 因此只在 P4 构建，泛型 for 的那个测试 P3、P4 都构建。见
-  [#357](https://github.com/Liam0205/wangshu/issues/357)。
+- **【已完成 2026-11-29，#357】P3 升层后，循环里步数预算用完或 context 取消时报错的行号不同** — 跳回开头处的检查交给宿主的 pc 改成
+  解释器检查预算的那条指令：数值 for 取 FORLOOP，泛型 for 取 TFORLOOP 后面的 JMP，`while` / `repeat` 取向后的 JMP。泛型 for 的循环体以 if 语句
+  结尾时原来也不同，一并修了。记录在 [P3 implementation-progress §16](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【未修】`make test-trace` 在 master 上不能通过** — trace 构建（`-tags wangshu_trace`）的全仓测试有两个包共 16 个测试失败：
   `test/language` 的零分配断言在这种构建下不成立；`test/regression` 里抓取脚本标准输出的测试抓到了跟踪行。CI 和 `make all`
