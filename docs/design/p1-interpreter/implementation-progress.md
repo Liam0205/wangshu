@@ -1415,6 +1415,8 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   - 「先 `Preallocate` 再逐个 `SetIndex`」没有变慢：这种用法里哈希部分是空的，扫描没有代价。`BenchmarkTableBuild_Preallocate`（`-cpu=1`，每个规模 5000 次，修改前后交替各跑两遍）
     N=1000 修改后 23.0、23.1 微秒，修改前 23.2、23.3 微秒；N=100 修改后 2.3、2.4 微秒，修改前 2.3、2.4 微秒。
 
+过程记录见 [#363 复盘](../../../llmdoc/memory/reflections/2026-11-28-issue363-preallocate-in-place.md)。
+
 ## 相关
 
 [00-overview](./00-overview.md) · [../engineering](../engineering.md) ·
