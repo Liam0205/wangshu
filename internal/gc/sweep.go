@@ -160,11 +160,20 @@ func (c *Collector) separateFinalizers() {
 // clearWeakTables (06 §8.4 + 07 §13) walks weakList, with the mode each table had when it
 // was marked, and removes the entries whose weak side refers to an object that was not
 // reached.
+//
+// A string is never removed: 5.1's iscleared marks a string it finds on the weak side and
+// keeps the entry ("strings are `values', so are never weak"). The strings are marked in a
+// pass of their own, before any entry is removed, so that whether a string survives does
+// not depend on the order of the tables: a DEAD node that still holds such a string, in
+// this or another table, must see its final color.
 func (c *Collector) clearWeakTables() {
 	if len(c.weakList) == 0 {
 		return
 	}
 	dead := c.deadWhite()
+	for _, w := range c.weakList {
+		c.markWeakStrings(w, dead)
+	}
 	for _, w := range c.weakList {
 		t := w.t
 		// Array segment.
@@ -215,6 +224,45 @@ func (c *Collector) clearWeakTables() {
 		}
 	}
 	c.weakList = c.weakList[:0]
+}
+
+// markWeakStrings marks the strings that scanTable left unmarked on the weak side of w's
+// entries, following 5.1's cleartable, which tests `iscleared(key) || iscleared(value)`
+// for every entry that has a value: the key is marked if it is a string, and the value is
+// looked at only when the key did not die. On the strong side everything is marked
+// already, so the mode needs no test here.
+func (c *Collector) markWeakStrings(w weakTable, dead uint8) {
+	t := w.t
+	if w.weakVal {
+		asize := object.TableASize(c.a, t)
+		for i := uint32(0); i < asize; i++ {
+			c.markString(object.TableArrayAt(c.a, t, i), dead)
+		}
+	}
+	hsize := object.TableHSize(c.a, t)
+	for i := uint32(0); i < hsize; i++ {
+		v := object.NodeVal(c.a, t, i)
+		if v == value.Nil {
+			continue
+		}
+		k := object.NodeKey(c.a, t, i)
+		c.markString(k, dead)
+		if !c.refIsDead(k, dead) {
+			c.markString(v, dead)
+		}
+	}
+}
+
+// markString blackens v when it is a string that was not reached. A string has no
+// children, so it needs no gray stack.
+func (c *Collector) markString(v value.Value, dead uint8) {
+	if value.Tag(v) != value.TagString {
+		return
+	}
+	ref := value.GCRefOf(v)
+	if h := object.HeaderOf(c.a, ref); object.ColorOf(h) == dead {
+		object.SetHeader(c.a, ref, object.SetColor(h, object.ColorBlack))
+	}
 }
 
 // clearDeadKeys walks the strong tables that scanTable found holding a DEAD node with a

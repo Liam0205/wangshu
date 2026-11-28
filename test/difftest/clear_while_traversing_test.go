@@ -418,13 +418,13 @@ func TestDiff_NextFromDebugNamesOfClearedEntries(t *testing.T) {
 	}
 }
 
-// nextFromKeysHeldByWeakTables is the same for strings that only another weak table refers to,
-// as the key of an entry of a weak-keyed table or as the value of an entry of a weak-valued one.
-// lua5.1 never clears a string from a weak table (iscleared marks it), so those strings stay
-// alive; wangshu's weak tables clear strings like other objects (issue #348). The next two keys
-// are held from the strong side of a weak table (the key of an entry of a weak-valued table, the
-// value of an entry of a weak-keyed one) and stay alive on both sides. The last key is held by
-// nothing and shows that lua5.1's answers to the others are not address reuse.
+// nextFromKeysHeldByWeakTables is the same for strings that only another weak table refers to.
+// The first two are held from its weak side, as the key of an entry of a weak-keyed table and
+// as the value of an entry of a weak-valued one: a weak table never loses a string (lua5.1's
+// iscleared marks it), so they stay alive. The next two are held from the strong side (the key
+// of an entry of a weak-valued table, the value of an entry of a weak-keyed one). All four stay
+// alive on both sides, and next accepts them every time. The last key is held by nothing and
+// shows that lua5.1's answers to the others are not address reuse.
 const nextFromKeysHeldByWeakTables = `
 local wk = setmetatable({}, {__mode = "k"})
 local wv = setmetatable({}, {__mode = "v"})
@@ -449,9 +449,10 @@ end
 return count("zzwk", "k"), count("zzwv", "v"), count("zzvk", "vkey"), count("zzkv", "kval"), count("zzno")`
 
 // TestDiff_NextFromKeysHeldByWeakTables pins both sides of that; of lua5.1's answers the last one
-// is the control (see checkOracleHeldKeys).
+// is the control (see checkOracleHeldKeys). wangshu never accepts the control key: it tells a
+// key by its contents, and the node of the control key lost it.
 func TestDiff_NextFromKeysHeldByWeakTables(t *testing.T) {
-	const wantWangshu, wantOracle = "0\t0\t30\t30\t0", "30\t30\t30\t30\t0"
+	const wantWangshu, wantOracle = "30\t30\t30\t30\t0", "30\t30\t30\t30\t0"
 	for _, stress := range []bool{false, true} {
 		if got := runClearCase(t, nextFromKeysHeldByWeakTables, stress); got != wantWangshu {
 			t.Errorf("wangshu (collecting at every safepoint: %v):\n  got:  %q\n  want: %q", stress, got, wantWangshu)
@@ -565,15 +566,16 @@ func TestDiff_NextFromRemovedFixedKeys(t *testing.T) {
 	}
 }
 
-// removedStringKeysOfWeakValuedTable removes string keys built at run time from a weak-valued
-// table and from a strong one, collects (or not), and stores the keys again. A key the script
+// removedStringKeysOfWeakTables removes string keys built at run time from a table of each weak
+// mode and from a strong one, collects (or not), and stores the keys again. A key the script
 // removed is kept alive whether or not the table is weak, so it goes back into its node: the
 // traversal order afterwards is the same with and without the collection, and next accepts every
-// removed key after it. The values are numbers, so the collector clears no entry.
-const removedStringKeysOfWeakValuedTable = `
+// removed key after it. The keys are strings and the values are numbers, so the collector
+// clears no entry, whichever side is weak.
+const removedStringKeysOfWeakTables = `
 local function key(i) return "wr" .. i .. "zz" end
 local same, accepted = 0, 0
-for _, mode in ipairs({"v", ""}) do
+for _, mode in ipairs({"v", "k", "kv", ""}) do
   local order = {}
   for round = 1, 2 do
     local t = setmetatable({}, {__mode = mode})
@@ -592,16 +594,13 @@ for _, mode in ipairs({"v", ""}) do
 end
 return same, accepted`
 
-// TestRemovedStringKeysOfWeakValuedTable pins that, in both collection modes. The values are
-// numbers, so the collector clears no entry; once it does, later insertions depend on when it
-// did (TestDiff_InsertionsAfterClearedEntries). Tables with weak keys are left out: there the
-// collector also clears the entries whose string keys nothing else refers to (#348), so whether
-// such a key is still in the table when the script removes it already depends on when
-// collections ran.
-func TestRemovedStringKeysOfWeakValuedTable(t *testing.T) {
+// TestRemovedStringKeysOfWeakTables pins that, in both collection modes. The collector clears
+// no entry here; once it does, later insertions depend on when it did
+// (TestDiff_InsertionsAfterClearedEntries).
+func TestRemovedStringKeysOfWeakTables(t *testing.T) {
 	for _, stress := range []bool{false, true} {
-		if got := runClearCase(t, removedStringKeysOfWeakValuedTable, stress); got != "2\t8" {
-			t.Errorf("wangshu (collecting at every safepoint: %v):\n  got:  %q\n  want: %q", stress, got, "2\t8")
+		if got := runClearCase(t, removedStringKeysOfWeakTables, stress); got != "4\t16" {
+			t.Errorf("wangshu (collecting at every safepoint: %v):\n  got:  %q\n  want: %q", stress, got, "4\t16")
 		}
 	}
 }
