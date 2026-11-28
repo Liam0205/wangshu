@@ -2893,7 +2893,7 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
   多出来相同的一种是给 upvalue 的字段赋值，它用的是 ② 加的 16 位 `pc` 字段。逐个字段改回 8 位：`arithPC` 八段失败，`forLoopPC`、`tforLoopPC` 各一段失败，
   记录里的 `pc` 一段失败；`retPC` 改回 8 位和去掉 `maxShapePC` 的检查由 `peroptranslator` 的单元测试 `TestAnalyzeShape_ReturnPCLimit` 发现。
   arm64 的 P4 上没有这条路径，十二段里八段进入升层代码、四段不升层，结果都与解释器相同（`qemu-aarch64` 下执行过）。
-  ④ 由 `TestTiered_StepBudgetLineInNumericFor`（只在 P4 构建）验证：循环头跨两行的数值 for，一段短内核走原生翻译，一段垫了 300 条赋值的在
+  ④ 由 `TestTiered_StepBudgetLineInNumericFor`（当时只在 P4 构建，#357 修好之后 P3 也构建）验证：循环头跨两行的数值 for，一段短内核走原生翻译，一段垫了 300 条赋值的在
   amd64 上走重放，步数预算用完时的报错和栈回溯与解释器逐字相同；把 `LoopPreempt` 的 pc 改回 FORPREP，垫过的那段失败。arm64 上执行过。
   ⑤ 由 `TestTiered_StepBudgetLineInGenericFor`（P3、P4 都构建）验证：用 `next` 遍历一张 30 万个元素的表，`in nx, u do` 写在一行、循环体在下一行，
   短内核和垫过的各一段；amd64 的 P4 上两段的循环都走重放，把 `LoopPreempt` 的 pc 改回 TFORLOOP，两段都失败（差一行）。arm64 的 P4 上两段由
