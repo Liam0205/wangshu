@@ -1376,7 +1376,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
     | 搬了值但不清原节点 | 与上一行相同 | 两个都失败 |
     | 不推进 gen | G：`MovesHashIntegerKeys` | 通过 |
     | 不复制旧数组 | `TestRawTable_ModelCheckWithGrowArray`；G：`KeepsArrayAndNeverShrinks`、`TraversalWhenKeysMove`；P：`DataPreserved`、`FailureLeavesTheTableAlone`、`KeepsEveryKindOfKey` | 通过 |
-    | 分配之前先把数组大小改成新值 | P：`FailureLeavesTheTableAlone`（读到旧块之外，测试程序 panic） | 通过 |
+    | 分配之前先把数组大小改成新值 | P：`FailureLeavesTheTableAlone`（读到旧块之外，测试程序 panic；加 `-skip` 跳过它重跑，其余测试都通过） | 通过 |
     | 分配之前先把数组部分摘掉，分配之后从留下的旧块复制 | P：`FailureLeavesTheTableAlone` | 通过 |
     | 不释放换下来的旧数组块 | G：`KeepsArrayAndNeverShrinks`（下一块同样大小的分配应该拿到它） | 通过 |
 
