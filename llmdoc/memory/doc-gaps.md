@@ -186,7 +186,7 @@
 
 - **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上要分配的执行大多失败** — `Program.Run` 返回
   `internal VM panic: arena: …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。分两种情况。
-  只是一次分配请求放不下时，失败的请求不占用 arena，State 可以照常接着用：请求本身比上限大，报 `allocation of … words exceeds max capacity`；
+  只是一次分配请求放不下时，失败的请求不占用 arena，State 可以照常接着用（panic 穿过协程时除外，见下一条）：请求本身比上限大，报 `allocation of … words exceeds max capacity`；
   请求没有超过上限、只是剩下的空间放不下，报 `cannot grow to … bytes`。arena 被循环占满时报的也是 `cannot grow to … bytes`，凭报错文字分不出这两种情况；
   占满之后同一个 State 上的执行成不成功，取决于它要不要新分配、空闲链表里有没有它要的那种大小的块。实测：
   出错之前已经在这个 State 上执行过、自己不分配的程序全部成功；会分配的脚本全部失败；
