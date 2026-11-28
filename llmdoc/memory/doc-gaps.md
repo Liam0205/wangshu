@@ -17,10 +17,11 @@
 - **【未修，产品缺陷】弱表模式在 `setmetatable` 时缓存** — `setmetatable` 读一次 `__mode` 写进表头，之后改元表的 `__mode` 不起作用；
   官方每次回收都重新读，07 §13.2 和 06 §8.4 第 1 点写的也是标记时读。见 [#367](https://github.com/Liam0205/wangshu/issues/367)。
 
-- **【未做，不影响行为】三处过时的注释和由它们而来的保守限制** —
-  `internal/gibbous/jit/arch_arm64.go` 和 `arm64/pj4_template.go` 里有几处注释把已经启用的 arm64 路径写成尚未启用
-  （[#361](https://github.com/Liam0205/wangshu/issues/361)）；P3 里「字符串常量在编译期是 Nil 占位」的说法已经不成立，由它而来的两处限制
-  （函数里有装载字符串常量的 LOADK 就不升层、SETTABLE 写入字符串常量时走助手）可以去掉（[#365](https://github.com/Liam0205/wangshu/issues/365)）；
+- **【未做，不影响结果】过时的注释、由过时说法而来的保守限制，和一处走不到内联路径的常量键** —
+  `internal/gibbous/jit` 下 arm64 和 amd64 两边都有注释把已经启用的路径写成尚未启用，或者列出实际没有发出的检查（`arch_arm64.go`、`arm64/pj4_template.go`、
+  `amd64/emitter_pj4.go`、`compiler.go`、`peroptranslator` 的两个 emit 文件），另有一条让 arm64 编码函数在偏移放不下时 panic 的加固建议；位置清单在
+  [#361](https://github.com/Liam0205/wangshu/issues/361) 的正文和评论里。P3 里「字符串常量在编译期是 Nil 占位」的说法已经不成立，由它而来的两处限制
+  （函数里有装载字符串常量的 LOADK 就不升层、SETTABLE 写入字符串常量时走助手）可以去掉（[#365](https://github.com/Liam0205/wangshu/issues/365)）。
   P4 取常量键时不把 -0 换成 +0，常量键是 -0 的哈希访问永远走慢路径，结果正确（[#366](https://github.com/Liam0205/wangshu/issues/366)）。
 
 - **【未修，过时的说明和测试】「逐个 `SetIndex` 建表是 O(N²)」** — `NewArrayTable` 的 godoc、`embedding-contract.md` 和 `test/api/table_preallocate_test.go` 里的这个说法与实测不符，
@@ -185,7 +186,8 @@
   `internal VM panic: arena: cannot grow …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。之后分两种情况：
   单次请求超过上限（`string.rep` 要一个比上限大的字符串）不会把 arena 占满，State 可以照常接着用；arena 被循环占满之后，同一个 State 上凡是需要新分配的执行都失败
   （第一次加载一个程序也要分配），宿主调用 `Collect()` 把占用降下来也不行，已经加载过、自己不分配的程序还能执行。README 只写了「超阈 fail-fast」，
-  09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
+  09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
+  一行写的是「返 Lua 错误（可被 pcall 兜住）」，arena 的容量上限不是这样。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
   各种情况的实测结果在 issue 里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
