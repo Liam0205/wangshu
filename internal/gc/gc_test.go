@@ -452,3 +452,50 @@ func TestSetPauseDrivesTheThreshold(t *testing.T) {
 		t.Fatalf("SetStepMul returned %d, want 300", old)
 	}
 }
+
+// TestCollect_EndsAStop: after SetStopped(true) nothing collects on its own, and the end of a
+// collection that was asked for switches automatic collection back on (5.1 has no stopped
+// state: "stop" raises the threshold out of reach and the end of a cycle computes it anew).
+func TestCollect_EndsAStop(t *testing.T) {
+	_, c := newTestVM(t)
+	c.SetStopped(true)
+	c.threshold = 50
+	c.AllocCharge(200)
+	white := c.currentWhite
+	c.MaybeCollect()
+	if c.currentWhite != white {
+		t.Fatal("a stopped collector collected at a safepoint")
+	}
+
+	c.Collect()
+	if c.stopped {
+		t.Fatal("the collector is still stopped after a collection")
+	}
+	c.threshold = 50
+	c.AllocCharge(200)
+	white = c.currentWhite
+	c.MaybeCollect()
+	if c.currentWhite == white {
+		t.Error("no collection at a safepoint past the threshold, after the collection that ended the stop")
+	}
+}
+
+// TestCollect_EndsAStopInTheGCPendingWord: compiled loops read the gcPending word instead of
+// calling MaybeCollect, so the word has to follow the switch as well.
+func TestCollect_EndsAStopInTheGCPendingWord(t *testing.T) {
+	a, c := newTestVM(t)
+	word := a.AllocWords(1)
+	c.SetGCPendingRef(word)
+	c.SetStressMode(true)
+	if a.WordAt(word) != 1 {
+		t.Fatalf("gcPending = %d in stress mode, want 1", a.WordAt(word))
+	}
+	c.SetStopped(true)
+	if a.WordAt(word) != 0 {
+		t.Fatalf("gcPending = %d while stopped, want 0", a.WordAt(word))
+	}
+	c.Collect()
+	if a.WordAt(word) != 1 {
+		t.Errorf("gcPending = %d after the collection that ended the stop, want 1", a.WordAt(word))
+	}
+}

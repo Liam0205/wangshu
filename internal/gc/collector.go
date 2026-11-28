@@ -51,7 +51,7 @@ type Collector struct {
 	bytesAllocSince     uint64 // cumulative allocation since last GC (including bytes already swept)
 	liveBytesAfterSweep uint64 // live bytes at the end of this round's sweep (accumulated by sweep)
 	stressMode          bool   // high-frequency stress mode: force Collect at every safepoint (12 §5)
-	stopped             bool   // collectgarbage("stop"): automatic GC paused (explicit Collect unaffected)
+	stopped             bool   // collectgarbage("stop"): no automatic GC until "restart" or the end of the next collection (Collect)
 	collecting          bool   // true during Collect (re-entry guard: a finalizer calling back into the public API reaches HostSafepoint)
 	hostTrigger         bool   // public API calls collect on the way out once the threshold is crossed (HostSafepoint; issue #9 direction 1, opt-in, default off)
 
@@ -328,9 +328,9 @@ func (c *Collector) MaybeCollect() {
 	}
 }
 
-// SetStopped pauses/resumes automatic GC (collectgarbage("stop"/"restart"); official
-// semantics: after stop only explicit collectgarbage triggers reclamation, allocation no
-// longer auto-GCs).
+// SetStopped switches automatic collection off or on (collectgarbage("stop"/"restart")).
+// While it is off, MaybeCollect and HostSafepoint do nothing and allocation is still
+// counted. The end of a collection switches it back on (Collect).
 //
 // updateGCPending: same as SetStressMode / Collect — stopped is an input to gcPendingNow
 // (always returns false when stopped), so the flag word must be synced after a state
@@ -346,6 +346,14 @@ func (c *Collector) SetStopped(on bool) { c.stopped = on; c.updateGCPending() }
 func (c *Collector) SetStressMode(on bool) { c.stressMode = on; c.updateGCPending() }
 
 // Collect performs one STW full GC (06 §8.2 main flow).
+//
+// It ends a collectgarbage("stop"). 5.1 has no stopped state: "stop" raises the threshold
+// out of reach, and the end of every cycle computes the threshold anew, so a script's
+// collectgarbage("collect") or ("step") and the host's lua_gc(L, LUA_GCCOLLECT, 0) all
+// leave automatic collection on. No automatic collection starts while the collector is
+// stopped, so the collections that get here then are those, plus one case: a finalizer
+// that calls collectgarbage("stop") during the collection that runs it, which has no
+// lasting effect in 5.1 either.
 func (c *Collector) Collect() {
 	if c.collecting {
 		return // guard against recursion (a finalizer reaching HostSafepoint or MaybeCollect inside Collect)
@@ -399,9 +407,10 @@ func (c *Collector) Collect() {
 		c.threshold = uint64(c.a.Cap()) / 16 // lower bound, prevents threshold degenerating to 0 on a tiny heap
 	}
 	c.bytesAllocSince = 0
+	c.stopped = false
 	// Flip currentWhite.
 	c.currentWhite ^= 1
-	// After Collect, bytesAllocSince resets to 0 → gcPending drops to 0 (unless stressMode keeps it at 1).
+	// After Collect, bytesAllocSince resets to 0 and stopped is off → gcPending drops to 0 (unless stressMode keeps it at 1).
 	c.updateGCPending()
 }
 

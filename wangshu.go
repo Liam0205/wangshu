@@ -321,6 +321,9 @@ func (st *State) ArenaCapKB() float64 { return st.core.ArenaCapKB() }
 // keeps GCCountKB bounded. **Cost**: ~microseconds to milliseconds each
 // (depending on live-object scale). Shrinks the backing only when it is more
 // than twice the expected need (see ArenaCapKB).
+//
+// If a script switched automatic collection off with collectgarbage("stop"), this
+// switches it back on, as collectgarbage("collect") and lua_gc(L, LUA_GCCOLLECT, 0) do.
 func (st *State) Collect() { st.core.Collect() }
 
 // MaybeCollectNow triggers a collect conditionally on the GC threshold (may
