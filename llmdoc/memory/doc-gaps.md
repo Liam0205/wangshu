@@ -31,7 +31,7 @@
 
 - **【已完成 2026-11-28，#363】`Table.Preallocate` 扩大数组部分时不迁移哈希部分里的整数键** — 扩大数组部分改走 `growArray`（`internal/crescent/rawtable.go`）：换一块更大的数组，
   哈希部分里落进新范围的整数键把值搬进数组部分，原节点变成已删除，其余节点不动，正在进行的遍历不报错、会结束（会看到什么写在 `Table.Preallocate` 的 godoc 里）。`test/api` 的 `TestPreallocate_*` 和
-  `internal/crescent` 的 `TestGrowArray_*` 固定。
+  `internal/crescent` 的 `TestGrowArray_*` 固定。复盘 [[2026-11-28-issue363-preallocate-in-place]]。
 
 - **【已完成 2026-11-28，#362 / #364】表被回收、地址被新表重用之后，内联路径认错表** — P3 的 GETTABLE / SETTABLE / SELF 内联路径和解释器的内联缓存按「地址相同、gen 相同」认表，
   原来那张表被回收之后，新建的表可以落在同一个地址上、gen 也相同。P3 的三条内联路径现在检查固化的下标在拿到的这张表之内，哈希部分还比对节点里的键；
@@ -200,7 +200,7 @@
 - **【未做，等维护者决定】回收器不会在 arena 到达上限之前先回收** — 回收的时机按上次回收以来新分配的字节数定（阈值是上次回收时的存活量乘以 pause 比例，
   默认下总量预计涨到那个存活量的 3 倍，见 #353），不看 arena 的上限；分配放不下时直接 panic，不回收。回收发生在脚本执行中途时，
   算进存活量的是 State 上常驻的数据加上脚本正在用的数据；这个和够大时，反复执行一段会分配的脚本，可以回收的垃圾还在 arena 里就报到达上限，
-  之后的执行接着失败，直到宿主调用 `Collect()`。常驻的数据很少的 State 也会碰到：4 MiB 上限下，每次执行建 30000 张小表的脚本
+  之后的执行接着失败，直到宿主调用 `Collect()`（量过的 29 种失败的情况里，28 种从第一次失败起每次都失败，一种先交替几次）。常驻的数据很少的 State 也会碰到：4 MiB 上限下，每次执行建 30000 张小表的脚本
   （单独执行一次，结束时占用 1909 KB，不到上限的一半）在新建的 State 上第 3 次就开始失败。issue 里有五种脚本大小乘十种常驻量的实测表，那张表里这个和到上限的四成左右时开始失败，
   不超过上限的三分之一时没有失败的格子。量过的两段脚本里，宿主每次执行之后调用 `Collect()`、或者脚本开头先 `collectgarbage()`，就不再失败；
   打开 `SetHostTriggeredCollect` 没有用（它检查的是同一个阈值）。官方 5.1.5 分配失败时同样不先回收（`lmem.c` 的 `luaM_realloc_` 直接抛 `LUA_ERRMEM`）。
@@ -215,7 +215,7 @@
 
 - **【未做，等维护者决定】P4 构建下 State 被回收后，它升层产生的可执行代码页不释放** — 已编译代码挂在每个 State 自己的 `Bridge` 上，
   释放代码页的 `Dispose` 只有单元测试调用；State 没有公开的 `Close`，也没有 finalizer。长期复用 State 时没有影响，
-  反复创建并丢弃 State 的宿主每个 State 泄漏「升层的函数个数 × 至少一页」。`p2-bridge/05-p3-p4-interface.md` §6.1 写的「由 Program 持有、
+  反复创建并丢弃 State 的宿主每个 State 泄漏「升层的函数个数 × 至少一页」。`p2-bridge/05-p3-p4-interface.md` §6.4 写的「由 Program 持有、
   Program 销毁时自动 Dispose」和 `p4-method-jit/05-system-pipeline.md` §2.1.3 的三个释放时机都没有实现。加公开的 `Close()`、
   用 `runtime.AddCleanup` 自动释放、还是改成由 Program 持有，等维护者决定。见 [#328](https://github.com/Liam0205/wangshu/issues/328)。
 
