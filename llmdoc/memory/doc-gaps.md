@@ -17,6 +17,12 @@
 - **【未修，产品缺陷】弱表模式在 `setmetatable` 时缓存** — `setmetatable` 读一次 `__mode` 写进表头，之后改元表的 `__mode` 不起作用；
   官方每次回收都重新读，07 §13.2 和 06 §8.4 第 1 点写的也是标记时读。见 [#367](https://github.com/Liam0205/wangshu/issues/367)。
 
+- **【未做，不影响行为】三处过时的注释和由它们而来的保守限制** —
+  `internal/gibbous/jit/arch_arm64.go` 和 `arm64/pj4_template.go` 里有几处注释把已经启用的 arm64 路径写成尚未启用
+  （[#361](https://github.com/Liam0205/wangshu/issues/361)）；P3 里「字符串常量在编译期是 Nil 占位」的说法已经不成立，由它而来的两处限制
+  （函数里有装载字符串常量的 LOADK 就不升层、SETTABLE 写入字符串常量时走助手）可以去掉（[#365](https://github.com/Liam0205/wangshu/issues/365)）；
+  P4 取常量键时不把 -0 换成 +0，常量键是 -0 的哈希访问永远走慢路径，结果正确（[#366](https://github.com/Liam0205/wangshu/issues/366)）。
+
 - **【未修，过时的说明和测试】「逐个 `SetIndex` 建表是 O(N²)」** — `NewArrayTable` 的 godoc、`embedding-contract.md` 和 `test/api/table_preallocate_test.go` 里的这个说法与实测不符，
   两个 `FixesQuadraticBuild` 测试在预留失效时也通过。见 [#374](https://github.com/Liam0205/wangshu/issues/374)。
 
@@ -64,6 +70,13 @@
   原因是 `doSetList` 逐个写入，没有像官方 `OP_SETLIST` 那样先把数组段一次开到最终大小；个数取到栈顶为止的写法里，
   值中间可以有 nil，nil 之后的值可能落进哈希段，两侧求长度时找到的边界就不一样。差分 fuzz 能直接看到。见
   [#342](https://github.com/Liam0205/wangshu/issues/342)。
+  修复已经写好（照官方移植 `OP_SETLIST` 先开数组部分、`unbound_search`、`lastlistfield`），没有合入：带空洞的表里有一部分原来碰巧与官方相同、改完之后不同
+  （6000 段随机脚本里与官方不同的从 2161 段降到 642 段，其中 79 段是修改前相同的），要不要接受等维护者决定，三个选择和数字在 issue 的评论里。
+
+- **【未修，产品缺陷】表构造式预分配的哈希部分第一次冲突就 rehash** — `object.AllocTable` 把 `lastfree` 初始化成 0，`findFreeNode` 一个节点也不看，
+  `NEWTABLE` 预分配的哈希部分只放得下各自落在主位置上的键。带整数键记录字段的构造式因此在构造期间 rehash，数组部分的大小与官方不同，`#t` 也就可能不同。
+  单独改这一行不行：与官方不同的构造式总数变少，但有一部分原来相同的变得不同，要排在 #342 的修复之后（两个都改之后量过的两组构造式与官方全部相同）。
+  测量在 issue 的评论里。见 [#358](https://github.com/Liam0205/wangshu/issues/358)。
 
 - **【未修】P3 升层后，数值 for 里步数预算用完或 context 取消时报错的行号不同** — 解释器和 P4 报 `for` 那一行（在 FORLOOP 上检查），
   P3 报循环体最后一条语句的行号。只有数值 for 这样：泛型 for、`while`、`repeat` 上 P3 与解释器相同。`test/difftest` 的
@@ -167,6 +180,11 @@
   `MaxCallDepth: 256` 和 `MaxCCalls: 64`，把它们当作 VM 强制执行的上限。godoc 和 11 §1.2 已经如实写明，`TestOptions_FieldsNotRead`
   固定现状。接上去要先定 #353（比例的口径），并核对升层代码里按常量写的深度检查。见
   [#356](https://github.com/Liam0205/wangshu/issues/356)。
+
+- **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住，这个 State 之后也不能再用** — `Program.Run` 返回
+  `internal VM panic: arena: cannot grow …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）；之后在同一个 State 上执行任何脚本都失败，
+  宿主调用 `Collect()` 把占用降下来也不行。README 只写了「超阈 fail-fast」，09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，
+  没有把到达容量上限算进去。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
   算阈值，官方按总字节数算，比例 `p` 大约相当于官方的 `p + 100`。
