@@ -182,8 +182,8 @@
   [#356](https://github.com/Liam0205/wangshu/issues/356)。
 
 - **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住，这个 State 之后也不能再用** — `Program.Run` 返回
-  `internal VM panic: arena: cannot grow …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）；之后在同一个 State 上执行任何脚本都失败，
-  宿主调用 `Collect()` 把占用降下来也不行。README 只写了「超阈 fail-fast」，09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，
+  `internal VM panic: arena: cannot grow …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）；之后在同一个 State 上再执行脚本，实测 `return 1 + 1` 也接连失败
+  （脚本先 `collectgarbage("stop")` 时出错后的第一次执行成功，之后失败），宿主调用 `Collect()` 把占用降下来也不行。README 只写了「超阈 fail-fast」，09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，
   没有把到达容量上限算进去。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
