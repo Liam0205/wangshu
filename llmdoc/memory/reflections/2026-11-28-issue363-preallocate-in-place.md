@@ -85,4 +85,4 @@
 
 - [#374](https://github.com/Liam0205/wangshu/issues/374)：「逐个 `SetIndex` 建表是 O(N²)」的说法已经过时，两个 `FixesQuadraticBuild` 测试在预留失效时也通过。
   是第六轮审查员把 `growArray` 改成什么都不做的变异发现的：一个本该失败的旧测试照常通过。
-- [#376](https://github.com/Liam0205/wangshu/issues/376)：arena 到达 `MaxArenaBytes` 时脚本接不住，这个 State 之后不能再用。
+- [#376](https://github.com/Liam0205/wangshu/issues/376)：arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后，这个 State 上需要分配的执行都失败。
