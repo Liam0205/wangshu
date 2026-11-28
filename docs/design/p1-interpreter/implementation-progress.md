@@ -1292,7 +1292,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 - **修法**：`internal/crescent/rawtable.go` 新增 `growArray`，`PreallocateArray` 改成调用它。先分配新数组、复制旧内容，再换上去；然后扫一遍哈希部分，
   把落进新范围的有值整数键的值写进数组部分，原节点保留键和链接、值清成 nil，也就是变成已删除的节点。哈希部分的块、大小和其余节点都不动。只扩大不缩小，
   没有扩大时直接返回、不推进 gen。
-- **为什么不照官方的 `luaH_resizearray` 重建哈希部分**：官方只在 `OP_SETLIST` 里调用它，那时表还在构造中，不可能正被遍历。`Preallocate` 是宿主 API，
+- **为什么不照官方的 `luaH_resizearray` 重建哈希部分**：官方只在 `OP_SETLIST` 里调用它，那时表还在构造中，正常的脚本拿不到它，也就不会正在遍历它。`Preallocate` 是宿主 API，
   可以在 `ForEach` 的回调里、或者脚本的 `pairs` 循环里经宿主函数被调用。重建会把每个键换到别的节点、丢掉已删除的节点，只有字符串键的表上遍历也会出错
   （把 `growArray` 换成重建的写法执行 `TestPreallocate_DuringForEach`：回调里每次都扩大，20 个条目访问不全。
   按原大小重建、照官方 `resize` 的顺序从最后一个节点往前重新插入时，只访问到 11 个不同的键，其中一个访问了两次；从第一个节点往后重新插入时访问到 17 个，没有重复。
