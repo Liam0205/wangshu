@@ -197,6 +197,11 @@
   与实测也不符（出错之后同一个 State 上的调用照常进入执行）；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
   一行写的是「返 Lua 错误（可被 pcall 兜住）」，arena 的容量上限不是这样。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
   每种情况的实测结果在 issue 的表里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
+- **【未做，等维护者决定】宿主函数在协程里 panic 之后，这个协程一直是 running，回收不掉** — `Resume` 进入协程之前把状态设成 running，
+  改回去的那一步不在 defer 里；Go panic 穿过之后，`coroutine.status` 一直报 `running`，不能再 resume，`Collect()` 收不回它和它栈上引用的对象
+  （空协程每次约 3.1 KB）。别的协程照常工作。panic 的来源包括 arena 到达上限（上一条）：宿主函数在协程里调用 `Table.Preallocate` 放不下就是这条路径。
+  09 §11.2 的约定是 panic 之后丢弃 State，按这个约定它不算缺陷，但同一节写的「后续调用直接拒绝」没有实现，宿主接着用不会得到提示。
+  是照约定补上拒绝、还是让 `Resume` 在 panic 穿过时把协程标成 dead，等维护者决定。见 [#377](https://github.com/Liam0205/wangshu/issues/377)。
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
   算阈值，官方按总字节数算，比例 `p` 大约相当于官方的 `p + 100`。
