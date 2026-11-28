@@ -11,7 +11,8 @@
 //     with zero registration (06 §6).
 //   - string intern (JSHash + weakly-reachable index, 06 §9.3): rawequal on strings
 //     degenerates to GCRef comparison.
-//   - weak-table cleartable (06 §8.4 / 07 §13) stub: semantics wired in after 07 lands.
+//   - weak tables (06 §8.4 / 07 §13): __mode is read from the metatable at mark time,
+//     dead entries are removed before the sweep, strings are never removed.
 package gc
 
 import (
@@ -67,8 +68,16 @@ type Collector struct {
 	gcPendingRef  arena.GCRef // GCRef (byte offset) of the flag word in the arena; 0 = not installed (gibbous does not read)
 	gcPendingLast bool        // last value written to the flag word (transition-only write, avoids repeating the store every alloc)
 
-	// weak-table registry (06 §8.4 / 07 §13).
-	weakList []arena.GCRef
+	// Weak tables seen this round, each with the mode it had when it was marked
+	// (06 §8.4 / 07 §13).
+	weakList []weakTable
+
+	// The interned "__mode" string for this round (null when there is none), and what
+	// weakMode found in the metatables it has looked at this round: a direct-mapped
+	// cache, slot modeSlot(mt) holds the metatable and its mode bits.
+	modeKey       arena.GCRef
+	modeCacheMeta [modeCacheSize]arena.GCRef
+	modeCacheBits [modeCacheSize]uint8
 
 	// Strong tables seen this round with a DEAD node whose key is collectable
 	// and was not marked (clearDeadKeys).
@@ -89,6 +98,21 @@ type Collector struct {
 	strBuckets [][]arena.GCRef
 	strMask    uint32
 	strCount   uint32
+}
+
+const (
+	modeCacheSize = 256 // a power of two; see modeSlot
+
+	modeWeakKey uint8 = 1 << 0
+	modeWeakVal uint8 = 1 << 1
+)
+
+// weakTable is a weakList entry: a table and the sides its metatable's __mode made weak
+// when the table was marked. clearWeakTables goes by this mode, as 5.1's cleartable goes
+// by the bits traversetable stored.
+type weakTable struct {
+	t                arena.GCRef
+	weakKey, weakVal bool
 }
 
 // Roots is the runtime root set, supplied by the State / VM at GC time (06 §5.1).

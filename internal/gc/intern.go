@@ -64,6 +64,18 @@ func (c *Collector) Intern(b []byte) arena.GCRef {
 	return ref
 }
 
+// findInterned returns the interned string whose content equals b, or the null reference
+// when there is none. It allocates nothing.
+func (c *Collector) findInterned(b []byte) arena.GCRef {
+	h := HashString(b)
+	for _, ref := range c.strBuckets[h&c.strMask] {
+		if c.stringMatches(ref, h, b) {
+			return ref
+		}
+	}
+	return 0
+}
+
 func (c *Collector) stringMatches(ref arena.GCRef, h uint32, b []byte) bool {
 	if object.StringHash(c.a, ref) != h {
 		return false

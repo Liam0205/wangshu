@@ -17,25 +17,10 @@ func (st *State) metaOf(t arena.GCRef) arena.GCRef {
 
 // SetMeta sets t's metatable (0 = clear). object.SetTableMeta calls BumpGen internally.
 //
-// It also resolves metatable.__mode in sync, writing the weak-table cache bits (07 §13:
-// the GC does not parse strings during the mark phase; setmetatable is the sole write entry).
+// Whether t is a weak table is not decided here: the collector reads the metatable's __mode
+// each time it marks t (07 §13.2).
 func (st *State) SetMeta(t, meta arena.GCRef) {
 	object.SetTableMeta(st.arena, t, meta)
-	weakKey, weakVal := false, false
-	if meta != 0 {
-		mode := st.metaField(t, "__mode")
-		if value.Tag(mode) == value.TagString {
-			for _, c := range object.StringBytes(st.arena, value.GCRefOf(mode)) {
-				if c == 'k' {
-					weakKey = true
-				}
-				if c == 'v' {
-					weakVal = true
-				}
-			}
-		}
-	}
-	object.SetTableWeakFlags(st.arena, t, weakKey, weakVal)
 }
 
 // metaField looks up t's metatable[name]; returns Nil if there is no metatable or no such field.

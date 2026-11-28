@@ -4,7 +4,6 @@ package crescent
 import (
 	"testing"
 
-	"github.com/Liam0205/wangshu/internal/object"
 	"github.com/Liam0205/wangshu/internal/value"
 )
 
@@ -24,9 +23,6 @@ func TestWeak_ValueModeCleared(t *testing.T) {
 		t.Fatalf("set __mode: %v", e)
 	}
 	st.SetMeta(weak, meta)
-	if object.TableWeakMode(st.arena, weak) != 'v' {
-		t.Fatalf("weak mode = %c, want v", object.TableWeakMode(st.arena, weak))
-	}
 
 	// Put an "unreachable" table as a value (only the weak table references it)
 	dead := st.allocTable(0, 8)

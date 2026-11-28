@@ -157,27 +157,23 @@ func (c *Collector) separateFinalizers() {
 	c.finalizeList = keep
 }
 
-// clearWeakTables (06 §8.4 + 07 §13): walks weakList, removing entries whose weak side is dead-white.
-//
-// M5 stage: object.TableWeakMode is a stub (always returns 0), so weakList never has elements and
-// this function is a no-op. Once M11 metatables are wired in, the scan phase will register weakList
-// and this function takes effect.
+// clearWeakTables (06 §8.4 + 07 §13) walks weakList, with the mode each table had when it
+// was marked, and removes the entries whose weak side refers to an object that was not
+// reached.
 func (c *Collector) clearWeakTables() {
 	if len(c.weakList) == 0 {
 		return
 	}
 	dead := c.deadWhite()
-	for _, t := range c.weakList {
-		mode := object.TableWeakMode(c.a, t)
-		weakKey := mode == 'k' || mode == 'a'
-		weakVal := mode == 'v' || mode == 'a'
-
+	for _, w := range c.weakList {
+		t := w.t
 		// Array segment.
-		asize := object.TableASize(c.a, t)
-		for i := uint32(0); i < asize; i++ {
-			v := object.TableArrayAt(c.a, t, i)
-			if weakVal && c.refIsDead(v, dead) {
-				object.SetTableArrayAt(c.a, t, i, value.Nil)
+		if w.weakVal {
+			asize := object.TableASize(c.a, t)
+			for i := uint32(0); i < asize; i++ {
+				if c.refIsDead(object.TableArrayAt(c.a, t, i), dead) {
+					object.SetTableArrayAt(c.a, t, i, value.Nil)
+				}
 			}
 		}
 		// Hash segment.
@@ -195,7 +191,7 @@ func (c *Collector) clearWeakTables() {
 			keyDead := c.refIsDead(k, dead)
 			clear := keyDead // a DEAD node whose key object died
 			if v != value.Nil {
-				clear = (weakKey && keyDead) || (weakVal && c.refIsDead(v, dead))
+				clear = (w.weakKey && keyDead) || (w.weakVal && c.refIsDead(v, dead))
 			}
 			if !clear {
 				continue
