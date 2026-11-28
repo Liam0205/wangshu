@@ -186,7 +186,7 @@
 
 - **【未做，等维护者决定】arena 到达 `MaxArenaBytes` 时脚本接不住；arena 被占满之后这个 State 上要分配的执行大多失败** — `Program.Run` 返回
   `internal VM panic: arena: …`，外面套 `pcall` 没有用（官方内存不足时 `pcall` 返回 `not enough memory`）。分两种情况。
-  只是一次分配请求放不下时，失败的请求不占用 arena，State 可以照常接着用（panic 穿过协程时除外，见下一条）：请求本身比上限大，报 `allocation of … words exceeds max capacity`；
+  只是一次分配请求放不下时，失败的请求不占用 arena，State 可以照常接着用：请求本身比上限大，报 `allocation of … words exceeds max capacity`；
   请求没有超过上限、只是剩下的空间放不下，报 `cannot grow to … bytes`。arena 被循环占满时报的也是 `cannot grow to … bytes`，凭报错文字分不出这两种情况；
   占满之后同一个 State 上的执行成不成功，取决于它要不要新分配、空闲链表里有没有它要的那种大小的块。实测：
   出错之前已经在这个 State 上执行过、自己不分配的程序全部成功；会分配的脚本全部失败；
@@ -196,11 +196,16 @@
   09 §11.2 的「收到 panic 转成的错误要丢弃 State」说的是代码缺陷，没有把到达容量上限算进去，同一节写的「Thread 标损坏、后续调用直接拒绝」
   与实测也不符（出错之后同一个 State 上的调用照常进入执行）；`llmdoc/reference/glossary.md` 的「嵌入式 hardening 阈值」
   一行写的是「返 Lua 错误（可被 pcall 兜住）」，arena 的容量上限不是这样。改成可以 `pcall` 的错误还是把文档写清楚，等维护者决定。
+  以上都是在主线程上量的。分配失败发生在协程里时（脚本自己在协程里分配，或者协程里的宿主函数分配），这个协程收不回，见下一条：
+  单次请求放不下时每失败一次多占一份，循环在协程里占满 arena 时 `Collect()` 降不下占用。
   每种情况的实测结果在 issue 的表里。见 [#376](https://github.com/Liam0205/wangshu/issues/376)。
-- **【未做，等维护者决定】宿主函数在协程里 panic 之后，这个协程一直是 running，回收不掉** — `Resume` 进入协程之前把状态设成 running，
+- **【未做，等维护者决定】Go panic 穿过协程之后，这个协程一直是 running，回收不掉** — `Resume` 进入协程之前把状态设成 running，
   改回去的那一步不在 defer 里；Go panic 穿过之后，`coroutine.status` 一直报 `running`，不能再 resume，`Collect()` 收不回它和它栈上引用的对象
-  （空协程每次约 3.1 KB）。别的协程照常工作。panic 的来源包括 arena 到达上限（上一条）：宿主函数在协程里调用 `Table.Preallocate` 放不下就是这条路径。
-  09 §11.2 的约定是 panic 之后丢弃 State，按这个约定它不算缺陷，但同一节写的「后续调用直接拒绝」没有实现，宿主接着用不会得到提示。
+  （空协程每次约 3.1 KB）。arena 没有被占满时，别的协程照常工作。panic 有两类来源。一类是宿主函数自己 panic。另一类是 arena 到达上限（上一条），
+  不需要宿主函数参与：脚本在协程里 `string.rep` 一个比上限大的字符串，或者在协程里循环把 arena 占满，协程都停在 running；
+  后一种写法下循环建的表一直被它保着，`Collect()` 之后占用是 3583 KB（同一个循环在主线程上是 12 KB）。
+  对第一类，09 §11.2 的约定是 panic 之后丢弃 State，协程留在 running 不算缺陷，但同一节写的「后续调用直接拒绝」没有实现，宿主接着用不会得到提示。
+  第二类 09 §11.2 没有覆盖（上一条），它算不算缺陷取决于 #376 的决定。
   是照约定补上拒绝、还是让 `Resume` 在 panic 穿过时把协程标成 dead，等维护者决定。见 [#377](https://github.com/Liam0205/wangshu/issues/377)。
 
 - **【未做，等维护者决定】GC 的 pause 比例与官方差 100 个百分点；池化复用时回收器的设置不恢复** — 望舒按上次回收以来新分配的字节数
