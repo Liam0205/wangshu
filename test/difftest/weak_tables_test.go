@@ -7,13 +7,60 @@ import (
 	"github.com/Liam0205/wangshu"
 )
 
-// weakTableCases pin when a table is weak, each with the output lua5.1 gives: the collector
-// reads __mode from the table's metatable at each collection (#367), so the field as it is when
-// the collection runs decides, for every table that uses the metatable.
+// weakTableCases pin two things about weak tables, each with the output lua5.1 gives.
+//
+// A weak table never loses a string (#348): lua5.1's iscleared marks a string it finds on the
+// weak side and keeps the entry. The strings are built at run time, because a literal is a
+// constant of the chunk and stays alive anyway.
+//
+// Whether a table is weak is read from its metatable's __mode at each collection (#367), so the
+// field as it is when the collection runs decides, for every table that uses the metatable.
 //
 // The results do not depend on when collections run: an object that has to be alive at some
 // point is held by a local until then.
 var weakTableCases = []struct{ name, src, want string }{
+	{"strings_stay_as_weak_values_and_weak_keys", `
+local n = 3
+local wv = setmetatable({}, {__mode = "v"}) wv[1] = "str" .. n wv.x = "y" .. n wv.t = {}
+local wk = setmetatable({}, {__mode = "k"}) wk["key" .. n] = 1 wk[{}] = 2
+collectgarbage() collectgarbage()
+local ks = {} for k in pairs(wk) do ks[#ks + 1] = tostring(k) end
+return wv[1], wv.x, wv.t, table.concat(ks, " ")`, "str3\ty3\tnil\tkey3"},
+	// With both sides weak, an entry goes when its key or its value is an object that died, and
+	// stays when both are strings or numbers.
+	{"strings_stay_with_weak_keys_and_values", `
+local n = 3
+local w = setmetatable({}, {__mode = "kv"})
+w["k" .. n] = "v" .. n
+w[1] = "s" .. n
+w[{}] = "x" .. n
+w["o" .. n] = {}
+collectgarbage() collectgarbage()
+local count = 0
+for _ in pairs(w) do count = count + 1 end
+return count, w.k3, w[1], w.o3`, "2\tv3\ts3\tnil"},
+	// What the difference meant for a script: a weak-valued cache of computed strings was empty
+	// after every collection.
+	{"a_cache_of_computed_strings_survives_collections", `
+local cache = setmetatable({}, {__mode = "v"})
+for i = 1, 200 do cache[i] = ("text"):rep(3) .. i end
+for i = 1, 200 do cache["key" .. i] = ("text"):rep(2) .. i end
+collectgarbage() collectgarbage()
+local n = 0
+for i = 1, 200 do
+  if cache[i] == "texttexttext" .. i then n = n + 1 end
+  if cache["key" .. i] == "texttext" .. i then n = n + 1 end
+end
+return n`, "400"},
+	// The entry the traversal stands on is cleared because its value died; its key is a string,
+	// and the traversal continues from it.
+	{"traversal_continues_from_the_string_key_of_a_cleared_entry", `
+local w = setmetatable({}, {__mode = "kv"})
+local keep = {}
+for i = 1, 5 do keep[i] = {} w["key" .. i] = keep[i] end
+local n = 0
+for k, v in pairs(w) do v = nil keep = nil collectgarbage() n = n + 1 end
+return n, next(w)`, "1\tnil"},
 	{"mode_set_after_setmetatable", `
 local mt = {}
 local t = setmetatable({}, mt)

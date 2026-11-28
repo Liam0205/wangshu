@@ -147,7 +147,8 @@ func modeSlot(mt arena.GCRef) uint8 {
 //
 // Weak-table exception (06 §8.4): the weak side of a weak table is not marked, and the
 // table is registered in weakList together with the mode read here. clearWeakTables
-// then removes the entries whose weak side died.
+// then marks the strings on that side (a string is never removed from a weak table) and
+// removes the entries whose object died.
 func (c *Collector) scanTable(t arena.GCRef) {
 	weakKey, weakVal := c.weakMode(t)
 	// Array segment: keys are numbers, so weak keys have no effect; values are governed by weakVal.
