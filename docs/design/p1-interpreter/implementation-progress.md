@@ -36,7 +36,7 @@
 | stdlib 必做列 | table(insert/remove/concat/sort/getn/unpack)、math 补全(fmod/modf/random/三角/deg/rad + pi/huge)、os(time/clock/date/getenv)、io.write、unpack/xpcall;**io 三个标准流 + io.read/io.lines 与 debug 的 traceback/getinfo 在 2026-07-29(#205)补上**(见下方对账条目) | 10 裁剪表 / 10 §10.1.1 / 09 §13.4 | `72a09d5` + #205 一轮 |
 | 协程 | 路线 B:yield 哨兵经显式错误通道冒泡(08 §3.4 对称机制),pendingResume 记录恢复点,resume 参数写回 yield CALL 结果寄存器;coroutine.create/resume/yield/status/wrap/running;跨 thread upvalue 经 uvOwner | 08 §3 | `c0f2ba9` |
 | 错误目录 | chunkname:line: 位置前缀(error level 语义,level=0 不加)+ traceback(顶层未捕获自动附)| 09 | `473e4dd` |
-| 弱表/finalizer | __mode 解析缓存进 GCHeader flags(setmetatable 唯一写入口),GC clear 弱分支激活;SetFinalizerRunner + __gc 创建逆序执行 | 06 §8.4/§10、07 §13 | `7078fcf` |
+| 弱表/finalizer | GC 标记表时读元表的 __mode(2026-11-29 之前是 setmetatable 时解析并缓存进 GCHeader flags,见本文 2026-11-29 一节),GC clear 弱分支激活;SetFinalizerRunner + __gc 创建逆序执行 | 06 §8.4/§10、07 §13 | `7078fcf` |
 | arena ABI | wangshu.Arena 四类型列(float64/int64/bool/string)+ presence bitmap + 字符串池去重;Program.Call(state, arena, args);脚本侧 arena.col[i] 零拷贝即时装箱、只读、ColInt64 2^53 护栏 | 11 §3-§5 | `5122ae8` |
 | difftest 生成器 | 受控文法随机脚本(类型化局部池),200 确定性种子差分测试官方 5.1.5 全部逐字节一致 | 12 §3.2 | `e1ddf2f` |
 | per-item drop-in 子集 | `State.SetGlobal/GetGlobal/Call(fn,args...)` + `Register/RegisterModule` + 公共 `HostFn` 类型;`Value` 加 `kFunction` kind(外部不可构造,只能 GetGlobal 取);State pin 表 + GC 根接入(`PinRef/UnpinRef/visitExtraRefs`),globals 覆盖与 freelist 复用下旧 fn Value 仍安全可调;`Value.Release()` 显式释放 pin 槽 | 11 §7.1 / §9.1 (issue #1) | `87031c2` + `cb6e1ae` |
@@ -1193,10 +1193,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 - `test/difftest`：`TestDiff_ClearWhileTraversing`，18 段结果与遍历顺序无关的脚本，不经过 prelude，直接与 `lua5.1` 比较，在普通回收
   和每个安全点都回收两种方式下各执行一遍；`nextvar.lua` 的「erasing values」一段原样收在里面。`TestTiered_ClearWhileTraversing`，6 段
   脚本在 P3 / P4 下按「解释器预热、再强制升层」执行，断言进入了升层代码。`TestDiff_NextFromCollectedStringKey` 固定上面第 2 条里与官方
-  不同的那一种情况（见下）。`TestDiff_NextFromKeysOfClearedEntries`、`TestRemovedStringKeysOfWeakValuedTable` 固定弱表上两种已删除节点
+  不同的那一种情况（见下）。`TestDiff_NextFromKeysOfClearedEntries`、`TestRemovedStringKeysOfWeakTables` 固定弱表上两种已删除节点
   各自的结果，`TestDiff_InsertionsAfterClearedEntries` 固定「回收器清掉过条目的表里再插入新键，结果随回收时机变化」（弱表上两边相同；
   变成强表之后望舒仍随回收变化），`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestDiff_NextFromDebugNamesOfClearedEntries` 固定键是官方另有引用的字符串
-  （库表和注册表里的名字、函数原型里的源名和局部变量名、只作为另一张弱键表里条目的键、或者另一张弱值表里条目的值存在的字符串，最后一种是 `TestDiff_NextFromKeysHeldByWeakTables`）时两边各自的结果，`TestDiff_NextFromConstantsOfDroppedChunks` 固定键是已经丢掉的
+  （库表和注册表里的名字、函数原型里的源名和局部变量名）时两边各自的结果，`TestDiff_NextFromKeysHeldByWeakTables` 固定键是另一张弱表引用着的字符串时两边相同，`TestDiff_NextFromConstantsOfDroppedChunks` 固定键是已经丢掉的
   代码块的字符串常量（望舒一直让它存活，[#359](https://github.com/Liam0205/wangshu/issues/359)）时望舒一侧的结果，
   `TestDiff_NextFromKeysRemovedFromAnotherTable` 固定键在别的表里被赋 nil 删过（望舒由那张表的节点保活）时望舒一侧的结果。
 - `test/api`：`TestTableForEach_ClearingEntries`；`TestTableForeach_PanicInCallbackReleasesTheValue`（`table.foreach` 的回调里 arena 用尽，
@@ -1222,7 +1222,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   `TestDiff_NextFromKeysOfClearedEntries` 固定望舒一侧的结果。键是官方永远不回收的字符串（保留字、`ltm.c` 列的元方法名、`"not enough memory"`）时，官方的 `next` 总是成功，
   望舒里这个字符串没有别的引用时报错（`__index` 这样另有引用的两边都成功），这一种修改前就有，`TestDiff_NextFromFixedKeysOfClearedEntries` 固定两边各自的结果。
   更一般地，一个字符串在两边是否另有引用不一定相同，被清掉的条目上 `next` 的结果随之不同，两个方向都有：官方的库表、`package` 表、注册表
-  和函数原型的调试信息（源名、局部变量名、upvalue 名）引用着望舒没有引用的字符串，官方的弱表也从不清字符串（[#348](https://github.com/Liam0205/wangshu/issues/348)），这时官方成功、望舒报错；望舒让加载过的每个代码块的字符串常量
+  和函数原型的调试信息（源名、局部变量名、upvalue 名）引用着望舒没有引用的字符串，这时官方成功、望舒报错；望舒让加载过的每个代码块的字符串常量
   一直存活（[#359](https://github.com/Liam0205/wangshu/issues/359)），别的表里赋 nil 删掉的键也由那张表的节点保活（本条开头的保活对每张表都生效，
   官方的已删除节点不算引用），这两种情况望舒成功。
 - 上面第 6 条。`TestDiff_NextOnRemovedKeyAfterStores` 固定十段脚本两边各自的结果：前三段的原因是布局，#349 解决之后应当变成两边
@@ -1249,10 +1249,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 [P4 implementation-progress §30](../p4-method-jit/implementation-progress.md)），`TestTiered_SingleStoreTemplate` 的第 6 段
 （`array_slot_outside_another_table`）断言。
 
-**这一轮没有修、另外登记的存量问题**：弱表会清掉字符串（[#348](https://github.com/Liam0205/wangshu/issues/348)）；
-弱表模式在 `setmetatable` 时缓存，之后改元表的 `__mode` 不起作用（[#367](https://github.com/Liam0205/wangshu/issues/367)）；
-`loadstring` 得到的函数丢掉之后它的字符串常量不回收（[#359](https://github.com/Liam0205/wangshu/issues/359)）；
-哈希部分的遍历顺序与官方不同（[#349](https://github.com/Liam0205/wangshu/issues/349)）。同时登记的另外两项随后修了：P4 单条表访问的
+**这一轮没有修、另外登记的存量问题**：`loadstring` 得到的函数丢掉之后它的字符串常量不回收（[#359](https://github.com/Liam0205/wangshu/issues/359)）；
+哈希部分的遍历顺序与官方不同（[#349](https://github.com/Liam0205/wangshu/issues/349)）。同时登记的另外四项随后修了。弱表会清掉字符串
+（[#348](https://github.com/Liam0205/wangshu/issues/348)）、弱表模式在 `setmetatable` 时缓存（[#367](https://github.com/Liam0205/wangshu/issues/367)）
+这两项的记录在本文 2026-11-29 一节。另外两项：P4 单条表访问的
 模板不检查下标是否在表内（[#350](https://github.com/Liam0205/wangshu/issues/350)）；P4 arm64 的同一组模板在数组下标 4096 以上、
 哈希部分节点下标从 1365 起的若干段上访问到错误的槽位（逐段的情况在 issue 里，[#351](https://github.com/Liam0205/wangshu/issues/351)）。两项的记录在
 [P4 implementation-progress §30](../p4-method-jit/implementation-progress.md)。
@@ -1480,6 +1480,84 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   | 下标表扩的时候丢掉已缓存的格子 | `TestGrowProfileIndex_OneAtATime` |
 - **没有在这里做的**：加载中途分配失败时，这次加载的原型已经追加进 `State` 的原型表、主闭包也可能已经记下，宿主每重试一次就再追加一份（上面第四个缓存测试里三次失败的加载各留下一个主闭包）。
   修改前也是这样；arena 到达上限之后 `State` 该是什么状态要一起决定，记在 [#376](https://github.com/Liam0205/wangshu/issues/376)。
+
+## 2026-11-29：弱表不清字符串、每轮回收读 `__mode`、回收结束 `stop`（#348、#367、#354）
+
+三个都是回收器与官方 5.1.5 的行为差别，都是前几轮的本地审查登记的，三种构建相同（问题在回收器，不在执行层）。
+
+| 现象（修改前） | 官方 | 改动 | 位置 |
+|---|---|---|---|
+| 只被弱表弱侧引用的字符串连同条目被清掉：`wv[1] = "str" .. n` 在回收之后是 nil（#348） | 字符串从不被清（`iscleared` 把它标活） | `clearWeakTables` 清条目之前先对所有弱表走一遍，把弱侧的字符串标活 | `gc/sweep.go::markWeakStrings` |
+| `setmetatable` 之后才设置、改掉或去掉元表的 `__mode` 不起作用（#367） | 每次标记表时读元表的 `__mode` | 标记表时读元表；表头里的两个缓存位和 `SetMeta` 里的解析去掉 | `gc/mark.go::weakMode`、`object/table.go::TableGetStr`、`crescent/meta.go` |
+| `collectgarbage("stop")` 之后的 `collectgarbage()` / `("step")` 不恢复自动回收（#354） | 没有「停止」状态，回收结束时阈值重新算 | 每次回收的结尾清掉 `stopped` | `gc/collector.go::Collect` |
+
+机制写在 [06 §8.2、§8.4](./06-memory-gc.md)，语义写在 [07 §13](./07-metatables-metamethods.md)，`collectgarbage` 的选项表在 [10 §4.6](./10-stdlib.md)。下面只记这三处文档里没有的东西。
+
+**#348 的两个取舍。** 一是标活的范围照官方的 `cleartable` 走：条目的键是字符串就标活，键没有死才看值。所以键是已死对象的条目，它的字符串值不因为这个条目存活；
+值是已死对象的条目，它的字符串键活过这一轮（`"kv"` 模式下正停在这个条目上的遍历因此可以继续），下一轮起节点不再保活它（#338 定的规则）。
+二是标活和清条目分成两遍。只走一遍的话，结果取决于弱表在 `weakList` 里的先后：表 A 有一个以前被清掉的条目，节点里还留着字符串键 `s`、不保活它；
+表 B 的弱值里有 `s`。先处理 A 时 `s` 还是死白，A 的节点把键换成占位值；先处理 B 就不会。分成两遍之后两种顺序结果相同。
+
+**#367 的开销。** 修改前标记一张表只读表头的两位，修改后要查元表。做了两处省略：整个 State 里没有 `"__mode"` 这个字符串时一张元表都不查；
+查过的元表记在每轮清空的 256 项缓存里。量过的两种堆和结果在 06 §8.4 第 1 点。
+
+**#354 清标志的位置。** 清在 `Collector.Collect` 的结尾，不是清在 `collectgarbage` 的 `collect` / `step` 分支里。两种做法对脚本没有区别，
+区别在宿主的 `State.Collect()`：清在回收器里，宿主的 `Collect()` 也结束停止状态，与官方的 `lua_gc(L, LUA_GCCOLLECT, 0)` 相同；
+池化复用时在归还点调一次 `Collect()`，脚本留下的停止状态就不会带给下一个借用者（比例等其余设置仍然沿用，[#353](https://github.com/Liam0205/wangshu/issues/353)）。
+停止期间检查点不发起回收，所以走到 `Collect` 的只有明确要求的回收，清标志不会把脚本刚设的 `stop` 立刻抵消；
+唯一的例外是终结器在回收过程中调用 `collectgarbage("stop")`，这次回收结束时它被清掉，官方在这种情况下也留不住。
+`restart` 之后的回收时机（官方下一次分配就回收，望舒按原阈值继续）没有改。
+
+**没有动的相邻问题。** `__mode` 里带 `\0` 时官方只看第一个 `\0` 之前的部分，望舒看整个字符串，仍在
+[#355](https://github.com/Liam0205/wangshu/issues/355) 里等决定。
+
+**官方测试套件。** `gc.lua` 在第 111 行（增量 step 的断言）截断，后面的弱表一段因此一直没有执行，其中第 167 行断言的正是「弱表不清字符串」。
+这一段（第 118–200 行，到用 `newproxy` 的 userdata 一段之前）登记进 `resumeAt`，执行 115 次断言，与 `lua5.1` 执行同一段的次数相同；
+修改前它在第 161 行失败。
+
+**测试。**
+
+- `internal/crescent`：`weak_strings_test.go` 五个（三种模式下数组部分的值、哈希部分的值、键都留下；值死了的条目的字符串键活过这一轮；键死了的条目的字符串值不存活；
+  另一张弱值表保着的字符串是已清条目的键时，两种先后顺序下都不被换掉；表后来变成强表时也一样）。`weak_mode_test.go` 五个（之后设置、之后去掉、共用元表、
+  `__mode` 的各种取值、3000 张各有元表的表按各自的元表清理）。
+- `internal/object`：`TestTableGetStr`（主位置、冲突链末尾、已删除的键、不存在的键、占位键、没有哈希部分的表、只有一个节点的表）。
+- `internal/gc`：`TestCollect_EndsAStop`、`TestCollect_EndsAStopInTheGCPendingWord`（P3 的循环读的标志字跟着变）、`TestFindInterned`。
+- `test/difftest`：`TestDiff_WeakTables` 十一段，每段记下 `lua5.1` 的输出并与本机的 `lua5.1` 核对，望舒按「普通回收 / 每个安全点都回收」乘「要求升层 / 不要求」四种方式各执行一遍。
+  `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用与 `lua5.1` 比较（差分 fuzz 的 prelude 把 `collectgarbage` 换成了桩，看不到它），
+  `TestTiered_GCStopEndedByCollectOrStep` 在 P3 / P4 下让分配的循环在升层代码里执行，并断言进入了升层代码。
+  原来固定 #348 差异的两个测试改成固定新的结果：`TestDiff_NextFromKeysHeldByWeakTables` 现在两边相同；`TestRemovedStringKeysOfWeakValuedTable`
+  改名为 `TestRemovedStringKeysOfWeakTables`，加上了原来因为 #348 排除在外的 `"k"`、`"kv"` 两种模式。
+- `test/api`：`TestCollect_EndsAScriptsStop`（宿主的 `Collect()` 结束脚本留下的停止状态），P3 / P4 下另有 `…Compiled`。
+- `test/luasuite`：`gc.lua:118-200`。
+
+**变异核对。** 每行改一处代码，经 `go test -overlay` 施加（不动工作区的文件），在默认构建上运行
+`./internal/gc/ ./internal/object/ ./internal/crescent/ ./test/difftest/ ./test/luasuite/ ./test/api/` 六个包，列出失败的顶层测试。
+加了测试之后把整张表重跑一遍再替换。
+
+| 改法（`internal/gc` 的 `sweep.go` / `mark.go` / `collector.go`，或 `internal/object/table.go`） | 失败的测试 |
+|---|---|
+| `clearWeakTables` 里去掉调用 `markWeakStrings` 的那个循环 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
+| 把 `markWeakStrings(w, dead)` 挪进清条目的循环，每张表标完马上清，不再先标完全部弱表 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
+| `markWeakStrings` 里去掉 `c.markString(k, dead)` | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
+| `markWeakStrings` 里去掉哈希部分的 `c.markString(v, dead)`（连同外面的 `if`） | `TestDiff_WeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringsAreNotCleared` |
+| `markWeakStrings` 里去掉数组部分的 `c.markString(...)` | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeak_StringsAreNotCleared` |
+| `markWeakStrings` 里去掉 `if !c.refIsDead(k, dead)`，值无条件标活 | `TestWeak_StringValueOfAnEntryClearedForItsKey` |
+| `markRoots` 里去掉清空 `modeCacheMeta` 的那一行 | `TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeakMode_SetAfterTheMetatable` |
+| `weakMode` 里把 `c.modeCacheMeta[slot] != mt` 改成 `c.modeCacheMeta[slot] == 0`（槽位被别的元表占着也当作命中） | `TestWeakMode_ManyMetatables` |
+| `weakMode` 里 `__mode` 不是 nil 也不是字符串时把两位都置上 | `TestDiff_WeakTables`、`TestWeakMode_Values` |
+| `markRoots` 里把 `c.modeKey = c.findInterned(modeName)` 改成 `c.modeKey = 0` | 33 个：`TestWeakMode_*` 4 个、`TestWeak_*` 13 个，其余是用到弱表的差分、API 和官方套件测试（`TestDiff_WeakTables`、`TestOfficialSuite` 等） |
+| `object.TableGetStr` 里把沿冲突链前进的 `i = int32(a.WordAt(base + 16))` 改成 `i = -1` | `TestDiff_WeakTables`、`TestTableGetStr` |
+| `object.TableGetStr` 里把比较键的条件改成恒真 | `TestDiff_WeakTables`、`TestTableGetStr` |
+| `Collect` 结尾去掉 `c.stopped = false` | `TestCollect_EndsAScriptsStop`、`TestCollect_EndsAStop`、`TestCollect_EndsAStopInTheGCPendingWord`、`TestDiff_GCStopEndedByCollectOrStep` |
+| `Collect` 结尾把 `c.stopped = false` 挪到 `c.updateGCPending()` 之后 | `TestCollect_EndsAStopInTheGCPendingWord` |
+| `SetPause` 里加一行 `c.SetStopped(false)` | `TestDiff_GCStopEndedByCollectOrStep` |
+
+施加的办法：把改过的文件另存一份，写一个 overlay 文件 `{"Replace": {"<仓库里那个文件的绝对路径>": "<改过的那一份的路径>"}}`，然后执行
+`go test -overlay <overlay 文件> -count=1 <上面六个包>`。停止开关的三行在 P3、P4 构建下（加 `-tags "wangshu_p3 wangshu_profile"` 或 `"wangshu_p4 wangshu_profile"`）也跑过：
+「去掉 `c.stopped = false`」另外使 `TestTiered_GCStopEndedByCollectOrStep` 和 `TestCollect_EndsAScriptsStopCompiled` 失败，
+「`SetPause` 里加一行」另外使 `TestTiered_GCStopEndedByCollectOrStep` 失败，「挪到 `updateGCPending()` 之后」仍然只有 `TestCollect_EndsAStopInTheGCPendingWord` 一个失败
+（循环里每次分配都会重新同步那个标志字，脚本层面看不出这一处先后）。
+`clearWeakTables` 清条目的条件里 `w.weakKey &&`、`w.weakVal &&` 两个判断去掉之后没有测试失败，这是等价的改法：强的一侧在标记阶段都标过，不会是死白。
 
 ## 相关
 
