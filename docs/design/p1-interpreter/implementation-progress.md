@@ -1393,9 +1393,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
     - 换回修改前的 `alloc.go`：overlay 换的是 `internal/crescent/alloc.go`，内容取 `git show f6bf18d:internal/crescent/alloc.go`。
     - 重建哈希部分：`growArray` 的函数体（开头「没有扩大就返回」之后）换成下面六步。一，把哈希部分里键和值都不是 nil 的条目收集到一个 Go 切片里，
       从最后一个节点往前（表里的第二行）或者从第一个节点往后（第三行）。二，把旧数组的每一格读进另一个 Go 切片，记下旧数组块和旧节点块。
-      三，`AllocTableArray` 分配新数组、`AllocCharge`、`SetTableArray` 换上去，把第二步读出来的非 nil 值用 `SetTableArrayAt` 写回原来的下标。
-      四，哈希部分不为空时用 `AllocTableNode` 分配一块同样大小的节点块，`SetTableNode` 换上去，`SetTableLastFree` 设成节点数。
-      五，`BumpGen`，释放旧数组块和旧节点块。六，把第一步收集的条目按收集的顺序逐个 `rawSet` 回去。
+      三，`AllocTableArray` 分配新数组、`AllocCharge(nasize*8)`、`SetTableArray` 换上去，把第二步读出来的非 nil 值用 `SetTableArrayAt` 写回原来的下标。
+      四，哈希部分不为空时用 `AllocTableNode` 分配一块同样大小的节点块，`SetTableNode` 换上去，`SetTableLastFree` 设成节点数
+      （新节点块记不记账都得到表里的结果，记的话是 `AllocCharge(hsize*3*8)`）。
+      五，`BumpGen`，释放旧数组块（`asize*8` 字节）和旧节点块（`hsize*3*8` 字节）。六，把第一步收集的条目按收集的顺序逐个 `rawSet` 回去。
     - 什么都不做：函数开头直接返回。
     - 不搬键：扫描哈希部分的循环里，去掉写数组格子和清节点值的两行，并把 `if idx, ok := arrayIndex(…)` 里的 `idx` 换成 `_`（不换的话 `idx` 没有被用到，编译不过）。
     - 搬了值但不清原节点：去掉 `st.nodeSetVal(t, i, value.Nil)`。
