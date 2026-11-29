@@ -1785,14 +1785,15 @@ return s`
 }
 
 // **Copied arch matrix** (continuing PR comment c5ef665 review): this function
-// hardcodes a copy of the jit/arch_*.go::archSupportsFrameInline() matrix; when the
-// arch support surface expands in the future, this needs manual updating. The jit
+// hardcodes a copy of the jit/arch_*.go::archSupportsFrameInline() matrix (amd64 and
+// arm64 return true there); when the arch support surface expands in the future, this
+// needs manual updating. The jit
 // package does not export the real source function (unexported within the package),
 // so the test package cannot call it directly, hence the compromise copy. **When a
 // new arch enables archSupportsFrameInline, remember to update this function's
 // return matrix accordingly** (grep `archSupportsFrameInlineForTest` to find all uses).
 func archSupportsFrameInlineForTest() bool {
-	return runtime.GOARCH == "amd64"
+	return runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64"
 }
 
 // TestPJ5_FrameInline_E2E_SelfUsage checks PJ5 Option B Spike 1 frame setup inlining

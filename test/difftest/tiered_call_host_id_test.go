@@ -51,7 +51,8 @@ local r = fib2(7)
 return warm, r`
 
 // TestTiered_CallSiteGetsAHostFunction requires force-all and the interpreter to agree for
-// every number of functions in front of the script.
+// every number of functions in front of the script, and the force-all run to have entered
+// compiled code.
 func TestTiered_CallSiteGetsAHostFunction(t *testing.T) {
 	run := func(t *testing.T, src string, force bool) string {
 		prog, err := wangshu.Compile([]byte(src), "hostid")
@@ -61,6 +62,11 @@ func TestTiered_CallSiteGetsAHostFunction(t *testing.T) {
 		st := newInterpBaselineState()
 		st.SetForceAllPromote(force)
 		res, err := prog.Run(st)
+		if n := st.GibbousEntries(); force && n == 0 {
+			t.Errorf("the force-all run never entered compiled code")
+		} else if !force && n != 0 {
+			t.Errorf("the interpreter-only run entered compiled code %d times", n)
+		}
 		if err != nil {
 			return "error: " + strings.SplitN(err.Error(), "\n", 2)[0]
 		}
