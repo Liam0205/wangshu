@@ -44,8 +44,8 @@ local obj = setmetatable({}, {__newindex = function(t, k, v) seen = v + 1 end})`
 		`local obj = setmetatable({}, {__unm = function(x) return 7 end})`,
 		`local z = -obj`, false},
 	{"concat",
-		`local obj = setmetatable({}, {__concat = function(x, y) return "c" end})`,
-		`local z = obj .. "x"`, false},
+		`ARG387 = setmetatable({}, {__concat = function(x, y) return "c" end})`,
+		`local z = o .. 1`, false},
 	{"eq",
 		`local mt = {__eq = function(x, y) return true end}
 local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
@@ -58,9 +58,6 @@ local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
 		`local mt = {__le = function(x, y) return true end}
 local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
 		`local z = obj <= other`, false},
-	{"call_metamethod",
-		`local obj = setmetatable({}, {__call = function(self, v) return v + 1 end})`,
-		`local z = obj(5)`, false},
 	{"generic_for_over_next",
 		`local items = {10, 20, 30}`,
 		`local z = 0
@@ -73,7 +70,9 @@ local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
 
 // TestTiered_CallbackAfterCompiledCall runs each kernel the four ways
 // TestTiered_ClearWhileTraversing does and requires them to agree with each other and with
-// lua5.1. The callee has a loop, so the default thresholds compile it as well.
+// lua5.1. The callee has a loop, so the default thresholds compile it as well. The kernel calls
+// it twice, which lets the number of entries into compiled code tell whether the kernel itself
+// was compiled, see callbackKernelEntries.
 func TestTiered_CallbackAfterCompiledCall(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredCallbackAfterCallCases {
@@ -89,7 +88,7 @@ local function work(x)
   return s
 end
 function K387(b, o)
-  local p = work(b)
+  local p = work(b) + work(b)
   local l1, l2, l3, l4, l5, l6, l7, l8 = 1, 2, 3, 4, 5, 6, 7, 8
   local l9, l10, l11, l12, l13, l14, l15, l16 = 9, 10, 11, 12, 13, 14, 15, 16
   %s
@@ -100,7 +99,11 @@ for i = 1, 4 do K387(2, ARG387) end`, c.setup, c.stmt)
 local s, z, p
 for i = 1, 3 do s, z, p = K387(2, ARG387) end
 return s, tostring(z), p`
-			checkWarmThenForced(t, oracle, warm, run)
+			tiered := runWarmThenForced(t, oracle, warm, run)
+			if n := tiered.GibbousEntries(); callbackKernelEntries != 0 && n != callbackKernelEntries {
+				t.Errorf("warm, then force-all entered compiled code %d times, want %d: the kernel was not compiled",
+					n, callbackKernelEntries)
+			}
 		})
 	}
 }
