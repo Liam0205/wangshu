@@ -6,7 +6,7 @@ import "github.com/Liam0205/wangshu/internal/value"
 
 // Wasm function indices for imported helpers (02-translation §6.4).
 //
-// The gibbous module imports a set of Go helpers (env.h_*); imported funcs
+// The gibbous module imports a set of Go helpers (host.h_*); imported funcs
 // occupy the leading slots of the Wasm function index space (imports precede
 // local funcs). These constants are each helper's index in the import list,
 // and must stay **strictly consistent** with the import declaration order in
@@ -14,10 +14,10 @@ import "github.com/Liam0205/wangshu/internal/value"
 //
 // Helpers used by PW2 (straight-line opcodes GETUPVAL/SETUPVAL/RETURN):
 const (
-	helperGetUpval  uint32 = iota // env.h_getupval (base i32, b i32) -> (i64)
-	helperSetUpval                // env.h_setupval (base i32, b i32, val i64) -> ()
-	helperReturn                  // env.h_return   (base i32, pc i32, a i32, b i32) -> (i32)
-	helperSafepoint               // env.h_safepoint(base i32, pc i32) -> (i32 status)  back edges
+	helperGetUpval  uint32 = iota // host.h_getupval(base i32, b i32) -> (i64)
+	helperSetUpval                // host.h_setupval(base i32, b i32, val i64) -> ()
+	helperReturn                  // host.h_return  (base i32, pc i32, a i32, b i32) -> (i32)
+	helperSafepoint               // host.h_safepoint(base i32, pc i32) -> (i32 status)  back edges
 	helperArith                   // host.h_arith   (base,pc,op,b,c,a i32) -> (i32 status)  PW3
 	helperUnm                     // host.h_unm     (base,pc,b,a i32) -> (i32 status)        PW3
 	helperLen                     // host.h_len     (base,pc,b,a i32) -> (i32 status)        PW3

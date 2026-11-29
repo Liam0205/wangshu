@@ -450,7 +450,7 @@ func (st *State) ResetGlobalsToBaseline() {
 // Return-to-pool: before reusing a State (if doing State pooling) call
 // RemoveContext to clear it, otherwise the next Borrow reuses a stale ctx.
 //
-// Performance: the cost is at the same preemption point as chargeStep, adding
+// Performance: the cost is at the same preemption point as the step budget, adding
 // one atomic.Pointer.Load + nil check; when no ctx is injected it's a fast-path
 // nil compare, near-zero cost (no impact observed in the performance-round
 // benchmarks).

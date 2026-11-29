@@ -6,11 +6,11 @@ package wasm
 //
 // Wraps the translation output (function body bytes, translate.go) into a
 // complete Wasm module binary: import memory (the block adopted by the shared
-// arena) + import helpers (env.h_*) + one exported entry function proto_entry.
+// arena) + import helpers (host.h_*) + one exported entry function proto_entry.
 //
 // module structure (section order per the Wasm spec):
 //   Type(1)     : function signatures (entry + each helper)
-//   Import(2)   : env.memory + env.h_getupval/h_setupval/h_return/h_safepoint
+//   Import(2)   : env.memory, env.table + the host.h_* helpers
 //   Function(3) : type index of the local function (entry)
 //   Export(7)   : export entry function "run"
 //   Code(10)    : entry function body
@@ -163,7 +163,7 @@ func typeSection() []byte {
 // memory import does not occupy function index space.
 func importSection() []byte {
 	var p []byte
-	// count = 1 memory + 1 table + 24 funcs = 26 (PW10 R3 adds env.h_callerr)
+	// count = 1 memory + 1 table + 24 funcs = 26 (PW10 R3 adds host.h_callerr)
 	p = append(p, uleb32(26)...)
 
 	// import env.memory : memory (limits flags=0 min=1) -- the shared holder's memory
