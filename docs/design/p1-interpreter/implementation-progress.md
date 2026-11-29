@@ -1581,7 +1581,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 |---|---|---|---|---|
 | 分配循环：`keep[i % 1000 + 1] = {i, "s" .. i}` 40 万次，重复 5 遍（整段脚本的耗时，其间回收 835 次） | 552.16 / 560.08 / 663.15 ms | 550.43 / 569.35 / 616.84 ms | 1.02 | 重叠 |
 
-这一行两组的范围重叠。它对函数的排列很敏感：修改前后各只构建一个程序时，独立审查量到修改后慢 7% 到 9%，我量到慢 5%，而回收的次数和结束时的占用前后相同（835 次、157.4KB）。
+这一行两组的范围重叠。它对函数的排列很敏感：修改前后各只构建一个程序时，独立审查量到修改后慢 7% 到 9%，我量到慢 5%，而回收的次数前后相同（835 次），结束时 `collectgarbage("count")` 读到的占用也相同。
 
 **#354 清标志的位置。** 清在 `Collector.Collect` 的结尾，不是清在 `collectgarbage` 的 `collect` / `step` 分支里。两种做法对脚本没有区别，
 区别在宿主的 `State.Collect()`：清在回收器里，宿主的 `Collect()` 也结束停止状态，与官方的 `lua_gc(L, LUA_GCCOLLECT, 0)` 相同；
@@ -1607,7 +1607,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   `TestMarkMetatable_LooksOncePerCollection`（标完第一张表之后手工改掉元表的 `__mode`，同一轮里第二张表拿到的仍是第一次读到的；下一轮两张表都拿到新值），
   `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`（一张弱值表有一个活条目和两个已清条目留下的节点，其中一个的字符串键由排在后面的另一张弱表保着：
   走完第一张表记下的正好是这两个节点，回看之后没人保着的那个键换成了占位值、表的 gen 变了，另一个键和活条目不动，记录清空而数组留着），
-  `TestClearWeakTables_GivesBackAListThatGotTooLarge`（这一轮用了不到四分之一的记录数组被释放，最小容量以内的保留）。
+  `TestClearWeakTables_GivesBackAListThatGotTooLarge`（经过一次没有弱表的完整回收，容量超过最小值的记录数组被释放，最小容量以内的保留）。
 - `test/difftest`：`TestDiff_WeakTables` 十一段，每段记下 `lua5.1` 的输出并与本机的 `lua5.1` 核对，望舒按「普通回收 / 每个安全点都回收」两种方式各执行一遍。
   这十一段都是主 chunk，哪一层都不编译主 chunk，所以它们在三种构建上都由解释器执行。升层代码里的弱表由 `TestTiered_WeakTables`（P3 / P4 构建）覆盖：
   四个内核分别在升层代码里往弱值表存运行时拼出来的字符串、数弱键表里回收之后剩下的条目、经内联缓存读弱值表的两个字段、设置和去掉两张表共用的元表的 `__mode`，
@@ -1619,6 +1619,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   改名为 `TestRemovedStringKeysOfWeakTables`，加上了原来因为 #348 排除在外的 `"k"`、`"kv"` 两种模式。
   `TestDiff_NextFromKeysOfClearedEntries` 加上了 `"kv"` 模式：值被清掉的条目，它的字符串键在这种模式下由回收器标活、活过那一轮，之后与弱值表一样。
   `TestDiff_WeakTables` 第四段（遍历停在被清掉的条目上还能继续）不依赖这次修改，修改前也通过：循环变量自己引用着键。
+  第十一段（`__mode` 的各种取值）修改前也通过：取值的解析修改前就是对的，这一段防的是 `markMetatable` 把它解析错（变异表里「不是 nil 也不是字符串时把两位都置上」一行由它发现）。
 - `test/api`：`TestCollect_EndsAScriptsStop`（宿主的 `Collect()` 结束脚本留下的停止状态），P3 / P4 下另有 `…Compiled`。
 - `test/luasuite`：`gc.lua:118-200`。
 
@@ -1638,6 +1639,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 | `clearDeadStringKeys` 结束时不清空记录（下一轮回收又拿这一轮的节点去换键） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysRemovedFromAnotherTable`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries` |
 | `clearDeadStringKeys` 从不释放记录用的数组 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
 | `clearDeadStringKeys` 每次都释放记录用的数组 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
+| `clearWeakTables` 在这一轮没有弱表时提前返回（不经过 `clearDeadStringKeys`） | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
 | `clearWeakTable` 里键已经死了也照样看值（值是字符串就被标活） | `TestWeak_StringValueOfAnEntryClearedForItsKey` |
 | `clearWeakTable` 里弱侧的字符串键不算死，但不标活 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`；`TestRemovedStringKeysOfWeakTables` 不结束（到 120 秒的超时；单独运行两次也都不结束，打印出来的调用栈停在回收器的 `scanTable` 里）；跳过它之后 `TestDiff_WeakTables` 也失败 |
 | `clearWeakTable` 里哈希部分弱侧的字符串值不算死，但不标活 | `TestDiff_WeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` |
