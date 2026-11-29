@@ -115,6 +115,9 @@ for i = 1, 50 do caller(o) end`
 			}
 			if c.hostCalls > 0 {
 				// The arguments of a call: the receiver and 7, after the callable table when there is one.
+				if len(hostArgs) < 2 {
+					t.Fatalf("the host function got %d arguments, want the receiver and 7", len(hostArgs))
+				}
 				last := hostArgs[len(hostArgs)-1]
 				if !value.IsNumber(last) || value.AsNumber(last) != 7 {
 					t.Errorf("the host function's last argument is %s, want 7", debugVal(st, last))
