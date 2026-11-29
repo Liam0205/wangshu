@@ -221,7 +221,7 @@ back edge safepoint 是 P3 相对 P1 解释器**新增的一类布点**——因
 ;; FORLOOP A sBx —— 热回边(FORPREP 已保证三槽 number,05 §10.1)
 (local.set $idx (f64.add (f64.load offset=8*A     (local.get $base))    ;; idx += step
                          (f64.load offset=8*(A+2) (local.get $base))))
-;; 方向敏感判界;step 编译期常量时(常见)特化为单比较(02 §3.5)
+;; 方向敏感判界;step 的符号每次迭代在运行期判断,没有按编译期常量特化(02 §3.5.2)
 (if (call $continue? (local.get $idx) (f64.load offset=8*(A+1) (local.get $base)) ...)
   (then
     (f64.store offset=8*A     (local.get $base) (local.get $idx))  ;; 回填内部 idx
