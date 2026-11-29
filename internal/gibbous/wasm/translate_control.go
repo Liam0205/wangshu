@@ -294,8 +294,7 @@ func (c *Compiler) emitForLoopTerm(em *emitter, proto *bytecode.Proto, cfg *cfg,
 	}
 	em.end()
 	*stack = (*stack)[:len(*stack)-1]
-	// Do not continue: falling out of the loop = exiting → idOut. In structured
-	// form FORLOOP is the loop tail, so falling out means exiting the loop; if
+	// Do not continue: falling out of the FORLOOP = exiting the loop → idOut. If
 	// idOut is not the fallthrough, a br is needed (handled by emitEdge).
 	return c.emitEdge(em, cfg, plan, *stack, bb, idOut)
 }

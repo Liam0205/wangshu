@@ -48,8 +48,10 @@ type basicBlock struct {
 	//   - conditional (EQ/LT/LE/TEST/TESTSET/TFORLOOP): pc++ skips the
 	//     adjacent JMP / falls into the JMP, two successors = fallthrough
 	//     (pc+1) and fallthrough+1 (after the skipped instruction)
-	//   - FORLOOP: jump back (succ=jumpTarget, back edge) or fall out
-	//     (succ=fallthrough)
+	//   - FORLOOP: on to the loop body (succ=jumpTarget; the instruction jumps
+	//     backwards, but the FORLOOP's block is the loop header and the loop's
+	//     back edge is the one that returns to it from the end of the body) or
+	//     fall out (succ=fallthrough)
 	//   - FORPREP: unconditional jump to FORLOOP (succ=jumpTarget)
 	//   - RETURN / TAILCALL (as last): no successor (function exit)
 	succs []int // successor BB ids (deduped, ordered)

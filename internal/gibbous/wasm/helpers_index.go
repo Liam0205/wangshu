@@ -17,7 +17,7 @@ const (
 	helperGetUpval  uint32 = iota // env.h_getupval (base i32, b i32) -> (i64)
 	helperSetUpval                // env.h_setupval (base i32, b i32, val i64) -> ()
 	helperReturn                  // env.h_return   (base i32, pc i32, a i32, b i32) -> (i32)
-	helperSafepoint               // env.h_safepoint(base i32, pc i32) -> ()  (for PW4 back edges; declared ahead)
+	helperSafepoint               // env.h_safepoint(base i32, pc i32) -> (i32 status)  back edges
 	helperArith                   // host.h_arith   (base,pc,op,b,c,a i32) -> (i32 status)  PW3
 	helperUnm                     // host.h_unm     (base,pc,b,a i32) -> (i32 status)        PW3
 	helperLen                     // host.h_len     (base,pc,b,a i32) -> (i32 status)        PW3
