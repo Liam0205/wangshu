@@ -711,7 +711,7 @@ type Collector struct {
    标活是边清边做的，一张表只走一遍，所以一个字符串活没活要等全部弱表走完才定。只有一种节点的处理依赖这个最终结果：
    回收器以前清掉的条目留下的节点，它还拿一个字符串当键、又不让它存活（第 3 点）。走到这种节点而它的字符串键还没被标活时，先不动它，
    把这个节点记下来（表和节点下标），全部弱表走完之后再回来把其中仍然死白的键换成 `object.DeadKey`（`clearDeadStringKeys`）；这样结果与表在 `weakList` 里的先后无关。
-   回看的只是记下来的节点，不重走它们所在的表；从记下到回看之间没有分配、没有 rehash，下标一直有效。记录用的数组在两次回收之间留着，一轮只用了不到四分之一时才释放。
+   回看的只是记下来的节点，不重走它们所在的表；从记下到回看之间没有分配、没有 rehash，下标一直有效。记录用的数组在两次回收之间留着；它的容量超过 1024 项、而一轮回收只用了不到四分之一时释放，没有弱表的回收也算一轮（用了 0 项），所以脚本丢掉一张大的缓存之后数组不会一直占着。
    变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
    `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
    `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前三段断言；官方测试套件 `gc.lua` 的弱表一段
@@ -729,7 +729,9 @@ type Collector struct {
    它的字符串键也不会因此被保活。条目被清掉的那一轮，它的字符串键在三种弱表模式下都是活的：弱值表（`__mode = "v"`）里它是作为有值条目的强键标记的，
    键也是弱引用的两种模式里它由 `deadOnWeakSide` 标活（第 2 点末尾，判断条目时先看键）。所以它至少活过这一轮，
    从下一轮起只看它有没有别的引用（正停在这个条目上的遍历不靠这一点：循环变量自己引用着键）。实测 10 万个约 105 字节的键、值全部死亡之后回收三次，
-   `"v"` 和 `"kv"` 两种模式都从 21296KB 降到 3084KB（官方从 28079KB 降到 5402KB）。`TestWeak_DeletedStringKeyIsKept`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、
+   `"v"` 和 `"kv"` 两种模式都从 21296KB 降到 3084KB（官方从 28079KB 降到 5402KB；脚本是
+   `local w = setmetatable({}, {__mode = "v"})  local hold = {}  local pad = string.rep("k", 99)`、
+   `for i = 1, 100000 do local o = {} hold[i] = o w[pad .. i] = o end`，回收两次之后读 `collectgarbage("count")`，再 `hold = nil`、回收三次之后读一次）。`TestWeak_DeletedStringKeyIsKept`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、
    `TestWeak_ClearedEntryStoredAgainIsAnOrdinaryNode`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、
    `TestWeak_ClearedEntryInATableMadeStrong` 和 `weak_valued_cache_releases_its_string_keys` 断言。
    保活脚本删掉的字符串键与官方不同，是有意保留的差异，有两面：
