@@ -4,7 +4,7 @@
 >
 > **2026-07-09 issue #52 完成:TAILCALL / TFORLOOP / CLOSURE / CLOSE 纳入双架构 opSupported(PR #99,关闭 #52)**:承 §21 详。补齐 issue #52 剩余四个 op,`opSupported` 白名单自此只剩 VARARG 一个永久的设计限制。四 op 全走 exit-reason(helper 28-31),协议形式各自镜像既有先例:TAILCALL 镜像 HelperReturn 终止 run(host.TailCall 三态,Lua 分支不调 DoReturn / host 分支经尾随死 RETURN B=0 multret 收尾,没有分支重入这一段,尾随 RETURN BB 保持不可达不发射);TFORLOOP 镜像 HelperCompareSlow 的 exitArg0 verdict 回段分支(段内 resume 块分支 back-edge/exit);CLOSURE 的 upvalue 伪指令字是数据不是 op——所有翻译器 pc 走查统一改经共享 `nextRealPC` 步进(镜像 P3 `pc += 1 + skip`),Bx 走 GETGLOBAL 18-bit b|c 拆分;CLOSE 普通 host 往返。`AnalyzeNative` 门:TAILCALL B=0 拒 + 要求 pc+1 尾随 RETURN B=0(C 恒 0 不设 C 门);CLOSURE Bx 越 SubNUps 界拒 + BB 边界落伪指令区内部拒;TAILCALL 计入 returnCount 的 run 终止出口。**顺带修复共享三层的既有 bug**:`doTailCall` 尾调用 host 函数传父帧定长 nresults(应为 -1 multret,PUC `luaD_call(L, ra, LUA_MULTRET)`),定长分支重置 top 使尾随 RETURN B=0 截断多返回值(`return unpack({7,8,9})` 只回 2 个,P1/P3/P4 全中);独立 commit + conformance `tailcall_host_multret` 锁三层。验证:7 个 prove-the-path e2e(新增 `TailCallRunCount` 白盒计数——TAILCALL 在 Run 循环处理,DispatchHelperCount 看不见)+ 6 个 p4Corpus 三方比对 + 三 build 全量 + -race + 20s fuzz 冒烟 + CI 全矩阵绿(两次 GHA runner 池未接单的基础设施取消,rerun 过)。
 > **2026-07-07~08 GETTABLE/SETTABLE NodeHit inline(双架构,issue #67 n-body 半,PR #74 → 本 PR)**:承 §18 详。给常量字符串 key 的 GETTABLE/SETTABLE 加段内 NodeHit inline(照既有 GETGLOBAL/SETGLOBAL NodeHit inline 先例),命中时直接读写 node slot,不再每次 exit-reason 往返到 `host.GetTable`/`host.SetTable`——这是 n-body 主循环每帧 ~25 次字符串键字段访问的瓶颈来源。**PR #74 当时定为 arm64-only,该结论已推翻**:最初 amd64 的 ~3% 回归不是 inline 成本,而是一道烤进段的 TableRef 身份 guard 跨 Run 100% 落空(局部表每 Run 在新 arena 偏移重建,promotion 只烤一次快照),段里每次发射 guard 却从不通过、照样往返。commit 6a10721 把身份 guard 换成与表地址无关的 hmask 边界 + nodeRef != 0 guard(node 自己的 key 字段就能唯一标识 entry,无需比对表指针)。本 PR 把修正后的 guard 移植到 amd64 并实测:n-body auto **43.5ms → 7.0ms(~6.2×)**,dispatch **875k → 50k**,fib/binary-trees/spectral/fannkuch 无回归;arm64 M5 Pro 实测 n-body auto 0.98× → 5.7×。两个架构都命中。新增 `e2e_table_nodehit_crossrun_amd64_test.go` 跨 Run prove-the-path(断言每 Run dispatch < 500,身份 guard 时代是 ~18000)。issue #67 的 spectral-norm 半此前已由 #72(FloorExempter)完成。
-> **2026-07-08 math.* intrinsic emission(双架构,issue #77,PR #87)**:承 §19 详。是 #67 的直接后续——NodeHit inline 消掉 n-body 字段访问往返后,剩下的 exit-reason dispatch 几乎全是 `sqrt(dist2)`(`math.sqrt` 是 host closure,native 段没法 seg2seg 进去)。CALL 站点的 IC 观察到被调是已知纯数值 host closure(`sqrt`/`floor`/`ceil`/`abs`/`max`/`min`)时段内直接发射指令(amd64 `SQRTSD`/`ROUNDSD`/... ;arm64 `FSQRT`/`FRINTM`/`FRINTP`/`FABS`/`FCMP`+`FCSEL`),guard = 被调身份(`R(A) == 烤进 IC 的 IntrinsicCalleeVal`)+ 参数 IsNumber,miss → 现有 exit-reason CALL。**关键**:intrinsic 检查挂在 CALL 快路径的 guard-miss 慢路径上(host closure 必然过不了 protoID guard 落到那里),所以热的 Lua 调用零 intrinsic 开销。amd64 实测 n-body auto 6.8ms → 4.1ms(~1.65×),sqrt 往返 dispatch 6000/run → 0,fib/spectral/fannkuch 无回归;arm64 正确性交 CI、性能待真机(同 #67 纪律)。byte-equal 靠「值世界唯一 NaN 是 canonNaN + result-NaN guard」;只在 `c==2`+`b∈{2,3}` 形式发射(段不动 top)。**直接 `math.sqrt(x)` 与别名 `local sqrt=math.sqrt; sqrt(x)` 两种写法都命中**:直接写法此前被 CALL 密度门(`totalOps/callCount<16`,前提「CALL=昂贵往返」)挡在升层门外,而 intrinsic CALL 是内联指令不是往返;修法是前端把 math intrinsic 的 CALL pc 记进 `Proto.IntrinsicCallPCs`,两 arch 密度门把它们从 callCount 排除(详 §19.5)。fib 等真·CALL 密集 proto 不受影响(调用不是 math 名)。
+> **2026-07-08 math.* intrinsic emission(双架构,issue #77,PR #87)**:承 §19 详。是 #67 的直接后续——NodeHit inline 消掉 n-body 字段访问往返后,剩下的 exit-reason dispatch 几乎全是 `sqrt(dist2)`(`math.sqrt` 是 host closure,native 段没法 seg2seg 进去)。CALL 站点的 IC 观察到被调是已知纯数值 host closure(`sqrt`/`floor`/`ceil`/`abs`/`max`/`min`)时段内直接发射指令(amd64 `SQRTSD`/`ROUNDSD`/... ;arm64 `FSQRT`/`FRINTM`/`FRINTP`/`FABS`/`FCMP`+`FCSEL`),guard = 被调身份(`R(A) == 烤进 IC 的 IntrinsicCalleeVal`)+ 参数 IsNumber,miss → 现有 exit-reason CALL。**关键**:intrinsic 检查挂在 CALL 快路径的 guard-miss 慢路径上(快路径的检查先排除 host closure,它总是落到那里,见 §31),所以热的 Lua 调用零 intrinsic 开销。amd64 实测 n-body auto 6.8ms → 4.1ms(~1.65×),sqrt 往返 dispatch 6000/run → 0,fib/spectral/fannkuch 无回归;arm64 正确性交 CI、性能待真机(同 #67 纪律)。byte-equal 靠「值世界唯一 NaN 是 canonNaN + result-NaN guard」;只在 `c==2`+`b∈{2,3}` 形式发射(段不动 top)。**直接 `math.sqrt(x)` 与别名 `local sqrt=math.sqrt; sqrt(x)` 两种写法都命中**:直接写法此前被 CALL 密度门(`totalOps/callCount<16`,前提「CALL=昂贵往返」)挡在升层门外,而 intrinsic CALL 是内联指令不是往返;修法是前端把 math intrinsic 的 CALL pc 记进 `Proto.IntrinsicCallPCs`,两 arch 密度门把它们从 callCount 排除(详 §19.5)。fib 等真·CALL 密集 proto 不受影响(调用不是 math 名)。
 > **2026-07-08 自管 spill 栈接线 + cap 16→128(双架构,issue #89)**:承 §20 详。承 §15.6:PR #86 因 NOSPLIT 窗口栈守卫预算耗尽把 `segToSegDepthCap` 收紧到 16,并点名「提回需接 05 §3.4 自管 spill 栈」。issue #89 完成这条接线——P4 native trampoline 现在把 SP 切到 per-jitCtx 的 64 KiB 自管 spill 栈(Go 堆 `[]byte`),进段前切、出段后切回,深度 seg2seg 递归的每层 `sub sp` 消耗这块自管栈而非 goroutine 栈的 ~800 B NOSPLIT 余量,`segToSegDepthCap` 从 16 抬回 128。改动:`jitcontext.go`(`AllocSpillStack` + `savedGoSP` + 偏移常量 + `TestSpillStackLayout`)+ 两 arch trampoline asm(读 `spillBase` 非 0 则切,两条硬约束:切 SP 前先读 codeAddr、恢复不覆写 RAX/R0)+ `call_ic.go` cap 16→128。amd64 `TestI86_DeepRecursionGCStress` cap=128 GOGC=1 3/3 不崩、全 p4 单元 + difftest + conformance 绿、FuzzAutoPromote 90s 干净;arm64 镜像实现 + 交叉编译过,正确性交 CI arm64 矩阵 + 另一台 arm64 机器;spike `spike/p4spillstack`(四道 gate 全绿 + DECISION.md)。
 > **2026-07-07 字符串常量 LOADK 纳入 native 接受面(issue #69,PR #73)**:承 §17 详。放开 F7-a 门——此前 `AnalyzeNative` 见到任何含活跃字符串字面量 LOADK 的 proto 就拒收(一个 `s = "x"` / `t.name .. "-"` / `obj:m("key")` 就让整个函数连同算术 / 循环 / CALL 全掉回解释器)。spike 裁决走方向 A(直接把字符串槽的 GCRef 作为 imm64 烤进 mmap 段,镜像 EQ-K #56),三前提成立(per-State 归属 + Consts 编译期已 intern + arena 非移动)。改动只删两 arch `AnalyzeNative` 的 stringConst 拒收,emit 零改动。这是**接受面**改动而非逐 op 加速:字符串 op 密集的 kernel 仍约等于解释器速度,价值是不再因一个字符串字面量拖垮整函数;并在 emitLOADK godoc 登记了 #12 copy-compact GC 的重定位依赖。
 > **2026-07-07 issue #66 OSR 骨架裁决 + deopt-redo 注入测试**:确认 OSR 骨架**非死代码**——望舒有三套并列 deopt 机制须区分:① 函数级 OSR 物化（本文正文与 04 §1-§9 设想的重建解释器帧续跑）从未实现，已由 #50 虚拟帧 + deopt-redo 取代（裁决 `spike/p4callinline/DECISION.md`）；② `internal/gibbous/jit/p4state.go` 的 spec-template guard-miss 记账（`p4SpecState` / `onOSRExit` / `P4Deoptimized`）在 amd64/arm64 上**现在就是活跃机制**（`TestPJ5_SelfCall_E2E_SpecTemplate_OSRExitToDeopt` / `_DeoptStorm` PASS，`SpecP4DeoptHits` 实际运行时增长 6 / 15）；③ #50 的 seg2seg deopt-redo（`segCallDeopt` 标志逐层传播 + 顶层重跑）也活跃。issue #66「删死代码」原方案**未执行**——改为修正 `p4state.go` / `jitcontext.go` / `doc.go` 里「无 deopt 路径 / `archSupportsFrameInline=false` 屏蔽真触发 / PJ0 骨架」这批过期注释为「amd64/arm64 已激活」，并补白盒探针 `SegToSegDeoptCount` + 两个注入测试（`TestSeg2SegDeoptRedo_ArithGuardMiss` / `_NestedPropagation`，PASS，探针增长 3 / 4）。08 §2.4 的 V19/V20 兑现方式同步改写为 deopt-redo 等价（seg2seg 注入 + spec-template deopt）。
@@ -2531,11 +2531,11 @@ miss 尾部处理按有无副作用区分:
 - **amd64**:`SQRTSD` / `ROUNDSD`(mode 1=floor / 2=ceil)/ 清符号位(abs)/ `UCOMISD` + 条件选择(max/min)。
 - **arm64**:`FSQRT` / `FRINTM`(floor)/ `FRINTP`(ceil)/ `FABS` / `FCMP` + `FCSEL`(max/min)。
 
-guard 序列:被调身份(`R(A) == 烤进 IC 的 IntrinsicCalleeVal`,一次 64 位比较锁定那个 host closure)+ 参数 IsNumber;miss → 现有 exit-reason CALL 路径(慢但绝不会错)。
+guard 序列:被调身份(`R(A) == 烤进 IC 的 IntrinsicCalleeVal`,一次 64 位比较锁定那个 host closure)+ 参数 IsNumber;miss → 现有 exit-reason CALL 路径(慢但绝不会错)。这个值里有闭包的地址,只在闭包活着的时候认得出它:闭包被回收时运行时通知调用点忘掉它(§31)。
 
 ### 19.2 关键位置:intrinsic 检查放在 CALL 快路径的 guard-miss 慢路径上
 
-一个 math intrinsic 被调方是 **host closure**,它的 protoID 字段是 hostFnID 而非 Lua protoID,所以**必然**过不了普通快路径的 protoID guard,直接落到 guard-miss 慢路径。intrinsic 检查就挂在那里:
+一个 math intrinsic 被调方是 **host closure**。普通快路径的检查在比较 protoID 之前先看闭包头里的宿主标志位,host closure 一律不命中,直接落到 guard-miss 慢路径(它在 protoID 的位置上放的是 hostFnID,两种编号各自从 0 开始分配,会相等,所以不能靠比较编号把它挡住,见 §31)。intrinsic 检查就挂在那里:
 
 - **热的 Lua 调用**(如 fib 的自递归)过 protoID guard → 走 seg2seg → **完全不碰任何 intrinsic guard,零开销**。
 - **math intrinsic 被调方**:protoID guard miss → 落到慢路径 → intrinsic guard 命中 → 段内发射。
@@ -2969,3 +2969,90 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
 - **没有脚本级测试的部分**：哈希部分的 `hmask` 和 `nodeRef` 两项检查只有执行级和字节级测试。越界读到的位置还要通过键比对才会被
   当成结果，脚本里要让相邻的内存正好放着同一个键，取决于分配的先后和字符串的哈希值，写不出稳定的脚本。SELF 的数组部分模板同样
   只有执行级测试：`obj:method` 的方法名总是字符串，编译器不会生成能命中它的字节码。
+
+## 31. issue #372 / #380 / #381 调用点怎样确认被调用的是谁（2026-11-29）
+
+三处都是升层代码在调用点上把一个值认成了另一个函数，都只影响 P4 构建，修改前的 master 上就有，amd64 和 arm64 相同。#372 是本地审查登记的，
+#380、#381 是修 #372 时顺着同一个问题查出来的。
+
+| issue | 调用点 | 认错的原因 | 修改前的结果 |
+|---|---|---|---|
+| [#372](https://github.com/Liam0205/wangshu/issues/372) | 内联的数学内建函数（`math.sqrt` 等六个） | 调用缓存记的是闭包的值，里面是闭包的地址；闭包被回收之后新闭包可以分配在同一个地址 | 调用新闭包时仍然算 `sqrt` |
+| [#380](https://github.com/Liam0205/wangshu/issues/380) | 普通 `CALL` 的快路径 | 比较闭包里的原型编号；宿主闭包在同一个位置放宿主函数编号，两种编号各自从 0 开始 | 报内部错误，或者跳进被调函数的原生代码、进程崩溃 |
+| [#381](https://github.com/Liam0205/wangshu/issues/381) | 函数体只有一条方法调用的模板（§9.20 的帧建立内联） | 取到方法之后不看它是什么，直接按 Lua 函数建帧 | 宿主函数、带 `__call` 的表报错；数字报内部 panic |
+
+### 31.1 #380：快路径的检查先排除宿主闭包
+
+`emitCallInlineFastPath`（amd64）和 `emitCallInlineFastPathArm64` 在确认 `R(A)` 是函数之后、读原型编号之前，加一步检查闭包头的宿主标志位
+（头字低 32 位的 `0x1000`，即 flags 字段的第 0 位），置位就走慢路径。amd64 是一条 `test dword [rcx], imm32` 加一条 `jnz`，arm64 是 `ldr` / `movz` / `and` / `cbnz`。
+常量 `closureHostHeaderBit` 写在 `call_ic.go`，`TestClosureHostHeaderBit` 用 `object` 包分配的两种闭包核对它。
+
+慢路径上的宿主一侧本来就是对的：`host.CallBaseline` 走解释器的 `doCall`。出错的是快路径检查通过之后的两条路：调用缓存里有被调函数的原生代码地址时直接 `call` 进去
+（崩溃），否则请宿主的 `ExecutePlainCallInlineFrame` 按 Lua 函数建帧（内部错误）。
+
+相撞的条件是宿主函数编号等于调用点预热时那个 Lua 函数的原型编号。标准库的函数占了前面一百多个编号，脚本里函数不多时原型编号正好落在这一段里；
+State 池化复用、不断加载新代码块时原型编号一直增长，也会扫过宿主注册的函数。
+
+### 31.2 #372：闭包被回收时，调用点忘掉它
+
+内联内建函数的检查是 `R(A) == IntrinsicCalleeVal`，这个值由类型标签和闭包的 arena 地址组成。arena 不移动对象，但脚本可以把内建函数的引用全部丢掉
+（`math.sqrt = nil`，或者换掉整个 `math` 表），闭包被回收之后，它的块可以分给任何新闭包。
+
+做法是在闭包被释放的那一刻通知调用点，不让调用缓存保活闭包：
+
+- 回收器的清扫阶段释放宿主闭包时回调 `State.releaseHostFn`，现在把闭包的引用一起传过去。这个闭包的宿主函数带内建函数标记时，
+  调 `Bridge.ForgetHostCallee`，它对每一份编译产物调 `ForgetHostCallee`（可选接口 `bridge.HostCalleeForgetter`，P4 的原生代码实现了它）。
+- 原生代码遍历自己的调用缓存，`CallIC.ForgetIntrinsicCallee` 把记着这个闭包的槽位置成 Stuck 并清掉记下的值。Stuck 是调用点上被调函数变过之后的状态，
+  升层代码的检查不接受它，之后这个调用点每次都走通用调用。
+- 回调发生在清扫过程中，这时没有原生代码在执行（回收只在安全点发起），新对象也还不可能分配到这个地址。
+
+带内建函数标记的宿主函数只有六个，每个通常只有一个闭包，被回收是少见的事；回调里的遍历只在这时发生，正常的回收不经过它
+（先看宿主函数的标记，不是内建函数就不通知）。
+
+**登记的时机。** 调用缓存原来是在通用调用完成之后登记的。内建函数的那一次调用本身就可能是闭包的最后一次使用：`R(A)` 是最后一个引用，
+调用的结果写回 `R(A)` 把它盖掉，宿主调用结束时的安全点回收把闭包释放，这之后才登记，记下的就是一个已经释放的地址，而释放时调用缓存里还没有它，
+通知也就落空了。所以内建函数的登记挪到调用之前（`dispatchHelper` 的 `HelperCall` 一支），其余被调函数仍然在调用之后登记。
+调用出错时多登记了一次没有关系：快路径自己检查实参。
+
+**没有选的做法。** 让调用缓存里记下的闭包不被回收（把它们列为根）也能解决，代价是内建函数的闭包一旦被某个调用点见过就再也回收不掉，
+而且根要随编译产物的生命周期维护；在检查通过之后再比较闭包里的宿主函数编号不行，编号在闭包被回收之后也会重用。
+
+### 31.3 #381：方法不是 Lua 函数时走通用调用
+
+模板的升层代码取到方法之后写一个调用帧、把帧深度加一，然后请宿主执行被调函数。那个帧的五个字里只有闭包引用一项是填了的，宿主一侧原来就是丢掉它、
+按 `R(callA)` 重新建帧。现在 `ExecuteCalleeFromInlineFrame` 先把升层代码加的那一层帧深度减回去，再看 `R(callA)`：是 Lua 闭包照旧
+（已升层的直接进它的升层代码，否则建帧后交给解释器）；其余情况调 `CallBaseline`，也就是解释器的 `doCall`，它调用宿主函数、查 `__call`、
+对不能调用的值报解释器的错误。成功之后把帧深度加回去，与升层代码恢复执行时的那次减一相抵。升层代码没有改。
+
+出错时不加回去：帧留在原地，下一次运行开始时复位，与别的出错路径一样。
+
+默认阈值下指令数不到 10 条的函数不升层，所以不带实参的 `function(t) t:m() end` 只在强制升层时走这个模板；实参多到函数够长
+（实测 6 个常量实参）时默认阈值下就走。
+
+### 31.4 测试
+
+- `internal/gibbous/jit/peroptranslator`：`TestClosureHostHeaderBit`；`TestCallIC_ForgetIntrinsicCallee`（记着这个闭包的槽位、记着别的闭包的、空的、记着 Lua 函数的）；
+  `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`（预热、丢掉、回收、在原地址上分配 Lua 闭包，再调用；断言地址确实被重用、内联的 `sqrt` 没有再执行）；
+  `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`（闭包在调用点第一次见到它的那次调用里被回收，同一次运行的下一圈把原地址上的新闭包交给调用点）。
+  后两个各在强制升层和按热度升层下执行。
+- `internal/crescent`：`TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` 和 `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber`
+  特意注册一个编号等于被调 Lua 函数原型编号的宿主函数，断言两个编号相等、调用点预热过（后一个断言确实发生过原生代码之间的直接调用）、
+  换成宿主函数之后快路径一次也没有命中；`TestInlineFrameCalleeThatIsNotALuaFunction` 八种方法值，断言每次调用都经过模板的建帧请求、
+  成功之后帧深度复原、帧深度与它的镜像字一致。
+- `test/difftest`（P3、P4 都构建）：`TestTiered_CallSiteGetsAHostFunction` 两种调用点各配一组标准库函数，脚本前面垫 0 到 110 个空函数，
+  每个垫数下比较强制升层和解释器；`TestTiered_MethodCalleeKinds` 十四种「方法先是什么、后来换成什么」，三种调用者，按四种升层方式执行并与 `lua5.1` 比较。
+- linux/arm64 上用 `qemu-aarch64` 执行过上面全部测试（P4 构建）。
+
+把改动的文件换回修改前的内容（`go test -overlay`）之后的结果：
+
+| 测试 | 修改前 |
+|---|---|
+| `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused` | 两种升层方式都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
+| `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` | 两种都失败：返回 2。只把登记的时机改回调用之后（其余修复保留）也失败 |
+| `TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` | 失败：`host closure cannot enter Lua frame` |
+| `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber` | 测试进程崩溃（`SIGSEGV`） |
+| `TestTiered_CallSiteGetsAHostFunction` 经宿主建帧的八段 | 全部失败，每段在一个垫数上（`tonumber` 2、`tostring` 1、`type` 3、`math.sin` 26、`math.random` 42、`os.time` 72、`os.clock` 73、`gcinfo` 95） |
+| `TestTiered_CallSiteGetsAHostFunction` 直接调用的六段 | 每段单独执行都使测试进程崩溃 |
+| `TestTiered_MethodCalleeKinds` | 十四段里十二段失败；通过的两段是换成另一个 Lua 函数（定参和变参） |
+| `TestInlineFrameCalleeThatIsNotALuaFunction` | 八段里通过的只有换成另一个 Lua 函数的一段；数字那一段是内部 panic |
+
