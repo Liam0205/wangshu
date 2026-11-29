@@ -103,6 +103,64 @@ return G372(4)`)
 	}
 }
 
+// TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff is the first test with the tier
+// switched off around the collection. The compiled kernel stays installed while the tier is
+// off and runs again once it is back on, so its call site has to hear of the collection all
+// the same.
+func TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff(t *testing.T) {
+	for _, tier := range intrinsicTiers {
+		t.Run(tier.name, func(t *testing.T) {
+			st := wangshu.NewState(wangshu.Options{})
+			tier.setup(st)
+			hits, cached := peroptranslator.IntrinsicHitCount.Load(), peroptranslator.CallICIntrinsicCount.Load()
+			if got := runOn(t, st, `
+ADDR372 = tostring(math.sqrt)
+HOLD372 = {}
+local s = math.sqrt
+math.sqrt = nil
+function G372(x) local r = 0 for i = 1, 3 do r = s(x) end return r end
+function SETS372(f) s = f end
+local r
+for i = 1, 300 do r = G372(4) end
+return r`); got != "2" {
+				t.Fatalf("warm-up: G(4) = %s, want 2", got)
+			}
+			if peroptranslator.CallICIntrinsicCount.Load() == cached || peroptranslator.IntrinsicHitCount.Load() == hits {
+				t.Fatalf("the call site is not on the intrinsic fast path after the warm-up")
+			}
+
+			st.SetTierEnabled(false)
+			runOn(t, st, `
+SETS372(nil)
+collectgarbage() collectgarbage()
+local last
+REUSED372 = false
+for i = 1, 200 do
+  local h = function(x) return 1000 end
+  HOLD372[i] = h
+  last = h
+  if tostring(h) == ADDR372 then REUSED372 = true break end
+end
+SETS372(last)`)
+			if reused := st.GetGlobal("REUSED372").Display(); reused != "true" {
+				t.Fatalf("no closure was allocated at the address math.sqrt had (REUSED372 = %s): the test hands the site no stale address", reused)
+			}
+			st.SetTierEnabled(true)
+
+			hits, entries := peroptranslator.IntrinsicHitCount.Load(), st.GibbousEntries()
+			if got := runOn(t, st, `return G372(4)`); got != "1000" {
+				t.Errorf("G(4) with a Lua closure at math.sqrt's old address = %s, want 1000", got)
+			}
+			if st.GibbousEntries() == entries {
+				t.Errorf("the kernel did not run as compiled code after the tier was switched back on")
+			}
+			if n := peroptranslator.IntrinsicHitCount.Load() - hits; n != 0 {
+				t.Errorf("the inline sqrt ran %d times for a closure that is not math.sqrt", n)
+			}
+		})
+	}
+}
+
 // TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall covers the call
 // that first shows math.sqrt to a compiled call site when that call is also
 // the function's last use: the argument expression removes math.sqrt from
