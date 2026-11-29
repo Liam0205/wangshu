@@ -360,9 +360,9 @@ type State struct {
 	openGuardRef arena.GCRef
 
 	// topRef is the linear-memory mirror word of the main thread's stack top
-	// th.top (PW10 zero-cross ①). The Wasm-side frame build/teardown (④ set the
-	// callee frame top when building / ③ the caller self-restores when tearing
-	// down) writes it without going back to Go to change th.top.
+	// th.top (PW10 zero-cross ①). Go writes it with every change of th.top; a
+	// compiled Wasm caller also writes it, restoring its own top after a call
+	// without going back to Go to change th.top.
 	// **Stores the slot index (not the byte address)**: th.top is a slot index
 	// relative to stackBaseW; growStack changes stackBaseW but the slot index is
 	// unchanged → storing the slot index makes grow safe with zero re-sync (the
@@ -1342,7 +1342,7 @@ func (st *State) callOnStack(cl arena.GCRef, args []value.Value, nresults int) (
 		// only mainTh is wired, coroutine th is never mirrored (coroutines do not lift).
 		// setCIDepth decides whether to write the word based on this field.
 		th.ciDepthWordRef = st.ciDepthRef
-		th.topWordRef = st.topRef             // ①: stack top th.top mirror (Wasm frame build/teardown writes / GC reads)
+		th.topWordRef = st.topRef             // ①: stack top th.top mirror (a compiled caller restores its top in it / GC and the Go boundary read)
 		th.setTop(0)                          // initialize the top mirror word (newThread already top=0)
 		th.ciSegBaseWordRef = st.ciSegBaseRef // Stage 2: CI segment base mirror (Wasm computes frame address on the fly)
 		th.openGuardWordRef = st.openGuardRef // Stage 2: open-upvalue guard word
@@ -1508,8 +1508,9 @@ type thread struct {
 	// for the Wasm RETURN fast-path guard. Only mainTh.
 	openGuardWordRef arena.GCRef
 	// When topWordRef is non-zero, setTop mirrors th.top (slot index) to this arena
-	// word (PW10 zero-cross ①). The Wasm-side frame build/teardown writes it, the GC
-	// stack-root scan reads liveTop(). Only mainTh is wired; coroutine th is always 0.
+	// word (PW10 zero-cross ①). A compiled Wasm caller writes it after a call, the GC
+	// stack-root scan reads liveTop() and syncCurFromSeg takes th.top from it. Only
+	// mainTh is wired; coroutine th is always 0.
 	topWordRef arena.GCRef
 	// maxOpenIdx is the largest stackIdx in openUvs (the equivalent of the official
 	// descending-chain head): closeUpvals(level) returns in O(1) when level >
@@ -1682,18 +1683,23 @@ func (th *thread) readCISegInto(depth int, out *callInfo) {
 // (not th.cur) during gibbous frame execution, so reloading th.cur does not lose
 // information "newer than the segment" — a gibbous frame never continues from th.cur.
 //
-// The stack top is taken over from its word the same way, whether or not the depth
-// changed: after a callee tears its frame down in Wasm (emitReturnFast) the caller
-// writes its own top back to the word (emitCall) and th.top is left at the callee's.
-// The depth can be back in step by then (a callee run through code.Run was synced
-// when Run returned, before the caller's write), so the top is read every time. Go
-// code builds frames at th.top (callLuaFromHostNamed); with the callee's top that
-// lands inside the caller's registers (issue #387).
+// Under the Wasm tier the stack top is taken over from its word the same way,
+// whether or not the depth changed: after a callee tears its frame down in Wasm
+// (emitReturnFast) the caller writes its own top back to the word (emitCall) and
+// th.top is left at the callee's. The depth can be back in step by then (a callee
+// run through code.Run was synced when Run returned, before the caller's write),
+// so the top is read every time. Go code builds frames at th.top
+// (callLuaFromHostNamed) and growStack copies the slots below it; with the
+// callee's top the frame lands inside the caller's registers and the copy leaves
+// the caller's upper registers behind (issue #387). P4's native code does not
+// write the top word, so its build skips the read.
 func (th *thread) syncCurFromSeg() {
 	if th.ciDepthWordRef == 0 {
 		return // not mainTh (coroutines do not lift, no word mirror)
 	}
-	th.top = int(uint32(th.arena.WordAt(th.topWordRef)))
+	if wasmTier {
+		th.top = int(uint32(th.arena.WordAt(th.topWordRef)))
+	}
 	wd := int(uint32(th.arena.WordAt(th.ciDepthWordRef)))
 	if wd == th.ciDepth {
 		return // the word matches Go (Stage 1b always takes this path; Stage 2/3 also takes it when Wasm has not changed the depth)

@@ -155,8 +155,9 @@ type HostState interface {
 	OpenGuardAddr() uint32
 
 	// TopAddr returns the linear-memory byte address of the top mirror word (arena GCRef, P3 PW10 zero-crossing
-	// ①). Word value = th.top (slot index); the Wasm frame build sets the callee frame top / the caller writes
-	// it when restoring top itself, and the Go-side GC stack-root scan reads it to bound the upper limit of [0,top).
+	// ①). Word value = th.top (slot index). Go writes it with every change of th.top; compiled code reads it at
+	// function entry and writes it only to restore the caller's own top after a call. The Go-side GC stack-root
+	// scan reads it to bound the upper limit of [0,top), and the Go boundary takes th.top from it.
 	// Slot-index coordinate (grow-safe). Constant over the State's lifetime.
 	TopAddr() uint32
 
