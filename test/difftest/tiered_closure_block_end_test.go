@@ -132,6 +132,35 @@ function K382(a, b)
   local f = a > b and c or function() return b end
   return a, 0, f
 end`, `10, 20`, false},
+	// "f = f or closure" where a plain "f = closure" is a control further down: the instruction
+	// after the pseudo-instruction is the same (the loop's own JMP, the JMP over the else
+	// branch), but the short-circuit jump lands on it.
+	{"the_right_operand_of_or_as_the_last_statement_of_a_while_loop", `
+function K382(a, b, n)
+  local f, i = nil, 0
+  while i < n do
+    i = i + 1
+    f = f or function() return b end
+  end
+  return a, i, f
+end`, `10, 20, 3`, false},
+	{"the_right_operand_of_or_in_a_branch_followed_by_else", `
+function K382(a, b, c)
+  local f, r = nil, 0
+  if c > 0 then
+    f = f or function() return b end
+  else
+    r = 1
+  end
+  return a, r, f
+end`, `10, 20, 30`, false},
+	// The constant is not the leftmost operand: the jump of the operand before it skips the
+	// closure and lands behind the pseudo-instruction.
+	{"the_last_operand_of_or_after_a_plain_operand_and_a_constant", `
+function K382(a, b, x)
+  local f = x or false or function() return b end
+  return a, 0, f
+end`, `10, 20, nil`, false},
 	// The loop's first instruction is where its back edge lands.
 	{"the_statement_before_a_while_loop", `
 function K382(a, b)
