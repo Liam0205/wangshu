@@ -1682,8 +1682,9 @@ return sum`
 //
 // **prove-the-path hard assertion**:
 //   - program output correct (byte-equal P1): count=50
-//   - amd64: SpecFrameInlineHits >= 1 (Compile) + SpecFrameInlineRunHits >= 1 (Run)
-//   - arm64: archSupportsFrameInline=false gate closed, program correctness assertion still runs
+//   - where the architecture supports frame inlining (amd64, arm64):
+//     SpecFrameInlineHits >= 1 (Compile); the Run count is logged
+//   - elsewhere only the program output is checked
 func TestPJ5_FrameInline_E2E_GatingOpen_HitsOne(t *testing.T) {
 	jit.ResetSpecHits()
 	src := `
@@ -1705,7 +1706,7 @@ return count`
 		t.Errorf("rets = %v, want 50(byte-equal P1:Run 期 dispatcher + helper 真接入)", got)
 	}
 
-	// **arm64 blocker fix** (continuing PR comment d8fc8ba): only amd64 hard-asserts Hits/RunHits
+	// The compile count is asserted only where the architecture supports frame inlining.
 	if archSupportsFrameInlineForTest() {
 		if h := jit.SpecFrameInlineHits(); h == 0 {
 			t.Errorf("SpecFrameInlineHits = 0, want >= 1(amd64 闸门 open)")
@@ -1832,7 +1833,8 @@ return t.val`
 
 // TestPJ5_FrameInline_E2E_RunHit checks that Run really reaches runFrameInlineDispatcher
 // (prove-the-path after the commit-5m ciDepth Go vs mirror sync bug fix): 200 iters
-// all on the useFrameInline path, SpecFrameInlineRunHits should = 200 (amd64) or 0 (arm64).
+// all on the useFrameInline path, SpecFrameInlineRunHits should = 200 where the architecture
+// supports frame inlining (amd64, arm64) and 0 elsewhere.
 func TestPJ5_FrameInline_E2E_RunHit(t *testing.T) {
 	jit.ResetSpecHits()
 	src := `

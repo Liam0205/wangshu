@@ -1549,10 +1549,9 @@ const EncodedFrameInlinePopVoid0ArgSkeletonLen = EncodedFrameInlineCIDepthIncDec
 //   - exitArg0Off: offset of the jitContext.exitArg0 field (uint64, 8 bytes)
 //   - helperCode: the helper request code (HelperRunCallee=1 etc.)
 //
-// **In the current Spike 1 stage archSupportsFrameInline=false blocks the real
-// emission**, so the mmap segment does not actually emit this template; the
-// trampoline asm checks RAX != 3 and always jumps to skipDispatch. This template
-// is the engineering base anchor, enabled when commit-5 opens the switch.
+// compileSpecSelfCall emits this template between the frame build and the frame
+// pop when useFrameInline is set. The segment returns with RAX = ExitInlineHelper
+// and Run hands the request to runFrameInlineDispatcher.
 func EmitFrameInlineExitHelperRequest(buf []byte, exitReasonOff, exitArg0Off int32, helperCode uint64) []byte {
 	// 1. mov rax, helperCode (10 bytes: 48 B8 imm64)
 	buf = append(buf, 0x48, 0xB8,

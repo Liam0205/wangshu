@@ -263,19 +263,17 @@ type p4Code struct {
 	//   - reuses the useSpec + specDeoptCode fields (spec segment deopt code).
 	useSpecSelfCall bool
 
-	// PJ5 Option B Spike 1 frame-build inlining (per §9.20):
-	//   - useFrameInline = true: Run takes runSpecSelfCallInline instead of
-	//     host.CallBaseline; the mmap segment byte-level inlines enterLuaFrame +
-	//     helper call executeFrom + popCallInfo (per §9.20 Spike 1 route).
-	//   - Gating (per §9.20.4): callee.NumParams=0 + !IsVararg + !NeedsArg +
-	//     MaxStack≤32 + caller-callee Proto known at compile time + IC NodeHit + FBSelfMono.
-	//   - Failure (callee Proto fails gating / archSupportsFrameInline=false /
-	//     segment deopts) → falls back to useSpecSelfCall (SELF segment byte-level +
+	// PJ5 Option B frame-build inlining (per §9.20):
+	//   - useFrameInline = true: the segment's CALL part writes the callee frame
+	//     itself and asks the host for the callee through an exit-helper request
+	//     (runFrameInlineDispatcher → host.ExecuteCalleeFromInlineFrame) instead
+	//     of going through host.CallBaseline.
+	//   - Set by analyzeSelfCallSpecForm on top of useSpecSelfCall (IC NodeHit +
+	//     FBSelfMono) when the architecture supports it, the call is not a tail
+	//     call and it passes at most 7 arguments; the callee is whatever the
+	//     method turns out to be at run time.
+	//   - Not set → the segment stays on useSpecSelfCall (SELF inlined +
 	//     host.CallBaseline).
-	//   - **Spike 1 stage not yet wired in**: this field + Run's runSpecSelfCallInline +
-	//     Compile's compileSpecSelfCallInline are still skeletons (the emit template
-	//     is already byte-level implemented, amd64 120B / arm64 164B); the helper
-	//     call ABI + e2e prove-the-path remain as a batch of engineering work.
 	useFrameInline bool
 
 	// frameInlineResumeOff is the byte offset within the mmap segment of the PJ5

@@ -5465,9 +5465,9 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		selfRecvIsUpval: info.selfRecvIsUpval,
 		useSpecSelfCall: true,
 		// PJ5 Option B frame-setup inlining (per §9.20): passes through
-		// info.useFrameInline, which analyzeSelfCallSpecForm sets for a void,
-		// non-tail method call with at most 7 arguments on an architecture
-		// that supports it.
+		// info.useFrameInline, which analyzeSelfCallSpecForm sets for a method
+		// call that is not a tail call and passes at most 7 arguments, whatever
+		// number of results it asks for, on an architecture that supports it.
 		useFrameInline:       info.useFrameInline,
 		frameInlineResumeOff: frameInlineResumeOff,
 	}, nil
