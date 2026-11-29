@@ -3040,7 +3040,8 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
   换成宿主函数之后快路径一次也没有命中；`TestInlineFrameCalleeThatIsNotALuaFunction` 八种方法值，断言每次调用都经过模板的建帧请求、
   成功之后帧深度复原、帧深度与它的镜像字一致。
 - `test/difftest`（P3、P4 都构建）：`TestTiered_CallSiteGetsAHostFunction` 两种调用点各配一组标准库函数，脚本前面垫 0 到 110 个空函数，
-  每个垫数下比较强制升层和解释器；`TestTiered_MethodCalleeKinds` 十四种「方法先是什么、后来换成什么」，三种调用者，按四种升层方式执行并与 `lua5.1` 比较。
+  每个垫数下比较强制升层和解释器；`TestTiered_MethodCalleeKinds` 十五种「方法先是什么、后来换成什么」，五种调用者（不带实参、六个常量实参、寄存器实参、
+  要两个返回值、返回方法的一个返回值），按四种升层方式执行并与 `lua5.1` 比较。
 - linux/arm64 上用 `qemu-aarch64` 执行过上面全部测试（P4 构建）。
 
 把改动的文件换回修改前的内容（`go test -overlay`）之后的结果：
@@ -3053,6 +3054,29 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 | `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber` | 测试进程崩溃（`SIGSEGV`） |
 | `TestTiered_CallSiteGetsAHostFunction` 经宿主建帧的八段 | 全部失败，每段在一个垫数上（`tonumber` 2、`tostring` 1、`type` 3、`math.sin` 26、`math.random` 42、`os.time` 72、`os.clock` 73、`gcinfo` 95） |
 | `TestTiered_CallSiteGetsAHostFunction` 直接调用的六段 | 每段单独执行都使测试进程崩溃 |
-| `TestTiered_MethodCalleeKinds` | 十四段里十二段失败；通过的两段是换成另一个 Lua 函数（定参和变参） |
+| `TestTiered_MethodCalleeKinds` | 十五段里十三段失败；通过的两段是换成另一个 Lua 函数（定参和变参） |
 | `TestInlineFrameCalleeThatIsNotALuaFunction` | 八段里通过的只有换成另一个 Lua 函数的一段；数字那一段是内部 panic |
+
+**变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./internal/gc/ ./test/difftest/ ./test/regression/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
+
+| 改法 | 失败的测试 |
+|---|---|
+| `closureHostHeaderBit` 改成 `0x2000`，或者改成 0 | `TestClosureHostHeaderBit`、`TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber`；`internal/crescent` 和 `test/difftest` 的测试进程另外各崩溃一次（直接调用的那几段） |
+| `nativeCode.ForgetHostCallee` 不遍历调用缓存 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`、`TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
+| `Bridge.ForgetHostCallee` 不通知编译产物 | 同上两个 |
+| `releaseHostFn` 不通知 bridge | 同上两个 |
+| 内建函数的登记改回调用之后 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
+| `ForgetIntrinsicCallee` 不置 Stuck（只清记下的值） | `TestCallIC_ForgetIntrinsicCallee` |
+| `ForgetIntrinsicCallee` 不清记下的值（只置 Stuck） | `TestCallIC_ForgetIntrinsicCallee` |
+| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee` 和上面两个端到端测试 |
+| `ForgetIntrinsicCallee` 不比较记下的值，任何内建函数槽位都清 | `TestCallIC_ForgetIntrinsicCallee` |
+| `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段） |
+| 同一处，不是函数的值仍按 Lua 函数处理 | 同上两个（数字、字符串、表、带 `__call` 的表等各段），`internal/crescent` 的测试进程 panic |
+| 通用调用成功之后不把帧深度加回去 | 同上两个 |
+| 通用调用少传一个实参 | 同上两个 |
+| 通用调用要全部返回值，不按调用点要的个数 | `TestTiered_MethodCalleeKinds`（带 `__call` 的表两段、不返回值的宿主函数一段） |
+| 进来时不把升层代码加的那层帧深度减回去 | 27 个：上面两个，加上 `TestPJ5_FrameInline_E2E_*` 和 `TestPJ5_SelfCall_E2E_SpecTemplate_*` 里原有的 25 个 |
+
+单独「不置 Stuck」或者单独「不清记下的值」时两个端到端测试照常通过：只做其中一样，调用点也不会再把新闭包认成内建函数
+（置了 Stuck 检查就不通过；清了值，值对不上）。两样都做是为了让槽位的状态和别的 Stuck 槽位一样，不留一个指向已释放地址的值。
 
