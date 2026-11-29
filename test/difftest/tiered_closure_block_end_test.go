@@ -17,8 +17,10 @@ import (
 // pseudo-instructions are the last words of a basic block: the closure goes to a local as the
 // last statement of the last branch of an if or of a for body, it is the last operand of an
 // "and" / "or" expression whose short-circuit jumps land right behind it, or a while or repeat
-// loop follows. A translator that takes the last word of a block for its last instruction
-// executes it. In the kernels marked afterLoadBool a block
+// loop follows. Whether a jump lands there is the frontend's doing: a pending jump is chained
+// on to a JMP the next statement emits, and lands where it is when anything else is emitted or
+// a loop takes its label. A translator that takes the last word of a block for its last
+// instruction executes it. In the kernels marked afterLoadBool a block
 // starts with the pseudo-instruction instead; they say how. The rest are controls: in most of
 // them the block goes on after the pseudo-instructions, one has a closure with no
 // pseudo-instructions at all, and in two the block that ends in them never runs.
@@ -181,6 +183,18 @@ function K382(a, b)
   end
   return a, i, f
 end`, `10, 20`, false},
+	// The loop's first instruction is an unconditional jump (the break). A loop takes a label at
+	// its start, which makes the jump that skips the if branch land there instead of being
+	// chained on to the jump's target.
+	{"an_if_followed_by_a_loop_that_starts_with_a_jump", `
+function K382(a, b)
+  local f
+  if b > 0 then
+    f = function() return b end
+  end
+  while true do break end
+  return a, 0, f
+end`, `10, 20`, false},
 	{"the_statement_before_a_repeat_loop", `
 function K382(a, b)
   local i, f = 0, nil
@@ -223,9 +237,11 @@ function K382(a, b)
   end
   return a, 0, f
 end`, `10, 20`, false},
-	// An if statement followed by an unconditional jump: the jump that skips the branch is
-	// chained to that jump's target, so nothing lands on the JMP behind the pseudo-instructions.
-	// Here the jump is the one over the else part of the enclosing if.
+	// An if statement followed by an unconditional jump that a statement's own code emits
+	// (not the first instruction of a loop, see an_if_followed_by_a_loop_that_starts_with_a_jump
+	// above): the jump that skips the branch is chained to that jump's target, so nothing lands
+	// on the JMP behind the pseudo-instructions. Here the jump is the one over the else part of
+	// the enclosing if.
 	{"an_if_at_the_end_of_a_branch_followed_by_else", `
 function K382(a, b, n)
   local f, x
