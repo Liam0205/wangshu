@@ -112,6 +112,15 @@ const callICFlagsByteOffset = 6
 // to dispatch on the math kind (issue #77).
 const callICIntrinsicIDByteOffset = 7
 
+// closureHostHeaderBit is the bit of a closure's header word (its low 32 bits)
+// that is set for a host closure: flag bit 0 of the header's flags field, which
+// starts at bit 12. A Lua closure keeps its proto id in the low half of word1
+// and a host closure keeps its host function id in the same place, and the two
+// are numbered independently, so the CALL guard that compares that field with
+// the cached proto id first requires this bit to be clear. Checked against
+// package object by TestClosureHostHeaderBit.
+const closureHostHeaderBit = 0x1000
+
 // callICIntrinsicValByteOffset is the byte offset of IntrinsicCalleeVal
 // (offset 24, after CalleeSegAddr). The intrinsic fast path loads it for
 // the callee-identity guard (issue #77).

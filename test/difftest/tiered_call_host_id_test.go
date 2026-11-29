@@ -1,0 +1,94 @@
+//go:build (wangshu_p3 || wangshu_p4) && wangshu_profile
+
+package difftest
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Liam0205/wangshu"
+)
+
+// The cases here hand a call site that was warmed up on a Lua function a host function. A Lua
+// closure keeps its proto id where a host closure keeps its host function id, and the two are
+// numbered independently, so the host function can carry the number the site cached (issue
+// #380). Which proto id collides with which host function depends on the order the standard
+// library registers its functions in, so every script is run with 0 to hostIDPadMax empty
+// functions in front of it, which moves the proto ids of its own functions through that range.
+// internal/crescent's TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber builds
+// one collision on purpose and checks that the numbers are equal.
+const hostIDPadMax = 110
+
+// hostIDKernel is a site that calls through an upvalue: zero is a Lua function during the
+// warm-up and the host function afterwards. The call passes no argument, as many as zero has
+// parameters: the site's guard also compares the argument count. Some of the host functions
+// raise for a missing argument; the error is then what the two runs have to agree on.
+const hostIDKernel = `
+local function zero() return 0 end
+local function kernel(n)
+  local s = 0
+  for i = 1, n do
+    local t = i + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10
+    s = s + t + (zero() and 1 or 1)
+  end
+  return s
+end
+kernel(20) kernel(20) kernel(20)
+zero = %s
+local r = kernel(2)
+return r`
+
+// hostIDFib is a site that calls straight into its callee's native code on P4: fib calls
+// itself through an upvalue, which is then replaced. The host function's results are added
+// up, so only functions whose result depends on nothing but the argument are used here.
+const hostIDFib = `
+local function fib(n) if n < 2 then return n else return fib(n - 1) + fib(n - 2) end end
+local warm = fib(18)
+local fib2 = fib
+fib = %s
+local r = fib2(7)
+return warm, r`
+
+// TestTiered_CallSiteGetsAHostFunction requires force-all and the interpreter to agree for
+// every number of functions in front of the script.
+func TestTiered_CallSiteGetsAHostFunction(t *testing.T) {
+	run := func(t *testing.T, src string, force bool) string {
+		prog, err := wangshu.Compile([]byte(src), "hostid")
+		if err != nil {
+			t.Fatalf("compile: %v", err)
+		}
+		st := newInterpBaselineState()
+		st.SetForceAllPromote(force)
+		res, err := prog.Run(st)
+		if err != nil {
+			return "error: " + strings.SplitN(err.Error(), "\n", 2)[0]
+		}
+		parts := make([]string, len(res))
+		for i, r := range res {
+			parts[i] = r.Display()
+		}
+		return strings.Join(parts, " ")
+	}
+	for _, kernel := range []struct {
+		name, src string
+		hosts     []string
+	}{
+		// The kernel only tests the result for truth, so a clock or a random number will do.
+		{"through_the_host", hostIDKernel, []string{"tonumber", "tostring", "type", "math.sin", "math.random", "os.time", "os.clock", "gcinfo"}},
+		{"segment_to_segment", hostIDFib, []string{"tonumber", "tostring", "type", "math.sin", "math.floor", "math.abs"}},
+	} {
+		for _, host := range kernel.hosts {
+			t.Run(kernel.name+"/"+host, func(t *testing.T) {
+				body := fmt.Sprintf(kernel.src, host)
+				for pad := 0; pad <= hostIDPadMax; pad++ {
+					src := strings.Repeat("do local function d() end end\n", pad) + body
+					want := run(t, src, false)
+					if got := run(t, src, true); got != want {
+						t.Errorf("%d functions in front: force-all returned %q, the interpreter %q", pad, got, want)
+					}
+				}
+			})
+		}
+	}
+}
