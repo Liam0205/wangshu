@@ -104,7 +104,7 @@ nospill:
 	// corrects commit-3c): the design draft (4) assumed the trampoline asm would CALL a Go
 	// dispatcher, but in practice the cross-package + Plan 9 ABI complexity is high; switched
 	// to using a **Run-end Go function as the dispatcher**: Run checks raxSpec==ExitInlineHelper
-	// → calls dispatchInlineHelper → a second callJITSpec jumps to the resume entry (all done
+	// → calls runFrameInlineDispatcher → a second callJITSpec jumps to the resume entry (all done
 	// on the Go side; the trampoline asm passes RAX through without interpreting it).
 	//
 	// So after the segment returns, the trampoline asm goes straight to the normal stack

@@ -506,7 +506,9 @@ func callSitePCsFor(proto *bytecode.Proto) []int32 {
 // A slot that PopulateHostIntrinsic filled has CalleeProtoID 0 and is not
 // Stuck, so a Lua callee seen there takes the first-observation branch: the
 // slot becomes a Lua slot (the intrinsic flag is dropped with the rest of
-// the flags) and goes Stuck only when an intrinsic turns up again.
+// the flags). From then on the rules above apply: another Lua callee or a
+// host closure makes it Stuck, and so does an intrinsic turning up again
+// (PopulateHostIntrinsic).
 func (ic *CallIC) Populate(protoID uint32, numParams, maxStack, flags uint8) {
 	// Host observation: mark Stuck and return.
 	if flags&CallICFlagIsHost != 0 {

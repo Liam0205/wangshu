@@ -24,24 +24,12 @@
 //	   ▼
 //	[mmap segment resume entry] PopVoid0Arg + ret (callee frame already run by dispatcher)
 //
-// **Current Spike 1 stage status** (2026-06-28, commit-3a):
-//   - archSupportsFrameInline=false blocks real triggering; this dispatcher is
-//     never reached on the production path, but its call site CALLed from the
-//     trampoline asm (commit-3b) reserves the address + is used by test hooks.
-//   - This batch is a panic placeholder (per the same engineering anchor as
-//     jit.HelperRunCalleeAfterFrameInline); the real implementation lands with
-//     commit-5 flipping archSupportsFrameInline=true in the same batch.
-//   - host routing goes through the P4HostState interface injected by *Compiler
-//     (per compiler.go::hostState field), without introducing a new
-//     jitContext.hostStatePtr field (reduces the ABI surface; the real
-//     implementation forwards from the trampoline asm via a dedicated helper
-//     function).
-//
-// **Future real implementation path** (Step C-2, once archSupportsFrameInline
-// flips to true):
-//  1. dispatcher takes jitCtx and also obtains host (injected via a dedicated setter)
-//  2. switch jitCtx.exitArg0 case HelperRunCallee: host.ExecuteCalleeFromInlineFrame
-//  3. return codePageAddr + resumeOff to let the trampoline resume
+// **Status**: the trampoline asm does not call this function. It passes the
+// segment's return value through, and Run routes an ExitInlineHelper request
+// itself (p4Code.runFrameInlineDispatcher in code.go, which reaches the host
+// through the P4HostState the Compiler was given). The function below is the
+// entry a trampoline-side CALL would use and panics if reached; only tests take
+// its address.
 //
 // Design basis:
 //   - §9.20.9 (5) Go-side dispatcher detailed design (switch + executeFrom)
@@ -65,13 +53,8 @@ package jit
 //   - resumeAddr (uintptr): resume entry address inside the mmap segment
 //     (codePageAddr + resumeOff); 0 means error (trampoline takes the error path)
 //
-// **Not yet implemented in the Spike 1 stage**: this stub panics to mark the
-// path is not really wired up — archSupportsFrameInline is currently false, so
-// the Compile path never really emits the ExitInlineHelper protocol; the
-// trampoline asm also does not CALL this function (commit-3b adds the dispatcher
-// CALL segment but the dispatcher does not route); the production path is
-// shielded from SIGSEGV risk. The real implementation lands with commit-5
-// flipping archSupportsFrameInline=true in the same batch.
+// **Not implemented**: nothing calls this function (see the file comment), and
+// it panics if anything does.
 //
 // **nosplit + noinline**: per the §9.20.6 (4) helper ABI protocol + §9.20.9 (8)
 // risk mitigation.
@@ -80,10 +63,7 @@ package jit
 //go:noinline
 func dispatchInlineHelper(jitCtx *JITContext) uintptr {
 	_ = jitCtx
-	// **Not-yet-implemented placeholder**: for the commit-5 real implementation,
-	// remove the panic and add the switch jitCtx.exitArg0 + host routing logic.
-	// archSupportsFrameInline=false currently blocks the real call site; this
-	// panic is an engineering anchor (reaching it = real wiring not enabled /
-	// Compile bug).
+	// Unimplemented placeholder: reaching it means the trampoline asm called
+	// it, which neither architecture's trampoline does.
 	panic("internal/gibbous/jit.dispatchInlineHelper: not implemented (Spike 1 commit-5 占位)")
 }

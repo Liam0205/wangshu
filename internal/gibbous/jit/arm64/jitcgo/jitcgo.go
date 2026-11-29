@@ -15,7 +15,7 @@
 // and stays Plan 9 asm compatible.
 //
 // Per docs/design/p4-method-jit/05-system-pipeline.md §2.1 exec mmap protocol + §2.3 arm64 icache
-// flush protocol + tmp/wangshu-p4-todo.md §III darwin/arm64 W^X implementation.
+// flush protocol.
 //
 // **macOS-specific constraints**:
 //  1. mmap must carry the MAP_JIT (0x800) flag — the parent package passes unix.MAP_JIT to

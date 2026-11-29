@@ -332,24 +332,20 @@ const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitamd64.EncodedFrameInline
 const archEncodedFrameInlineExitHelperRequestLen = jitamd64.EncodedFrameInlineExitHelperRequestLen
 
 // archSupportsFrameInline returns true when this arch supports the live PJ5
-// Option B frame-build inlining path (per §9.20 Spike 1).
+// Option B frame-build inlining path (per §9.20 Spike 1). It does on amd64 and
+// on arm64 (arch_arm64.go).
 //
-// **2026-06-28 amd64 flipped to true for the live path** (per §9.20.9
-// commit-5h): the byte-level emit templates (BuildVoid0ArgSkeleton 120B +
-// ExitHelperRequest 24B + PopVoid0ArgSkeleton 10B + LoadClosureGCRef 20B +
-// WriteCIWord 14B + CIDepth++/-- 10B) are fully byte-level implemented with all
-// byte-level unit tests passing + the Compile-side useFrameInline branch emit is
-// wired up + the Run-side runFrameInlineDispatcher path is wired up +
-// crescent.ExecuteCalleeFromInlineFrame is implemented (it looks up the closure
-// GCRef → callee Proto → enterLuaFrame + executeFrom to fully rebuild the frame;
-// the Spike 1 simplification gives up zero-crossing but guarantees correctness).
+// The byte-level templates (BuildVoid0ArgSkeleton 120B + ExitHelperRequest 24B +
+// PopVoid0ArgSkeleton 10B + LoadClosureGCRef 20B + WriteCIWord 14B +
+// CIDepth++/-- 10B) are emitted by Compile's useFrameInline branch; at run time
+// the segment leaves with an ExitInlineHelper request, runFrameInlineDispatcher
+// hands it to crescent.ExecuteCalleeFromInlineFrame, which takes the segment's
+// frame off again and makes the call from the value in R(callA), and the
+// segment is entered a second time at its resume entry.
 //
-// **Enablement conditions** (per §9.20.4 + the analyzeSelfCallSpecForm guard):
+// **Enablement conditions** (analyzeSelfCallSpecForm):
 //  1. the ordinary spec form passes (IC NodeHit + FBSelfMono + stableKey)
-//  2. callArgCount=0 (0-arg form)
-//  3. isCallVoid=true (setter form)
+//  2. callArgCount <= 7
+//  3. isCallVoid=true
 //  4. !isTailCall (not a TAILCALL)
-//
-// **arm64 is still false** (end-to-end physical runner validation is deferred to
-// PJ8+, per arch_arm64.go below).
 func archSupportsFrameInline() bool { return true }

@@ -18,13 +18,11 @@
 //   - the mmap segment must not write Go heap pointers directly (GC tricolor
 //     invariant)
 //
-// **Spike 1 phase status** (2026-06-28): the helper function declarations are
-// in place + archEmitHelperCall reserves the call-site address, but the actual
-// hookup on the Run side is deferred to Step E (compileSpecSelfCall enabling
-// useFrameInline=true + archSupportsFrameInline flipping true in the same
-// batch). Currently archSupportsFrameInline=false masks off the real call
-// path, so this helper is not reached on the production path, but its function
-// address can be referenced by archEmitHelperCall as an emit target.
+// **Status**: nothing calls the helper declared here. The frame-build template
+// does not call into Go from the segment: it leaves the segment with an
+// ExitInlineHelper request and Run makes the call (runFrameInlineDispatcher in
+// code.go). The declaration stays as the target a segment-side helper call
+// (archEmitHelperCall) would use; only tests take its address.
 package jit
 
 // HelperRunCalleeAfterFrameInline is called once the mmap segment has completed
@@ -43,12 +41,8 @@ package jit
 // R(retA..)) / 1=ERR (error status written to jitContext.exitReason; the mmap
 // segment tail checks rax=1 and jumps to the jitExit stub).
 //
-// **Not implemented in the Spike 1 phase**: this stub's panic marks that the
-// path is not yet hooked up — archSupportsFrameInline is currently false, the
-// Compile path will not actually emit a call to this function, and the
-// production path masks off the SIGSEGV risk. Real implementation is deferred
-// to the Step C-1 helper implementation batch (per §9.20.6 + §9.20.3 schedule
-// estimate).
+// **Not implemented**: no compiled segment calls this function (see the file
+// comment), and it panics if anything does.
 //
 //go:nosplit
 //go:noinline
@@ -56,10 +50,7 @@ func HelperRunCalleeAfterFrameInline(jitCtx *JITContext, base int32, retA int32)
 	_ = jitCtx
 	_ = base
 	_ = retA
-	// **Unimplemented placeholder**: when really implementing in Step C-1,
-	// remove the panic and add the doCall + executeFrom logic. Currently
-	// archSupportsFrameInline=false masks off the real call; this panic is an
-	// engineering anchor point (call-site exposure = hookup not yet enabled /
-	// Compile bug).
+	// Unimplemented placeholder: reaching it means a segment was emitted with a
+	// call to this helper, which Compile does not do.
 	panic("internal/gibbous/jit.HelperRunCalleeAfterFrameInline: not implemented (Spike 1 Step C-1 占位)")
 }

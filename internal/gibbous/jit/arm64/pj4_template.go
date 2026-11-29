@@ -1449,7 +1449,7 @@ const EncodedFrameInlinePopVoid0ArgSkeletonArm64Len = EncodedFrameInlineCIDepthI
 // exit-resume protocol's exit-helper-request segment (the arm64 mirror of the
 // 24-byte amd64 EmitFrameInlineExitHelperRequest).
 //
-// **Protocol position** (same as amd64 + tmp/wangshu-p4-todo.md §2.4): after
+// **Protocol position** (same as amd64): after
 // BuildVoid0Arg, before PopVoid0Arg, exiting the mmap segment back to the
 // trampoline. The trampoline asm checks X0 = ExitInlineHelper (3) to route to
 // the Go dispatcher.
@@ -1487,11 +1487,8 @@ const EncodedFrameInlinePopVoid0ArgSkeletonArm64Len = EncodedFrameInlineCIDepthI
 //   - x27 = jitContext (loaded by callJITSpec, callee-saved)
 //   - x16/x17 = IP0/IP1 scratch (intra-procedure-call scratch)
 //
-// **Enabled after archSupportsFrameInline is flipped to true** (per C7, per
-// tmp/wangshu-p4-todo.md §2.4 flipping the switch will expose the panic
-// placeholder left by commit-5n): this commit replaces the panic placeholder
-// with a real implementation; wiring the Compile/Run sides together + physical
-// runner end-to-end verification is deferred to C7.
+// Emitted for the call sites compiled with useFrameInline
+// (archSupportsFrameInline is true on arm64).
 func EmitFrameInlineExitHelperRequestArm64(buf []byte, exitReasonOff, exitArg0Off int32, helperCode uint64) []byte {
 	// 1. movz/movk x16, helperCode imm64 (16 bytes)
 	buf = EmitMovXdImm64(buf, 16, helperCode)
