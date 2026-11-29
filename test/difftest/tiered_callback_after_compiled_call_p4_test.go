@@ -11,7 +11,7 @@ const eqMetamethodRunsCompiled = false
 const callbackKernelEntries = 0
 
 // stackMoveKernelEntries is 0 for P4, which means the count is not checked and the kernels of
-// TestTiered_ValueStackMovesInAMetamethod only have their results compared: P4 compiles the
-// vararg handlers as well, and on amd64 it leaves four of the kernels (index, newindex,
-// global_read, global_write) to the interpreter.
+// TestTiered_ValueStackMovesInAMetamethod only have their results compared. No single count
+// fits there: measured on amd64, four kernels (index, newindex, global_read, global_write)
+// enter compiled code 0 times, method_lookup 4 times and the rest twice.
 const stackMoveKernelEntries = 0
