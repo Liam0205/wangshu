@@ -209,7 +209,7 @@ const (
 | `__pow` | `POW` 非双 number | `(a,b)` | 1 值 | ✅ | `arithMeta`(§5) |
 | `__unm` | `UNM` 非 number | `(a, a)`(5.1 传两次同操作数,见 §6) | 1 值 | ✅ | `unmMeta`(§6) |
 | `__concat` | `CONCAT` 含非 string/number | `(a,b)` | 1 值 | ✅ | `concatMeta`(§7 之前的 §8) |
-| `__len` | `LEN` 且操作数是 **userdata** | `(a)` | 1 值 | ✅(**仅 userdata**) | `lenMeta`(§9) |
+| `__len` | `LEN` 且操作数是 **userdata** | `(a, nil)`(5.1 按二元接口传参,第二个是 nil,见 §7) | 1 值 | ✅(**仅 userdata**) | `lenMeta`(§7) |
 | `__eq` | `EQ` 且同为 table 或同为 userdata 且 rawequal 假 | `(a,b)` | 真值 | ✅ | `equalMeta`(§10) |
 | `__lt` | `LT` 快路径失败 | `(a,b)` | 真值 | ✅ | `lessThan`(§10) |
 | `__le` | `LE` 快路径失败 | `(a,b)`(无 `__le` 回退 `__lt`,见 §10) | 真值 | ✅(**有 `__lt` 回退**) | `lessEqual`(§10) |
@@ -223,7 +223,7 @@ const (
 
 | 事件 | 引入版本 | 说明 | P1 处理 |
 |---|---|---|---|
-| `__len` on **table** | 5.2 | table 的 `#` 在 5.1 直接取 border,**不查 `__len`** | `LEN` on table 直接 border,**绝不查元表**(§9) |
+| `__len` on **table** | 5.2 | table 的 `#` 在 5.1 直接取 border,**不查 `__len`** | `LEN` on table 直接 border,**绝不查元表**(§7) |
 | `__idiv` | 5.3 | 整除 `//` | 无该运算符(5.1 无 `//`),无元方法 |
 | `__band`/`__bor`/`__bxor`/`__shl`/`__shr`/`__bnot` | 5.3 | 位运算符元方法 | 无该类运算符,无元方法 |
 | `__pairs` / `__ipairs` | 5.2(`__ipairs` 5.3 又废) | 自定义 `pairs`/`ipairs` 迭代 | `pairs`/`ipairs` 直接走 `next`/数组步进,**不查元表**([10](./10-stdlib.md)) |
@@ -258,6 +258,11 @@ func (vm *VM) callMM(f *frame, mm value.Value, args []value.Value, dst int32, nr
     return nil
 }
 ```
+
+> **处理器不要求是函数。** 5.1 的 `callTMres` / `callTM` 对取到的处理器直接走普通的调用：它是带 `__call` 的表（或 userdata）时按 `__call` 转发，
+> 是别的不能调用的值时报 `attempt to call a <type> value`。所以 `__add = 5` 的表做加法报的是「调用一个 number」，不是「对 table 做算术」。
+> 算术、`__unm`、`__len`、`__concat`、`__eq`、`__lt`、`__le` 都是这样；实现里统一由 `callMetaHandler` 处理，各个慢路径只判断处理器是不是 nil。
+> （`__index` / `__newindex` 是另一回事：处理器不是函数时按表再查一层，§3、§4。`__call` 自己的处理器必须是函数，§10。）
 
 > **重要纪律(贯穿本文所有慢路径)**:`callMM` 内部一旦调用元方法,`f.stk` 必须重取(05 §1.3)。本文所有调用元方法的 helper（`indexMeta`/`arithMeta`/...）在 `callMM` 返回后**不得再用调用前缓存的栈指针**。这是元方法对解释器最大的副作用面（§14 单列）。**查找不分配，调用才分配。**
 
@@ -625,8 +630,8 @@ func (vm *VM) unmMeta(f *frame, i Instruction, a value.Value) *LuaError {
 LEN on R(B):
   string   → 字节长(从 String word1 的 len 读,[01] §5.1),**不查 __len**
   table    → border(# 二分,[01] §5.2),**不查 __len**(table 的 __len 是 5.2+,排除!)
-  userdata → 查 __len:有则调 __len(ud),返回其首值;无则报错 "attempt to get length of a userdata value"
-  其它     → 报错 "attempt to get length of a <type> value"
+  userdata → 查 __len:有则调 __len(ud, nil),返回其首值;无则报错 "attempt to get length of a userdata value"
+  其它     → 报错 "attempt to get length of a <type> value"(官方在这里查的是类型级元表;望舒没有 debug.setmetatable,这些类型没有元表)
 ```
 
 `lenMeta`(仅 userdata 分支调用):
@@ -639,13 +644,15 @@ func (vm *VM) lenMeta(f *frame, i Instruction, a value.Value) *LuaError {
     if mm == value.Nil {
         return vm.lenError(f, a)                     // "attempt to get length of a userdata value"
     }
-    return vm.callMM(f, mm, []value.Value{a}, f.base+A(i), 1)  // __len(ud),arity 1
+    return vm.callMM(f, mm, []value.Value{a, value.Nil}, f.base+A(i), 1)  // __len(ud, nil)
 }
 ```
 
 **为什么 table 不查 `__len`(反复强调)**:这是 5.1 vs 5.2 最易踩的差异。5.2 起 `#t` 对有 `__len` 的表调元方法;**5.1 对 table 的 `#` 永远取 border,无视 `__len`**。P1 在 05 §4.3 的 LEN 分派中,**table 分支直接 border,根本不调 `lenMeta`**——`lenMeta` 只被 userdata 分支调用。若误让 table 走 `lenMeta`,带 `__len` 的表会与官方 5.1 差分失败(roadmap §6 锁 5.1)。
 
-> **arity 注意**:5.1 `__len` 传 `(a)` 单参(不像 `__unm` 传两次)?——Lua 5.1 `luaV_len`?**5.1 实际无 `luaV_len`**(`__len` on userdata 经 `luaL_*`/手动);5.2 才有 `luaV_objlen`。**待 12 差分核对** 5.1 userdata `__len` 的精确 arity。本文定 `(a)` 单参(最自然),由差分测试最终确定。
+> **arity**：处理器收到两个实参，操作数和 nil。5.1 的 `OP_LEN` 对字符串和表以外的值执行 `call_binTM(L, rb, luaO_nilobject, ra, TM_LEN)`，
+> 与二元运算共用一个入口，第二个操作数填的是 nil。差分测试 `TestDiff_MetamethodLookup` 的 `len_of_a_userdata_with_len` 一段固定了这一点
+> （处理器检查 `select("#", ...) == 2` 和第二个实参是 nil）。实现在 `internal/crescent/execute.go` 的 `LEN` 一支和 `gibbous_host.go` 的 `Len`（升层代码经它取长度）。
 
 ---
 
@@ -750,13 +757,15 @@ equal(a, b):
   // __eq 仅在「a、b 同为 table 或同为 userdata」时才查(5.1 要求同 primitive type)
   if not ((a 是 table and b 是 table) or (a 是 userdata and b 是 userdata)):
     return false                              // 类型不同,或非 table/userdata ⇒ rawequal 假即最终 false
-  // 取 __eq:lvm.c get_compTM——a 必须有,且 b 的必须与之 rawequal(同一元表则必然相同)
+  // 取 __eq:lvm.c get_compTM——a 必须有;两个元表是同一张就用它;否则 b 的必须与之 rawequal
   mm := getMetamethod(a, __eq)
   if mm == nil:
     return false                              // a 没有 __eq ⇒ false(b 有也不用)
-  if not rawequal(mm, getMetamethod(b, __eq)):
-    return false                              // 两边处理函数不同 ⇒ false
-  return truthy(call mm(a, b))                // 结果取真值(转 bool)
+  if metatable(a) ~= metatable(b):
+    mm2 := getMetamethod(b, __eq)
+    if mm2 == nil or not rawequal(mm, mm2):
+      return false                            // 两边处理器不同 ⇒ false
+  return truthy(call mm(a, b))                // 结果取真值(转 bool);mm 不要求是函数(§2.4)
 ```
 
 **5.1 口径要点**:
@@ -766,6 +775,10 @@ equal(a, b):
 - **两边处理函数必须相同**(`get_compTM`):a 没有 `__eq`、或 b 的 `__eq` 与 a 的不是同一个值,都直接 false,不会退而
   用 b 的。**2026-10-01 订正(#271 一轮)**:本节原写「先 a 后 b」,与 5.1 不符;实现(`internal/crescent/execute.go`
   `doCompare` 的 EQ 分支要求 `h == h2`)一直是对的,只是文档写错了。
+- **两个元表是同一张时不比较处理器**，直接用它；不是同一张时两个处理器按 rawequal 比较（数字按数值）。这两条只在处理器是数字时看得出来：
+  同一张元表里 `__eq = 0/0`，处理器被取用（接着报「调用一个 number」）；两张元表各放一个 NaN，rawequal 为假，结果是不相等；
+  一张放 `0`、一张放 `-0`，rawequal 为真，处理器被取用。实现是 `internal/crescent/execute.go` 的 `eqHandler`。
+- **处理器不要求是函数**（§2.4）：`__eq` 是带 `__call` 的表时被调用，是数字、字符串、布尔值时报 `attempt to call a <type> value`。
 - **结果取真值**(`truthy`,[01](./01-value-object-model.md) §6):`__eq` 返回任意值,非 nil/false 即视为相等。
 - **`EQ` 指令的 `bool(A)`**:05 §4.4 的 `比较结果 ≠ bool(A) ⇒ pc++`。`equalMeta` 返回 bool 结果,由 05 的 EQ case 套用 `bool(A)` 逻辑。
 
@@ -774,8 +787,14 @@ equal(a, b):
 func (vm *VM) equalMeta(f *frame, a, b value.Value) (bool, *LuaError) {
     // 调用方(05 EQ case)已确认:rawequal 假 且 (双 table 或 双 userdata)
     mm := vm.getMetamethod(a, vm.eventKey(EvEq))
-    if mm == value.Nil || mm != vm.getMetamethod(b, vm.eventKey(EvEq)) {
-        return false, nil                       // a 无 __eq,或两边处理函数不同 ⇒ 不等
+    if mm == value.Nil {
+        return false, nil                       // a 无 __eq ⇒ 不等
+    }
+    if metaOf(a) != metaOf(b) {                 // 同一张元表:不比较处理器
+        mm2 := vm.getMetamethod(b, vm.eventKey(EvEq))
+        if mm2 == value.Nil || !rawequal(mm, mm2) {
+            return false, nil                   // 两边处理器不同 ⇒ 不等
+        }
     }
     var out value.Value
     if e := vm.callMMInto(f, mm, []value.Value{a, b}, &out, 1); e != nil {
@@ -1131,7 +1150,7 @@ Lua 5.1 没有 ephemeron。官方 5.1.5 的 `traversetable`（`lgc.c`）对弱�
 
 - **错误措辞精确格式**:§14 所有 `*Error` helper 的措辞(冠词/复数/标点/变量名增强)以 Lua 5.1 参考实现为准,**待 12 差分核对**。本文给骨架,不编造精确标点。变量名层(`field 'x'` 等)在 [09](./09-errors-pcall.md) 定稿。
 - ~~**`maxIndexChain` 值**:§3.3 `__index`/`__newindex`/`__call` 链的上限,**倾向对齐 Lua 5.1 `MAXTAGLOOP=100`**,报错措辞(`"'__index' chain too long; possible loop"`)待 12 核对。~~ **已核对(2026-10-03,#287)**:上限 100;措辞是 `loop in gettable` / `loop in settable`,见 §3.3 补记。
-- **`__unm` arity**:§6 定 `__unm` 传 `(a, a)`(5.1 `call_binTM` 对一元传两次操作数),**待 12 核对**;`__len` on userdata 定 `(a)` 单参(§7),亦待核对。
+- **`__unm` arity**:§6 定 `__unm` 传 `(a, a)`(5.1 `call_binTM` 对一元传两次操作数),**待 12 核对**;`__len` on userdata 传 `(a, nil)`(§7),已由差分测试固定。
 - ~~**`__le→__lt` 回退的 `__lt` 查找顺序**:§9.3 回退里再找 `__lt` 的「先 a 后 b」顺序与官方 `lessequal` 对齐,待 12 核对。~~
   **已核对(2026-10-01,#271)**:不是「先 a 后 b」,而是 `call_orderTM(b, a, __lt)`——以 b 为左操作数取 `__lt`,且 a 的
   必须与之相同,见 §9.3。
