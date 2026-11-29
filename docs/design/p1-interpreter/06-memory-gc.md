@@ -710,7 +710,8 @@ type Collector struct {
    值是字符串也标活。键是已死的对象时不看值，这个条目反正要清掉，它的字符串值不因此存活。字符串没有子对象，直接改颜色即可。
    标活是边清边做的，一张表只走一遍，所以一个字符串活没活要等全部弱表走完才定。只有一种节点的处理依赖这个最终结果：
    回收器以前清掉的条目留下的节点，它还拿一个字符串当键、又不让它存活（第 3 点）。走到这种节点而它的字符串键还没被标活时，先不动它，
-   把表记下来，全部弱表走完之后再回来把仍然死白的键换成 `object.DeadKey`（`clearDeadStringKeys`）；这样结果与表在 `weakList` 里的先后无关。
+   把这个节点记下来（表和节点下标），全部弱表走完之后再回来把其中仍然死白的键换成 `object.DeadKey`（`clearDeadStringKeys`）；这样结果与表在 `weakList` 里的先后无关。
+   回看的只是记下来的节点，不重走它们所在的表；从记下到回看之间没有分配、没有 rehash，下标一直有效。记录用的数组在两次回收之间留着，一轮只用了不到四分之一时才释放。
    变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
    `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
    `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前三段断言；官方测试套件 `gc.lua` 的弱表一段
