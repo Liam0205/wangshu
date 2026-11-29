@@ -83,7 +83,9 @@
 
 - **【已完成 2026-11-29，#357】P3 升层后，循环里步数预算用完或 context 取消时报错的行号不同** — 跳回开头处的检查交给宿主的 pc 改成
   解释器检查预算的那条指令：数值 for 取 FORLOOP，泛型 for 取 TFORLOOP 后面的 JMP，`while` / `repeat` 取向后的 JMP。泛型 for 的循环体以 if 语句
-  结尾时原来也不同，一并修了。记录在 [P3 implementation-progress §16](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+  结尾时原来也不同，一并修了。修好的是「每次迭代只有一个检查位置」的循环，这种循环上报错与解释器逐字相同；循环里有多个检查位置时
+  （嵌套循环、分支逐次交替的 `while`、循环体里有 Lua 调用），升层代码每用完一批配额才检查一次，可能与解释器停在不同的检查位置、报不同的行，
+  P3、P4 都是这样，属于配额粒度的范围。记录在 [P3 implementation-progress §16](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【未修】`make test-trace` 在 master 上不能通过** — trace 构建（`-tags wangshu_trace`）的全仓测试有两个包共 16 个测试失败：
   `test/language` 的零分配断言在这种构建下不成立；`test/regression` 里抓取脚本标准输出的测试抓到了跟踪行。CI 和 `make all`
@@ -155,7 +157,7 @@
   CALL 位置少减了中间的 MOVE；旧式逐指令路径重放表访问和全局变量访问时位置写成了 0；同一条路径把另外几种指令的位置存在 8 位的字段里，
   pc 256 以后被截断；同一条路径的数值 for 检查步数预算和取消时传的是 FORPREP 的位置，循环头跨行时报错的行号差一行；同一条路径的泛型 for 做这项检查时
   传的是 TFORLOOP 的位置，解释器用的是它后面那条回跳指令的，循环体与循环头不在同一行时行号不同。原生翻译另外加了
-  指令条数的上限（位置放在 22 位里）。P3 在数值 for 的步数预算报错上行号与解释器不同（泛型 for 上相同），没有在这次修，见
+  指令条数的上限（位置放在 22 位里）。P3 在数值 for 的步数预算报错上行号与解释器不同（泛型 for 的循环体以 if 语句结尾时也不同），没有在这次修，见
   [#357](https://github.com/Liam0205/wangshu/issues/357)。记录在
   [P4 过程记录 §29](../../docs/design/p4-method-jit/implementation-progress.md)。
 

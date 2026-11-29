@@ -847,7 +847,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
   结构化之后，跳回的边是「循环体结束的地方 → 循环头所在的基本块」，循环头是哪条指令决定取哪个 pc：数值 for 的循环头是 FORLOOP（FORPREP 跳到它），解释器在 FORLOOP 上检查，取 FORLOOP 的 pc；
   泛型 for 的循环头是 TFORLOOP，解释器在它后面那条跳回循环体的 JMP 上检查，取那条 JMP 的 pc；`while`、`repeat` 由向后的 JMP 收尾，这条 JMP 就是跳回的边的源基本块的最后一条指令，解释器也在它上面检查。
   循环体以 `if … else … end` 结尾时，前两种循环各有两条跳回的边，来自两个分支，它们报的是同一行；`while` 的两个分支各自有一条向后的 JMP，报各自的行，与解释器相同。
-- 异步抢占借 wazero:execute.go 312 行的 `preempt()` 在 P3 不发等价指令(wazero 生成码的 back edge 已有抢占检查点,roadmap §2 税二「已验证」)。我们的 gcPending 检查是另一回事(自己 GC 的事),与 wazero 抢占互不相干、各管各的([00-overview](./00-overview.md) §8 第二行)。
+- 步数预算和 context 取消:解释器在跳回处调 `preempt()`;P3 在同一个 safepoint 里把循环配额字减一,减到 0 或者 gcPending 置位时才跨层调 `h_safepoint`(`translate_control.go` 的 `emitBackEdgeSafepoint`),宿主的 `Safepoint` 在那里记账、检查预算和取消,并重新装填配额。所以升层代码每用完一批配额检查一次,不是每次跳回都检查。Go 运行时的异步抢占是另一回事,由 wazero 生成码自己的检查点负责(roadmap §2 税二),与这里互不相干([00-overview](./00-overview.md) §8 第二行)。
 - **OnBackEdge 不调的论证**:execute.go 318-320 行在解释器 FORLOOP back edge 调 `st.bridge.OnBackEdge(proto, pc)` 做热度计数。但 gibbous 帧是**已升层**的——热度计数的目的是「决定该不该升层」,已升层的 Proto 再计热没有意义(它已经是 gibbous 了,不会「再升」,P3 无更高层)。所以 P3 翻译**不发 OnBackEdge 调用**。这与 ../p3-wasm-tier §2.3 FORLOOP 示例的省略一致。
   - 边角考量:若未来 P4 引入「gibbous → fullmoon 再升层」,热度计数可能要恢复——但那是 P4/P5 的事,P3 范围内 gibbous 是顶层,不计热。记入 §9 文档缺口的相关项(IC 快照失效重编译评估时一并考虑)。
 - locals 缓存优化点(§2.3):FORLOOP 三槽(idx/limit/step)是 locals 缓存的首选——上面伪码已经把它们 load 到 `$idx/$limit/$step` locals,若启用 §2.3 优化,这三个 locals 跨迭代保持(不每次 load/store memory),只在 back edge 写回 idx/v 到 memory(GC 可见性纪律,§2.4)。基线先全 memory-resident(每次 load),优化项 spike 后定。
