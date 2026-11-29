@@ -83,6 +83,9 @@ GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelBody, false},
 GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelBody, false},
 	{"eq_two_metatables_holding_the_same_number",
 		`GA, GB = setmetatable({}, {__eq = 5}), setmetatable({}, {__eq = 5})`, eqKernelBody, false},
+	{"eq_one_shared_metatable_holding_nan",
+		`local mt = {__eq = 0/0}
+GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelBody, false},
 	{"eq_two_metatables_holding_nan",
 		`GA, GB = setmetatable({}, {__eq = 0/0}), setmetatable({}, {__eq = 0/0})`, eqKernelBody, false},
 	{"eq_two_metatables_holding_zero_and_minus_zero",
@@ -119,7 +122,10 @@ local mt = {__add = h, __sub = h, __mul = h, __div = h, __mod = h, __pow = h}
 GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, arithKernelBody, false},
 	// The length of a userdata.
 	{"len_of_a_userdata_with_len",
-		`getmetatable(io.stdout).__len = function(x, y) return y == nil and rawequal(x, io.stdout) and 7 or 8 end
+		`getmetatable(io.stdout).__len = function(...)
+  local x, y = ...
+  return select("#", ...) == 2 and y == nil and rawequal(x, io.stdout) and 7 or 8
+end
 GA = io.stdout`, lenKernelBody, false},
 	{"len_of_a_userdata_without_len", `GA = io.stdout`, lenKernelBody, false},
 	{"len_of_a_userdata_whose_handler_is_a_callable_table",

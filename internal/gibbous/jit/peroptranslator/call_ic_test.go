@@ -64,6 +64,33 @@ func TestClosureHostHeaderBit(t *testing.T) {
 	}
 }
 
+// TestObjectHasMetaHeaderBit ties objectHasMetaHeaderBit to package object: the
+// bit is set in the header of a table and of a userdata exactly while the object
+// has a metatable. The inline EQ reads it to decide whether an __eq may apply.
+func TestObjectHasMetaHeaderBit(t *testing.T) {
+	a := arena.New(arena.Options{})
+	meta := object.AllocTable(a, 0, 0)
+	table := object.AllocTable(a, 0, 0)
+	ud := object.AllocUserdata(a, 8)
+	bit := func(ref arena.GCRef) bool { return uint32(object.HeaderOf(a, ref))&objectHasMetaHeaderBit != 0 }
+	if bit(table) || bit(ud) {
+		t.Fatalf("header bit set without a metatable: table %v, userdata %v", bit(table), bit(ud))
+	}
+	object.SetTableMeta(a, table, meta)
+	object.SetUserdataMeta(a, ud, meta)
+	if !bit(table) || !bit(ud) {
+		t.Errorf("header bit after setting a metatable: table %v, userdata %v, want both set", bit(table), bit(ud))
+	}
+	if !object.TableHasMeta(a, table) {
+		t.Errorf("object.TableHasMeta is false for a table with a metatable")
+	}
+	object.SetTableMeta(a, table, 0)
+	object.SetUserdataMeta(a, ud, 0)
+	if bit(table) || bit(ud) {
+		t.Errorf("header bit after clearing the metatable: table %v, userdata %v, want both clear", bit(table), bit(ud))
+	}
+}
+
 // TestCallIC_ForgetIntrinsicCallee covers the slot states a collected host
 // closure can meet (issue #372). Only a slot that caches exactly that closure
 // changes: it becomes an empty slot again, which the segment's intrinsic guard
