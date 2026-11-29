@@ -1542,7 +1542,9 @@ const initialStackSlots = 64
 const ciWords = 5
 
 // initialCISlots is the ci segment's initial frame count (a typical program's
-// call depth ≪ this value; deeper triggers growCISeg).
+// call depth ≪ this value; deeper triggers growCISeg). enterLuaFrame grows the
+// segment while one slot is still free, so ciDepth < ciCap holds for every
+// frame that runs.
 const initialCISlots = 64
 
 // newThread builds a thread whose value stack lives in an arena segment (VS0-c).
