@@ -7,19 +7,27 @@ import (
 	"testing"
 )
 
-// tieredClosureBlockEndCases are kernels in which the instruction after a CLOSURE's last
-// pseudo-instruction is a jump target: the closure is made at the end of an if branch, at the
-// end of the body of a for loop, as the right operand of "or", or right before a while or
-// repeat loop. A CLOSURE is followed by one word per captured variable (MOVE 0 B for a local,
-// GETUPVAL 0 B for an upvalue). Those words are data, and here they are the last words of a
-// basic block. A translator that takes the last word of a block for its last instruction
-// executes it, which assigns the captured variable to register 0, the kernel's first parameter
-// (issue #382).
+// tieredClosureBlockEndCases are kernels around the two ways a translator can take a CLOSURE's
+// pseudo-instructions for instructions (issue #382). A CLOSURE is followed by one word per
+// captured variable (MOVE 0 B for a local, GETUPVAL 0 B for an upvalue). Those words are data;
+// executed, the last of them assigns the captured variable to register 0, the kernel's first
+// parameter.
+//
+// In most kernels the instruction after the last pseudo-instruction is a jump target, so the
+// pseudo-instructions are the last words of a basic block: the closure goes to a local as the
+// last statement of the last branch of an if or of a for body, it is the right operand of
+// "and" or "or", or a while or repeat loop follows. A translator that takes the last word of a
+// block for its last instruction executes it. In the kernels marked afterLoadBool a block
+// starts with the pseudo-instruction instead; they say how. The rest are controls, in which
+// the block goes on after the pseudo-instructions.
 //
 // Every kernel returns its first parameter, read after the closure was made, and the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
 // position of a return list takes all results, and P3 does not compile a function with one.
-var tieredClosureBlockEndCases = []struct{ name, def, args string }{
+var tieredClosureBlockEndCases = []struct {
+	name, def, args string
+	afterLoadBool   bool
+}{
 	{"one_local_at_the_end_of_an_if_branch", `
 function K382(a, b)
   local f
@@ -27,7 +35,7 @@ function K382(a, b)
     f = function() return b end
   end
   return a, 0, f
-end`, `10, 20`},
+end`, `10, 20`, false},
 	// The second word is the last of the block.
 	{"two_locals_at_the_end_of_an_if_branch", `
 function K382(a, b, c)
@@ -36,7 +44,7 @@ function K382(a, b, c)
     f = function() return b + c end
   end
   return a, 0, f
-end`, `10, 20, 30`},
+end`, `10, 20, 30`, false},
 	{"an_upvalue_at_the_end_of_an_if_branch", `
 local up = 7
 function K382(a, c)
@@ -45,7 +53,7 @@ function K382(a, c)
     f = function() return up end
   end
   return a, 0, f
-end`, `10, true`},
+end`, `10, true`, false},
 	// The first parameter is read again in later iterations.
 	{"the_last_statement_of_a_numeric_for", `
 function K382(n, x)
@@ -55,7 +63,7 @@ function K382(n, x)
     f = function() return x end
   end
   return n, s, f
-end`, `10, 2`},
+end`, `10, 2`, false},
 	{"the_last_statement_of_a_generic_for", `
 T382 = {3, 4, 5}
 function K382(t, x)
@@ -65,7 +73,7 @@ function K382(t, x)
     f = function() return x end
   end
   return t == T382, n, f
-end`, `T382, 2`},
+end`, `T382, 2`, false},
 	// The loop condition reads the first parameter. The if statement is followed by another
 	// statement: when it is the last one of a while body, the jump that skips the branch goes
 	// straight back to the loop's start and the branch ends in the loop's own JMP.
@@ -80,7 +88,7 @@ function K382(u, x)
     n = n + 1
   end
   return u, i + n, f
-end`, `6, 2`},
+end`, `6, 2`, false},
 	{"the_end_of_an_if_branch_in_a_repeat_loop", `
 function K382(u, x)
   local i, f = 0, nil
@@ -91,14 +99,29 @@ function K382(u, x)
     end
   until i >= u
   return u, i, f
-end`, `6, 2`},
+end`, `6, 2`, false},
 	// The usual way to default a callback: the test that skips the closure jumps to the
 	// instruction after its pseudo-instruction.
 	{"the_right_operand_of_or", `
 function K382(a, cb, b)
   cb = cb or function() return b end
   return a, 0, cb
-end`, `10, nil, 20`},
+end`, `10, nil, 20`, false},
+	{"the_right_operand_of_and", `
+function K382(a, b, c)
+  local f = b and function() return c end
+  return a, 0, f
+end`, `10, 20, 30`, false},
+	// The result does not go to a local: the test that skips the closure jumps to the
+	// instruction that stores it, here a SETUPVAL.
+	{"the_right_operand_of_or_stored_in_an_upvalue", `
+local up
+function K382(a, b)
+  up = up or function() return b end
+  local f = up
+  up = nil
+  return a, 0, f
+end`, `10, 20`, false},
 	// The loop's first instruction is where its back edge lands.
 	{"the_statement_before_a_while_loop", `
 function K382(a, b)
@@ -108,7 +131,7 @@ function K382(a, b)
     i = i + 1
   end
   return a, i, f
-end`, `10, 20`},
+end`, `10, 20`, false},
 	{"the_statement_before_a_repeat_loop", `
 function K382(a, b)
   local i, f = 0, nil
@@ -117,7 +140,7 @@ function K382(a, b)
     i = i + 1
   until i >= 3
   return a, i, f
-end`, `10, 20`},
+end`, `10, 20`, false},
 	// At the end of a while or repeat body the pseudo-instruction is followed, in the same
 	// block, by the loop's own JMP or by the until condition: the block ends in an instruction.
 	{"the_last_statement_of_a_while_loop", `
@@ -128,7 +151,7 @@ function K382(u, x)
     f = function() return x end
   end
   return u, i, f
-end`, `6, 2`},
+end`, `6, 2`, false},
 	{"the_last_statement_of_a_repeat_loop", `
 function K382(u, x)
   local i, f = 0, nil
@@ -137,7 +160,77 @@ function K382(u, x)
     f = function() return x end
   until i >= u
   return u, i, f
-end`, `6, 2`},
+end`, `6, 2`, false},
+	// More closures at the end of an if branch or a for body after which the block goes on:
+	// the JMP that skips the else branch, the instruction that stores the closure in a global,
+	// the CLOSE for a captured loop variable.
+	{"an_if_branch_followed_by_else", `
+function K382(a, b)
+  local f, x
+  if b > 0 then
+    f = function() return b end
+  else
+    x = 1
+  end
+  return a, 0, f
+end`, `10, 20`, false},
+	{"a_global_at_the_end_of_an_if_branch", `
+function K382(a, b)
+  if b > 0 then
+    G382 = function() return b end
+  end
+  local f = G382
+  return a, 0, f
+end`, `10, 20`, false},
+	{"a_closure_over_the_loop_variable", `
+function K382(a, b)
+  local f
+  for i = 1, 4 do
+    f = function() return i + b end
+  end
+  return a, 0, f
+end`, `10, 20`, false},
+	// A LOADBOOL right before the CLOSURE. LOADBOOL can skip the next instruction, so a
+	// translator may start a block at each of the two words after it; when it does that for a
+	// LOADBOOL that skips nothing, the second of those words is the pseudo-instruction and a
+	// block starts with it. P4 splits blocks that way and declines to translate such a function
+	// natively, see closureAfterLoadBoolRunsCompiled.
+	{"after_a_local_set_to_false", `
+function K382(a, b)
+  local done = false
+  local function f() return b end
+  return a, done, f
+end`, `10, 20`, true},
+	{"after_a_local_set_to_a_comparison", `
+function K382(a, b)
+  local less = a < b
+  local f = function() return b end
+  return a, less, f
+end`, `10, 20`, true},
+	{"after_an_assignment_of_true", `
+function K382(a, b)
+  local x, f
+  x = true
+  f = function() return b end
+  return a, x, f
+end`, `10, 20`, true},
+	{"after_true_in_a_table_constructor", `
+function K382(a, b)
+  local t = {true, function() return b end}
+  return a, t[1], t[2]
+end`, `10, 20`, true},
+	// In a loop the first parameter is read again after the closure was made.
+	{"after_a_local_set_to_false_in_a_loop", `
+function K382(n, x)
+  local c, f = 0, nil
+  for i = 1, 30 do
+    local last = false
+    f = function() return x end
+    if i > n then break end
+    c = c + 1
+  end
+  return n, c, f
+end`, `5, 100`, true},
 	// Nothing is captured, so the block ends in the CLOSURE itself, an instruction like any
 	// other.
 	{"a_closure_that_captures_nothing", `
@@ -147,7 +240,7 @@ function K382(a, b)
     f = function() return 1 end
   end
   return a, 0, f
-end`, `10, 20`},
+end`, `10, 20`, false},
 }
 
 // TestTiered_ClosureAtTheEndOfABlock runs each kernel the four ways
@@ -156,7 +249,9 @@ end`, `10, 20`},
 // forces promotion the first of those compiles the kernel and the other two run it as compiled
 // code, and nothing else can: the closure is called through pcall, which keeps it in the
 // interpreter. So that run has to enter compiled code exactly twice, which fails when the tier
-// declines the kernel.
+// declines the kernel. The kernels with a LOADBOOL before the closure are held to that only
+// where closureAfterLoadBoolRunsCompiled says the tier compiles them; elsewhere they compare
+// results.
 func TestTiered_ClosureAtTheEndOfABlock(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredClosureBlockEndCases {
@@ -167,6 +262,10 @@ local a, b, f
 for i = 1, 3 do a, b, f = K382(%s) end
 local ok, v = pcall(f)
 return tostring(a), b, ok, v`, c.args)
+			if c.afterLoadBool && !closureAfterLoadBoolRunsCompiled {
+				runWarmThenForcedOn(t, oracle, warm, run, false)
+				return
+			}
 			tiered := runWarmThenForced(t, oracle, warm, run)
 			if n := tiered.GibbousEntries(); n != 2 {
 				t.Errorf("warm, then force-all entered compiled code %d times, want 2: the second and third call of the kernel", n)

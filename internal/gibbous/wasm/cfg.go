@@ -74,6 +74,10 @@ func buildCFG(proto *bytecode.Proto) *cfg {
 	//    - the pc following any jump instruction
 	//    - the next and the one-after-next pc of a conditional instruction
 	//      (which may pc++)
+	//    The words after a CLOSURE are data (MOVE 0 B / GETUPVAL 0 B). They
+	//    match none of the cases below, so they make no leader themselves, and
+	//    no rule may put a leader on one of them: a block that starts there
+	//    would be emitted as if the data were instructions.
 	leaders := map[int32]bool{0: true}
 	for pc := int32(0); pc < n; pc++ {
 		ins := code[pc]
@@ -92,10 +96,24 @@ func buildCFG(proto *bytecode.Proto) *cfg {
 				leaders[pc+1] = true
 			}
 		case bytecode.EQ, bytecode.LT, bytecode.LE,
-			bytecode.TEST, bytecode.TESTSET, bytecode.TFORLOOP,
-			bytecode.LOADBOOL:
+			bytecode.TEST, bytecode.TESTSET, bytecode.TFORLOOP:
 			// These may pc++ (skip the next instruction); both the next and
 			// the one-after-next are leaders
+			if pc+1 < n {
+				leaders[pc+1] = true
+			}
+			if pc+2 < n {
+				leaders[pc+2] = true
+			}
+		case bytecode.LOADBOOL:
+			// With C != 0 it skips the next instruction, like the ones above.
+			// With C == 0 it is a plain assignment and ends no block. Taking
+			// it for a skip would put a leader two words on, and when the
+			// next instruction is a CLOSURE that word is the CLOSURE's first
+			// pseudo-instruction (issue #382).
+			if bytecode.C(ins) == 0 {
+				break
+			}
 			if pc+1 < n {
 				leaders[pc+1] = true
 			}
@@ -135,6 +153,18 @@ func buildCFG(proto *bytecode.Proto) *cfg {
 		c.linkSuccs(bb)
 	}
 	return c
+}
+
+// closurePseudoWords returns the number of words that follow the CLOSURE ins
+// as its pseudo-instructions: one MOVE 0 B or GETUPVAL 0 B per variable the
+// child proto captures. They are data read by the closure helper, not
+// instructions.
+func closurePseudoWords(proto *bytecode.Proto, ins bytecode.Instruction) int32 {
+	bx := bytecode.Bx(ins)
+	if bx >= len(proto.SubNUps) {
+		return 0
+	}
+	return int32(proto.SubNUps[bx])
 }
 
 // reachableBlocks does a BFS from entry to find the set of reachable BB ids.
@@ -206,7 +236,9 @@ func (c *cfg) linkSuccs(bb *basicBlock) {
 		if bytecode.C(last) != 0 {
 			addSucc(lastPC + 2) // C != 0: always pc++ at runtime
 		} else {
-			addSucc(lastPC + 1) // C == 0: fall to next instruction
+			// C == 0 ends a block only when the next instruction is a
+			// leader for another reason.
+			addSucc(lastPC + 1)
 		}
 	case bytecode.RETURN, bytecode.TAILCALL:
 		// function exit: no successor

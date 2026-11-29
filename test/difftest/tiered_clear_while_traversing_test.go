@@ -217,6 +217,14 @@ func checkWarmThenForced(t *testing.T, oracle, warmSrc, runSrc string) {
 // way (warm in the interpreter, then force-all) as the run chunk left it.
 func runWarmThenForced(t *testing.T, oracle, warmSrc, runSrc string) *wangshu.State {
 	t.Helper()
+	return runWarmThenForcedOn(t, oracle, warmSrc, runSrc, true)
+}
+
+// runWarmThenForcedOn is runWarmThenForced for a case the tier of this build may decline:
+// with mustEnter false the second way is not required to enter compiled code, and the case
+// only compares results.
+func runWarmThenForcedOn(t *testing.T, oracle, warmSrc, runSrc string, mustEnter bool) *wangshu.State {
+	t.Helper()
 	warm, err := wangshu.Compile([]byte(warmSrc), "tierclear-warm")
 	if err != nil {
 		t.Fatalf("wangshu compile (warm): %v", err)
@@ -240,7 +248,7 @@ func runWarmThenForced(t *testing.T, oracle, warmSrc, runSrc string) *wangshu.St
 	if got := runTieredClear(t, tiered, warm, run, true, "warm, then force-all"); got != baseline {
 		t.Errorf("warm, then force-all diverged from the interpreter:\n  tiered:      %q\n  interpreter: %q", got, baseline)
 	}
-	if tiered.GibbousEntries() == 0 {
+	if mustEnter && tiered.GibbousEntries() == 0 {
 		t.Errorf("warm, then force-all never entered compiled code (%d protos promoted): this case does not exercise the tier",
 			tiered.PromotionCount())
 	}
