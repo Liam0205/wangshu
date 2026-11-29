@@ -72,6 +72,11 @@ type Collector struct {
 	// (06 §8.4 / 07 §13).
 	weakList []weakTable
 
+	// DEAD nodes of this round's weak tables whose string key was not marked when
+	// clearWeakTable passed them; clearDeadStringKeys settles them once every weak
+	// table has been walked. Empty between collections; the backing array is kept.
+	unsettledKeys []deadNode
+
 	// The interned "__mode" string for this round (null when there is none). What
 	// markMetatable finds in a metatable it writes into that metatable's header flags
 	// (object.TableFlagMode*), which the sweep clears.
@@ -105,6 +110,18 @@ type weakTable struct {
 	t                arena.GCRef
 	weakKey, weakVal bool
 }
+
+// deadNode names hash node i of table t (an unsettledKeys entry). Nothing allocates or
+// rehashes between the walk that records it and the one that reads it, so the index stays
+// valid.
+type deadNode struct {
+	t arena.GCRef
+	i uint32
+}
+
+// minKeptUnsettledKeys is the capacity of unsettledKeys that is kept between collections
+// whatever the last one used.
+const minKeptUnsettledKeys = 1 << 10
 
 // Roots is the runtime root set, supplied by the State / VM at GC time (06 §5.1).
 //
