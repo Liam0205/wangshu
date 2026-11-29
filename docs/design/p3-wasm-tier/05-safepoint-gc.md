@@ -782,7 +782,7 @@ func (c *Collector) writeBarrier(parent value.GCRef, child value.Value) {
 2. **三类 safepoint 不漏:分配点 / 层边界 / back edge**(§1):
    - 分配点(§1.1):助手内 collect,Wasm 侧无感。
    - 层边界(§1.2):trampoline 天然检查点,基线可选(助手路径已覆盖),极端长函数形式 PW9 按实测加。
-   - back edge(§1.3):`(if (i32.load $gcPending) (call $h_safepoint))`,一次 i32.load + 几乎恒不跳分支;纯计算循环不触发(§1.4)。
+   - back edge(§1.3):`(if (i32.load $gcPending) (call $h_safepoint))`,分支几乎恒不跳(实际发射的检查还带循环配额,每次跳回三次 i32.load 和一次 i32.store,见 §1.3.2);纯计算循环不触发 GC(§1.4)。
 
 3. **基线 memory-resident 下 GC 根零新增**(§3):gibbous 帧活跃寄存器 = thread 值栈槽,[06 §5.1](../p1-interpreter/06-memory-gc.md) R5(running thread 栈 + CallInfo)原样覆盖,根枚举代码一行不改(§3.2.1)。gibbous 帧与 crescent 帧根贡献完全等价(§3.4:同一 thread 槽数组、同一 CallInfo 链)。
 
