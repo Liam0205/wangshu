@@ -518,3 +518,66 @@ func TestFindInterned(t *testing.T) {
 		t.Errorf("findInterned changed the string table: %d strings, want %d", c.StringTableSize(), n+1)
 	}
 }
+
+// TestMarkMetatable_LooksOncePerCollection: what a metatable's __mode says is read once in a
+// collection and then taken from the flags in the metatable's header, for every other table
+// that uses it. The test stands between the two: with one table marked, it replaces the __mode
+// in the metatable by hand, which no script can do while a collection runs, and marks the
+// second table. The second table has to get what the first one got; in the next collection
+// both get the new value.
+func TestMarkMetatable_LooksOncePerCollection(t *testing.T) {
+	a, c := newTestVM(t)
+	modeKey := value.MakeGC(value.TagString, c.Intern([]byte("__mode")))
+	str := func(s string) value.Value { return value.MakeGC(value.TagString, c.Intern([]byte(s))) }
+	table := func(asize, hsize uint32) arena.GCRef {
+		ref := object.AllocTable(a, asize, hsize)
+		c.LinkSweep(ref)
+		return ref
+	}
+	// The metatable has one node, so "__mode" sits at its main position.
+	meta := table(0, 1)
+	object.SetNode(a, meta, 0, modeKey, str("k"), -1)
+	first, second := table(0, 0), table(0, 0)
+	object.SetTableMeta(a, first, meta)
+	object.SetTableMeta(a, second, meta)
+	// The roots: globals[1] = first, globals[2] = second.
+	g := table(2, 0)
+	object.SetTableArrayAt(a, g, 0, value.MakeGC(value.TagTable, first))
+	object.SetTableArrayAt(a, g, 1, value.MakeGC(value.TagTable, second))
+	c.SetRoots(Roots{Globals: g})
+
+	c.markRoots()
+	if k, v := c.markMetatable(first); !k || v {
+		t.Fatalf("the first table: weak keys %v, weak values %v, want weak keys only", k, v)
+	}
+	if flags := object.FlagsOf(object.HeaderOf(a, meta)); flags&object.TableFlagModeKnown == 0 || flags&object.TableFlagWeakKey == 0 {
+		t.Fatalf("the metatable's header has flags %#x after its __mode was read", flags)
+	}
+	if color := object.ColorOf(object.HeaderOf(a, meta)); color != object.ColorGray {
+		t.Fatalf("the metatable has color %d after a table that uses it was marked, want gray", color)
+	}
+	object.SetNode(a, meta, 0, modeKey, str("v"), -1)
+	if k, v := c.markMetatable(second); !k || v {
+		t.Errorf("the second table in the same collection: weak keys %v, weak values %v, want what the first one got", k, v)
+	}
+	// Undo the half collection: the two objects it grayed, the root table and the
+	// metatable, go back to the color of an object no collection has looked at. The flags
+	// the first lookup wrote stay in place.
+	c.gray = c.gray[:0]
+	for _, ref := range []arena.GCRef{g, meta} {
+		object.SetHeader(a, ref, object.SetColor(object.HeaderOf(a, ref), c.deadWhite()))
+	}
+
+	// A whole collection reads the field once more only if the sweep before it cleared the
+	// flags, so run two: the first still goes by the flags left above.
+	c.Collect()
+	if flags := object.FlagsOf(object.HeaderOf(a, meta)); flags&object.FlagScratchMask != 0 {
+		t.Fatalf("the metatable's header has flags %#x after a collection", flags)
+	}
+	c.markRoots()
+	for _, tbl := range []arena.GCRef{first, second} {
+		if k, v := c.markMetatable(tbl); k || !v {
+			t.Errorf("in the next collection: weak keys %v, weak values %v, want weak values only", k, v)
+		}
+	}
+}

@@ -58,6 +58,19 @@ const (
 	tableFlagHasMeta uint8 = 1 << 0
 )
 
+// The collector's scratch flags (FlagScratchMask) say, on a table, what it makes
+// of the tables that have it as their metatable: TableFlagModeKnown that its
+// __mode was read in this collection, the other two what it said (06 §8.4). The
+// sweep clears them, so they are zero whenever a script runs.
+const (
+	TableFlagModeKnown uint8 = 1 << 1
+	TableFlagWeakKey   uint8 = 1 << 2
+	TableFlagWeakVal   uint8 = 1 << 3
+)
+
+// The mode bits lie within the scratch flags; anything else fails to compile.
+var _ = [1]struct{}{}[(TableFlagModeKnown|TableFlagWeakKey|TableFlagWeakVal)&^FlagScratchMask]
+
 // AllocTable allocates a Table head with the given pre-allocated array/hash sizes.
 // When asize/hsize is 0 the corresponding attached block is not allocated
 // (arrayRef/nodeRef left as 0); hsize must be a power of two or 0.

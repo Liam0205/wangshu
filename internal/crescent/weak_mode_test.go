@@ -161,8 +161,42 @@ func TestWeakMode_Values(t *testing.T) {
 	}
 }
 
-// Each table goes by its own metatable when there are far more metatables than the collector
-// remembers at a time.
+// While a collection runs, the collector notes what a metatable's __mode says in three flag
+// bits of the metatable's header. Nothing of that is left afterwards, and the flag that says a
+// table has a metatable is. The metatable here has a weak metatable of its own, so during the
+// collection its header carries its own flag and the collector's bits together.
+func TestWeakMode_NothingLeftInTheHeaders(t *testing.T) {
+	st, th := gcTestState(t)
+	tbl, meta := tableWithMeta(st, th)
+	setMode(st, meta, st.makeStringValue("kv"))
+	metameta := st.allocTable(0, 8)
+	st.SetMeta(meta, metameta)
+	setMode(st, metameta, st.makeStringValue("k"))
+	putDeadValue(st, tbl, 1.5)
+
+	for round := 1; round <= 2; round++ {
+		st.gc.Collect()
+		for _, c := range []struct {
+			name    string
+			ref     arena.GCRef
+			hasMeta bool
+		}{{"the table", tbl, true}, {"its metatable", meta, true}, {"the metatable's metatable", metameta, false}} {
+			flags := object.FlagsOf(object.HeaderOf(st.arena, c.ref))
+			if flags&object.FlagScratchMask != 0 {
+				t.Errorf("collection %d: %s has flags %#x left in its header", round, c.name, flags)
+			}
+			if got := object.TableHasMeta(st.arena, c.ref); got != c.hasMeta {
+				t.Errorf("collection %d: %s: TableHasMeta = %v, want %v", round, c.name, got, c.hasMeta)
+			}
+		}
+	}
+	if got := liveEntries(st, tbl); got != 0 {
+		t.Errorf("%d entries left in the weak table, want 0", got)
+	}
+}
+
+// Each table goes by its own metatable, however many metatables there are: what a metatable
+// says is kept in the metatable, not in a table of bounded size.
 func TestWeakMode_ManyMetatables(t *testing.T) {
 	st, th := gcTestState(t)
 	const n = 3000

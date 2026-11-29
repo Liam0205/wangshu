@@ -46,7 +46,9 @@ const (
 //	bits [9:8]    color     0=white0 / 1=white1 / 2=gray / 3=black
 //	bits [10]     fixed     1=never collected
 //	bits [11]     hasGCNext linked-list flag
-//	bits [15:12]  flags     type-private flags (e.g. table's fast bit for whether it has a metatable)
+//	bits [15:12]  flags     bit 0 is a type-private flag (e.g. table's fast bit for whether it
+//	                        has a metatable); bits 1..3 are the collector's for the length of one
+//	                        collection (FlagScratchMask)
 //	bits [63:16]  gcnext    48-bit offset of the next object in the sweep chain (0=chain tail)
 const (
 	hdrOTypeShift   = 0
@@ -91,6 +93,17 @@ func GCNextOf(h uint64) arena.GCRef { return arena.GCRef(h >> hdrGCNextShift) }
 // SetColor returns h with the color field replaced.
 func SetColor(h uint64, c uint8) uint64 {
 	return (h &^ hdrColorMask) | ((uint64(c) & 0x3) << hdrColorShift)
+}
+
+// FlagScratchMask is the part of the flags field that belongs to the collector while a
+// collection runs. Whatever it writes there for an object type (a table's mode bits,
+// TableFlagMode*) the sweep clears on every object it keeps, with ClearScratchFlags, so
+// these bits are zero whenever a script runs. No object type may keep a lasting flag here.
+const FlagScratchMask uint8 = 0xE
+
+// ClearScratchFlags returns h with the collector's scratch flags cleared.
+func ClearScratchFlags(h uint64) uint64 {
+	return h &^ (uint64(FlagScratchMask) << hdrFlagsShift)
 }
 
 // SetFlags returns h with the flags field replaced.
