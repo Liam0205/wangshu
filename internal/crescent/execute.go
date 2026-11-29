@@ -207,7 +207,19 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 				border := st.rawBorder(value.GCRefOf(b))
 				setReg(th, ci, bytecode.A(i), value.NumberValue(float64(border)))
 			default:
-				return st.errWithName(ci, "get length of", bytecode.B(i), b)
+				h := st.metaFieldOfValue(b, "__len")
+				if h == value.Nil {
+					return st.errWithName(ci, "get length of", bytecode.B(i), b)
+				}
+				res, e := st.callMetaHandler(th, h, []value.Value{b, value.Nil}, 1)
+				if e != nil {
+					return e
+				}
+				// the handler may re-enter execute → refresh
+				ci = currentCI(th)
+				proto = st.protoOf(ci)
+				code = proto.Code
+				setReg(th, ci, bytecode.A(i), res)
 			}
 
 		case bytecode.CONCAT:
