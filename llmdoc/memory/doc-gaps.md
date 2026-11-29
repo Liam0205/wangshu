@@ -98,8 +98,13 @@
   算术元方法的处理器是带 `__call` 的表时报错；`#userdata` 不调用 `__len`。三处都在解释器里，P3、P4 经宿主助手走同一段代码。
   规则在 [07](../../docs/design/p1-interpreter/07-metatables-metamethods.md) §2.4、§7、§9.1，记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 2026-11-30 一节。
 
+- **【已完成 2026-11-30，#396】P4（arm64）：`x and y` 在 `x` 为假时结果寄存器没有被赋值** — arm64 的 TESTSET 发射不看 `C`，总在「为真」的分支里赋值；`and` 需要在「为假」的分支里赋值。
+  默认阈值下就出现，只影响 arm64。现在与 amd64 一样按 `C` 决定。原有的 `and` / `or` 白盒测试只在 amd64 上构建；新加的差分测试没有架构限制。
+  记录在 [P4 implementation-progress §34](../../docs/design/p4-method-jit/implementation-progress.md)。
+
 - **【未做，只影响耗时】P4：比较两个带元表的不同对象每次都回宿主** — #388 的修复之后，第一个操作数有元表的两个不同对象之间的 `==` 每次离开原生代码查一次 `__eq`，
-  元表里没有 `__eq` 时也是，这种比较与解释器一样慢（200 万次 15 ms 变成 108 ms）。要留在原生代码里，需要一个随元表的写入失效的「没有 `__eq`」标记。
+  元表里没有 `__eq` 时也是。比较直接写在循环里时与解释器一样慢（200 万次 15 ms 变成 108 ms）；写在被循环调用的小函数里时每次还要把整个调用退回去重做，比解释器慢四成（200 万次 23 ms 变成 319 ms，解释器 228 ms）。
+  要留在原生代码里，需要一个随元表的写入失效的「没有 `__eq`」标记。
   见 [#392](https://github.com/Liam0205/wangshu/issues/392)。
 
 - **【未修，产品缺陷】`loadstring` 得到的函数丢掉之后，它的字符串常量不回收** — 每个 State 把加载过的每个代码块的字符串常量作为回收器的根
