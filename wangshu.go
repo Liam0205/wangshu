@@ -358,7 +358,7 @@ func (st *State) SetHostTriggeredCollect(on bool) { st.core.SetHostTriggeredColl
 // exceeded". A host's execution quota for untrusted scripts.
 //
 // It is a WORK budget, not a pure instruction count. Each preempt point
-// (loop back edge, call/frame entry, TFORLOOP) charges one unit, and bulk
+// (loop back edge, call/frame entry) charges one unit, and bulk
 // string ops additionally charge for the bytes they move: CONCAT bills
 // len(result)>>6 units (one per 64 bytes) so a byte-heavy concat cannot run
 // unbounded within a small budget (see internal/crescent chargeBulkWork,
@@ -432,7 +432,7 @@ func (st *State) ResetGlobalsToBaseline() {
 }
 
 // SetContext binds a context.Context to the State — at every preemption point
-// (back-edge / function frame entry / TFORLOOP etc.) the VM checks ctx.Err();
+// (loop back-edge / function frame entry) the VM checks ctx.Err();
 // when non-nil it aborts the current Run/Call and returns a Go error wrapping
 // ctx.Err() (catchable by Lua-side pcall, with err.Error() containing
 // "context canceled: <original ctx text>"). Matches gopher-lua `L.SetContext`
