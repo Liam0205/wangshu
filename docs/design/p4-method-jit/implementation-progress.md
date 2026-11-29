@@ -2280,7 +2280,7 @@ PJ10 覆盖率工程两轮交付,承 [10 §14](./10-per-op-translator.md) 详细
 ### 15.3 Spike 2/3/4:段内 guard + fast body(commits `6c625c8` / `eb3b9b9` / `ec8333f` / `ae570fd` / `c1b3a1d` / `b81e0ae` / `1655885`)✅
 
 - `HelperExecutePlainCall` exit-reason(26)+ `P4HostState.ExecutePlainCallInlineFrame`(plain-CALL 变体,无 SELF 的隐式 +1)。
-- amd64 段内 guard:R(A) tag == TagFunction → 提取 GCRef payload + arena base → 读 closure word1 低 32 位 protoID → 比对 IC.CalleeProtoID(+1 bias);再 Flags 门(Vararg/NeedsArg/Host/Stuck 任一置位则拒)+ arity 门(`NumParams == CALL.B-1`)。guard 全过则 exit-reason 到 HelperExecutePlainCall,否则 fall-through 到 HelperCall。
+- amd64 段内 guard:R(A) tag == TagFunction → 提取 GCRef payload + arena base → 读 closure word1 低 32 位 protoID → 比对 IC.CalleeProtoID(+1 bias);再 Flags 门(Vararg/NeedsArg/Host/Stuck 任一置位则拒)+ arity 门(`NumParams == CALL.B-1`)(2026-11-29 起比较 protoID 之前先看闭包头里的宿主标志位,见 §31.1)。guard 全过则 exit-reason 到 HelperExecutePlainCall,否则 fall-through 到 HelperCall。
 - **关键设计决策**:Spike 2 帧管理全 Go 端——段只 guard + exit,**不** push CI slot / 不 bump ciDepth,故无 PopFrame、无 ciDepth rebalance(避免了早期段内建帧 sketch 的 ciDepth 泄漏 class bug)。helper 从 R(callA) 直读 closure(th.cur 仍是 caller 帧)跑 enterLuaFrame + executeFrom 或 zero-cross。
 - Spike 3 = N-arg fixed(arity 门 `NumParams == B-1`);Spike 4 = multi-return(C≥3,helper nresults 参数早支持,零改动)。vararg callee(§9.20.3 表 Spike 3)仍走 slow path 留后续。
 - **prove-the-path**:`CallInlineFastHitCount` + 三 e2e(FastPathFires / NArgFixed / MultiReturn)断言 warm mono CALL fast body ≥15/19 iter 命中。全测 + difftest + luasuite + -race 全绿。
@@ -2327,7 +2327,7 @@ PJ10 覆盖率工程两轮交付,承 [10 §14](./10-per-op-translator.md) 详细
 
 ### 15.8 arm64 port(镜像 amd64)已写完 + 交叉编译 ✅,真机验收待 CI(issue #61)
 
-arm64 端 seg2seg 全套已按 amd64 逐指令镜像写完(`emit_seg2seg_arm64.go`):`emitCallInlineFastPathArm64`(R(A) tag + IC protoID + flags/arity guard → 段到段 blr 直调 + 机器栈保存/恢复 LR/vsBase/closure 跨嵌套 blr + cap 检查 + deopt 传播,或 exit-reason 到 HelperExecutePlainCall)+ `emitGETUPVALInlineArm64`(关闭 / 开放态 inline,协程属主回退)+ `emitReturnDualSemanticsArm64`(单 / 多返回段内拆帧)+ arm64 arith/compare 慢路径加 `emitSegCallDeoptGuardArm64`;`emitCALLArm64` 接 fast path、GETUPVAL/RETURN 分派、PreferNative 密度门放宽、`NativeNeverExitsSegment` → `ProtoSeg2SegEligible` 全部接线。feature flag 与 `findCallSiteIndex` 移入 arch-shared `call_ic.go`。新增的 SP 相对 + 分支 patch 原语由 arm64-tagged 编码单测逐字节固定(patch 原语复用已验证的 `patchBCondArm64` / `patchArm64B26`,SP 原语与已验证的 `EmitStr/LdrXtFromXnDisp` / `EmitSub/AddXdImm12` 同一编码基址,只是 Rn=31=SP)。
+arm64 端 seg2seg 全套已按 amd64 逐指令镜像写完(`emit_seg2seg_arm64.go`):`emitCallInlineFastPathArm64`(R(A) tag + IC protoID + flags/arity guard,2026-11-29 起 protoID 之前多一步闭包头的宿主标志位,见 §31.1 → 段到段 blr 直调 + 机器栈保存/恢复 LR/vsBase/closure 跨嵌套 blr + cap 检查 + deopt 传播,或 exit-reason 到 HelperExecutePlainCall)+ `emitGETUPVALInlineArm64`(关闭 / 开放态 inline,协程属主回退)+ `emitReturnDualSemanticsArm64`(单 / 多返回段内拆帧)+ arm64 arith/compare 慢路径加 `emitSegCallDeoptGuardArm64`;`emitCALLArm64` 接 fast path、GETUPVAL/RETURN 分派、PreferNative 密度门放宽、`NativeNeverExitsSegment` → `ProtoSeg2SegEligible` 全部接线。feature flag 与 `findCallSiteIndex` 移入 arch-shared `call_ic.go`。新增的 SP 相对 + 分支 patch 原语由 arm64-tagged 编码单测逐字节固定(patch 原语复用已验证的 `patchBCondArm64` / `patchArm64B26`,SP 原语与已验证的 `EmitStr/LdrXtFromXnDisp` / `EmitSub/AddXdImm12` 同一编码基址,只是 Rn=31=SP)。
 
 **已做的静态验收**:① linux/arm64 + darwin/arm64 交叉编译干净;② amd64 全套 + difftest 仍绿(seg2seg 逻辑层——`ProtoSeg2SegEligible` / IC populate / deopt 协议 / 帧算术——是 arch-neutral 或 arch-shared,已由 amd64 真机跑过);③ 新手写的 SP 相对 + 帧管理编码用 `golang.org/x/arch/arm64` 反汇编器在 amd64 上逐条解码确认(`str x30,[sp]` / `str x26,[sp,#8]` / `sub sp,sp,#0x20` / `add x26,x26,#0x10` / `sub x17,x26,#8` / `blr x13` 全部解码成预期指令),arm64-tagged 编码单测的期望字节据此对齐;④ jitarm64.Emit* 原语本就 CI 验证过(已发布的 18-op arm64 路径在用)。
 
@@ -2993,6 +2993,51 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
 相撞的条件是宿主函数编号等于调用点预热时那个 Lua 函数的原型编号。标准库的函数占了前面 98 个编号（0 到 97，`wangshu.NewState(Options{})` 之后第一次 `RegisterHostFn` 得到 98），脚本里函数不多时原型编号正好落在这一段里；
 State 池化复用、不断加载新代码块时原型编号一直增长，也会扫过宿主注册的函数。
 
+**耗时。** 检查本身没有量到代价；递归超过段间直接调用的深度上限的脚本慢 3%，原因是生成的代码长了 12 个字节，不是检查。
+量法：amd64，`GOMAXPROCS=1`，每个版本构建若干个函数排列不同的 P4 测试程序（`go test -c -ldflags=-randlayout=N`），每个程序里每段脚本在 9 个新建的 State 上各执行一遍取中位数，
+各版本交替；表里是这些程序的最小值 / 中位数 / 最大值，单位 ms。脚本：
+
+```lua
+-- fib：约 705 万次段间直接调用
+local function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end
+return fib(32)
+-- 递归 30 层：全部是段间直接调用
+local function down(n) if n == 0 then return 0 end return 1 + down(n - 1) end
+local s = 0
+for r = 1, 100000 do s = s + down(30) end
+return s
+-- 递归 150 层：同一个 down，for r = 1, 20000 do s = s + down(150) end。超过段间直接调用的深度上限，每次运行进入升层代码 46 万次
+-- 经宿主建帧的调用：每次调用都经宿主进入被调函数的升层代码，每次运行约 300 万次
+local function leaf(a, b) return a + b end
+local function K(n) local s = 0 for i = 1, n do s = leaf(s, i) end return s end
+local r
+for k = 1, 3 do r = K(1000000) end
+return r
+```
+
+| 脚本 | 排列数 | 修改前（`ffefb09`） | 修改后 | 修改后、只把 `emit_ops_amd64.go` 换回修改前 |
+|---|---|---|---|---|
+| fib | 各 16 | 44.55 / 44.67 / 44.85 | 44.64 / 44.75 / 44.94 | 44.55 / 44.67 / 44.80 |
+| 递归 150 层 | 各 16 | 452.91 / 455.54 / 462.77 | 469.19 / 470.12 / 475.90 | 453.26 / 455.50 / 464.04 |
+| 经宿主建帧的调用 | 各 16 | 309.41 / 312.08 / 374.48 | 308.29 / 311.43 / 341.78 | 309.72 / 312.59 / 370.86 |
+| §32 的方法调用脚本 | 各 16 | 449.31 / 465.88 / 541.13 | 442.02 / 450.10 / 516.37 | 441.13 / 449.61 / 594.93 |
+
+只有「递归 150 层」一行两组的范围分开，修改后慢 3.2%，把 amd64 的发射代码换回去就消失。为了分清是检查的代价还是别的，另外构建了三个对照（各 8 个排列，同一轮里与修改前、修改后一起量）：
+把 `test` 和 `jnz` 两条指令换成同样长度（12 字节）的空指令、不做检查；保留检查，在它前面多垫 4 字节或 8 字节的空指令。
+
+| 脚本 | 修改前 | 修改后 | 12 字节空指令、不检查 | 检查前垫 4 字节 | 检查前垫 8 字节 |
+|---|---|---|---|---|---|
+| fib | 44.55 / 44.67 / 44.71 | 44.60 / 44.71 / 44.84 | 44.58 / 44.67 / 44.80 | 44.62 / 44.74 / 44.81 | 44.62 / 44.76 / 44.78 |
+| 递归 30 层 | 39.12 / 39.57 / 40.59 | 39.52 / 39.94 / 41.11 | 39.31 / 39.58 / 39.71 | 39.28 / 39.60 / 39.90 | 39.24 / 39.61 / 40.02 |
+| 递归 150 层 | 455.31 / 456.28 / 461.57 | 468.50 / 470.81 / 476.74 | 466.70 / 468.25 / 471.26 | 473.78 / 475.45 / 480.20 | 472.97 / 475.12 / 480.69 |
+| 递归 150 层，`return down(n - 1) + 1` | 452.49 / 457.37 / 460.82 | 469.54 / 470.57 / 477.17 | 467.64 / 468.75 / 470.93 | 473.63 / 476.05 / 478.25 | 472.85 / 475.48 / 480.44 |
+| 递归 150 层，两个参数（`walk(n - 1, acc + n) + 0`） | 493.17 / 494.50 / 499.82 | 507.26 / 509.07 / 522.41 | 504.91 / 506.97 / 516.39 | 498.50 / 501.06 / 504.13 | 496.75 / 498.74 / 505.30 |
+
+fib 和递归 30 层（都只走段间直接调用）五列的范围互相重叠。递归 150 层的三段上，不做检查、只多出 12 字节空指令的那一列与修改后的范围重叠，都比修改前慢 2.5% 到 3%；
+再多垫 4 或 8 字节，前两段变成慢 4%，第三段变成慢 1%（范围与修改前重叠）。所以这 3% 跟着生成代码的长度走，不是 `test` 加 `jnz` 的代价；
+为什么只有超过深度上限的递归对代码的位置这么敏感没有查。函数排列不同的程序里生成的机器码是相同的，所以这种影响不会被排列平均掉。
+独立审查用每个版本一个构建、复制 16 份的量法在 fib(32) 上量到修改后慢 1.5%（范围分开）；按上面每个版本 16 个排列的量法，fib 两组的范围重叠。
+
 ### 31.2 #372：闭包被回收时，调用点忘掉它
 
 内联内建函数的检查是 `R(A) == IntrinsicCalleeVal`，这个值由类型标签和闭包的 arena 地址组成。arena 不移动对象，但脚本可以把内建函数的引用全部丢掉
@@ -3035,8 +3080,9 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 
 - `internal/gibbous/jit/peroptranslator`：`TestClosureHostHeaderBit`；`TestCallIC_ForgetIntrinsicCallee`（记着这个闭包的槽位、记着别的闭包的、空的、记着 Lua 函数的）；
   `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`（预热、丢掉、回收、在原地址上分配 Lua 闭包，再调用；断言地址确实被重用、内联的 `sqrt` 没有再执行）；
-  `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`（闭包在调用点第一次见到它的那次调用里被回收，同一次运行的下一圈把原地址上的新闭包交给调用点）。
-  后两个各在强制升层和按热度升层下执行。
+  `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`（闭包在调用点第一次见到它的那次调用里被回收，同一次运行的下一圈把原地址上的新闭包交给调用点）；
+  `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff`（预热之后 `SetTierEnabled(false)`，丢掉、回收、在原地址上分配 Lua 闭包，`SetTierEnabled(true)` 之后再调用）。
+  后三个各在强制升层和按热度升层下执行。
 - `internal/crescent`：`TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` 和 `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber`
   特意注册一个编号等于被调 Lua 函数原型编号的宿主函数，断言两个编号相等、调用点预热过（后一个断言确实发生过原生代码之间的直接调用）、
   换成宿主函数之后快路径一次也没有命中；`TestInlineFrameCalleeThatIsNotALuaFunction` 八种方法值，断言每次调用都经过模板的建帧请求、
@@ -3053,6 +3099,7 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 |---|---|
 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused` | 两种升层方式都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` | 两种都失败：返回 2。只把登记的时机改回调用之后（其余修复保留）也失败 |
+| `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` | 两种都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
 | `TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` | 失败：`host closure cannot enter Lua frame` |
 | `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber` | 测试进程崩溃（`SIGSEGV`） |
 | `TestTiered_CallSiteGetsAHostFunction` 经宿主建帧的八段 | 全部失败，每段在一个垫数上（`tonumber` 2、`tostring` 1、`type` 3、`math.sin` 26、`math.random` 42、`os.time` 72、`os.clock` 73、`gcinfo` 95） |
@@ -3065,29 +3112,30 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 | 改法 | 失败的测试 |
 |---|---|
 | `closureHostHeaderBit` 改成 `0x2000`，或者改成 0 | `TestClosureHostHeaderBit`、`TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber`；`internal/crescent` 和 `test/difftest` 的测试进程另外各崩溃一次（直接调用的那几段） |
-| `nativeCode.ForgetHostCallee` 不遍历调用缓存 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`、`TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
-| `Bridge.ForgetHostCallee` 不通知编译产物 | 同上两个 |
-| `releaseHostFn` 不通知 bridge | 同上两个 |
+| `nativeCode.ForgetHostCallee` 不遍历调用缓存 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`、`TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`、`TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
+| `Bridge.ForgetHostCallee` 不通知编译产物 | 同上三个 |
+| `Bridge.ForgetHostCallee` 在升层开关关着时直接返回 | `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
+| `releaseHostFn` 不通知 bridge | 上面三个端到端测试 |
 | 内建函数的登记改回调用之后 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
 | `ForgetIntrinsicCallee` 不置 Stuck（只清记下的值） | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不清记下的值（只置 Stuck） | `TestCallIC_ForgetIntrinsicCallee` |
-| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee` 和上面两个端到端测试 |
+| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee` 和上面三个端到端测试 |
 | `ForgetIntrinsicCallee` 不比较记下的值，任何内建函数槽位都清 | `TestCallIC_ForgetIntrinsicCallee` |
-| `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段） |
-| 同一处，不是函数的值仍按 Lua 函数处理 | 同上两个（数字、字符串、表、带 `__call` 的表等各段），`internal/crescent` 的测试进程 panic |
-| 通用调用成功之后不把帧深度加回去 | 同上两个 |
-| 通用调用少传一个实参 | 同上两个（白盒测试报宿主函数收到的实参个数不对） |
+| `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段）、`TestInlineFrameWritesInsideTheCallInfoSegment`（§32 的测试，它的方法是宿主函数） |
+| 同一处，不是函数的值仍按 Lua 函数处理 | 前两个（数字、字符串、表、带 `__call` 的表等各段），`internal/crescent` 的测试进程 panic |
+| 通用调用成功之后不把帧深度加回去 | 前两个 |
+| 通用调用少传一个实参 | 前两个（白盒测试报宿主函数收到的实参个数不对） |
 | 通用调用要全部返回值，不按调用点要的个数 | `TestTiered_MethodCalleeKinds`（带 `__call` 的表两段、不返回值的宿主函数一段） |
-| 进来时不把升层代码加的那层帧深度减回去 | 27 个：上面两个，加上 `TestPJ5_FrameInline_E2E_*` 和 `TestPJ5_SelfCall_E2E_SpecTemplate_*` 里原有的 25 个 |
+| 进来时不把升层代码加的那层帧深度减回去 | 29 个：`TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`，§32 的 `TestInlineFrameWritesInsideTheCallInfoSegment`、`TestTiered_MethodCallAtTheEndOfTheCallInfoSegment`，加上 `TestPJ5_FrameInline_E2E_*`（5 个）和 `TestPJ5_SelfCall_E2E_SpecTemplate_*`（20 个）里原有的 25 个 |
 
-单独「不置 Stuck」或者单独「不清记下的值」时两个端到端测试照常通过：只做其中一样，调用点也不会再把新闭包认成内建函数
+单独「不置 Stuck」或者单独「不清记下的值」时三个端到端测试照常通过：只做其中一样，调用点也不会再把新闭包认成内建函数
 （置了 Stuck 检查就不通过；清了值，值对不上）。两样都做是为了让槽位的状态和别的 Stuck 槽位一样，不留一个指向已释放地址的值。
 
 ## 32. issue #384 帧建立内联的模板写到 CallInfo 段外（2026-11-29）
 
 - **现象**：P4 构建、默认阈值、只用公开 API。函数体只有一条方法调用的函数（§9.20 的帧建立内联模板）在帧深度正好等于 CallInfo 段容量时执行，
   升层代码往段外写五个字，写坏的是 arena 里排在段后面的对象。[#384](https://github.com/Liam0205/wangshu/issues/384) 里的脚本（`S` 调方法、方法再调 `S`，每层两个帧）
-  递归 33 层时在 amd64 和 linux/arm64 上都报 `internal VM panic: index out of range [41996] with length 8192`，官方 Lua、默认构建和 P3 返回 `0 3`。
+  递归 33 层时在 amd64 和 linux/arm64 上都报 `wangshu: internal VM panic: runtime error: index out of range [41996] with length 8192`（下标是被写坏的表里读出来的数，取决于 State 上已有的对象，换一个宿主程序会是别的数），官方 Lua、默认构建和 P3 返回 `0 3`。
   递归 32 层时越界已经发生，结果在这段脚本里碰巧还是对的。这是审查 §31 的修复时发现的存量问题，修改前的 master 上就有。
 - **原因**：模板在请求宿主执行被调函数之前写 `CI[ciDepth]`、把帧深度加一，写之前不比较段的容量（两个架构都是）。段的初始容量是 64 帧（`initialCISlots`）。
   Go 一侧压帧的 `enterLuaFrame` 原来在 `depth >= ciCap` 时才扩容，也就是只保证它自己要写的那一格在段内；正在执行的帧上面那一格不一定存在。
@@ -3112,8 +3160,28 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
   | 条件和扩容量都改回修改前（`growCISeg(depth + 1)`） | 同上两个 |
   | 只把扩容量改回 `growCISeg(depth + 1)`，条件不变 | 没有测试失败。这一种不改变行为：`growCISeg` 分配的是 `need + 8` 帧和原容量两倍里较大的一个，段在条件成立时总是多出不止一帧 |
 
-- **耗时**：没有量到差别。多的是每次压帧时条件里的一次减一。量法：amd64，`GOMAXPROCS=1`，机器负载 8 到 14；两段脚本，一段是 200 万次走模板的方法调用，
-  一段是递归到 150 层再返回、重复 2 万次；每个程序执行 9 遍取中位数。同一个测试程序复制成另一个文件再执行，耗时可以稳定地差 2.5% 到 13%
+- **耗时**：这一节的改动没有量到差别（#380 那步检查的耗时在 §31.1）。多的是每次压帧时条件里的一次减一。量法：amd64，`GOMAXPROCS=1`，机器负载 8 到 14；两段脚本，一段是 200 万次走模板的方法调用，
+  一段是递归到 150 层再返回、重复 2 万次；每个程序里每段脚本在 9 个新建的 State 上各执行一遍（只计 `Run` 的时间），取中位数。
+
+  ```lua
+  -- 方法调用
+  local O = { n = 0 }
+  function O.m(self, a, b, c, d, e, f) self.n = self.n + 1 end
+  local function S(t) t:m(1, 2, 3, 4, 5, 6) end
+  local function K(n) for i = 1, n do S(O) end end
+  for r = 1, 20 do K(100000) end
+  return O.n
+  ```
+
+  ```lua
+  -- 深递归
+  local function down(n) if n == 0 then return 0 end return 1 + down(n - 1) end
+  local s = 0
+  for r = 1, 20000 do s = s + down(150) end
+  return s
+  ```
+
+  同一个测试程序复制成另一个文件再执行，耗时可以稳定地差 2.5% 到 13%
   （原因没有查），所以修改前后各复制若干份、每份量一次，比较两组的范围：
 
   | 构建 | 脚本 | 份数 | 修改前（最小 / 中位 / 最大） | 修改后（最小 / 中位 / 最大） |
