@@ -217,7 +217,7 @@ func (h *helperSet) goReturn(_ context.Context, stack []uint64) {
 	stack[0] = api.EncodeI32(st)
 }
 
-// goSafepoint: (base i32, pc i32) -> (i32)  type 4 / h_safepoint.
+// goSafepoint: (base i32, pc i32) -> (i32)  type 3 / h_safepoint.
 func (h *helperSet) goSafepoint(_ context.Context, stack []uint64) {
 	st := h.host.Safepoint(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]))
 	stack[0] = api.EncodeI32(st)
