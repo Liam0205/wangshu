@@ -821,10 +821,16 @@ end
   被执行的伪指令的来源就是 0 号寄存器时（闭包捕获的是第一个参数），执行的是 `R(0) := R(0)`，结果不变：条件 1 下最后一个被捕获的变量是第一个参数、条件 2 下只捕获第一个参数的闭包，修改前结果也是对的。
   同时捕获 `b` 和第一个参数 `a`、`a` 在后的闭包，条件 1 下不出错，条件 2 下第一个参数变成 `b` 的值。
 
-  一种源码写法出不出错，要按望舒前端为它生成的指令对这两个条件来判断，不能只看源码的样子，也不能只看 `luac5.1 -l`。伪指令后面那条指令成为跳转目标有两个来源。
-  一个是向后的跳转：闭包后面紧跟一个循环时，循环的第一条指令是跳回的目标，这与前端怎样处理跳转无关，`luac5.1` 生成的指令也是这样。
-  另一个是向前的跳转，取决于「跳过闭包的那个跳转最后落在哪条指令上」，这由前端怎样处理挂起的跳转决定（`internal/frontend/compile/funcstate.go`）：接下来发射的是一条由 `jump()` 生成的 JMP 时，挂起的跳转被串到这条 JMP 上，一起去它的目标，
-  伪指令后面的这条 JMP 不是跳转目标；接下来发射的是别的指令、或者在这里取了标号（循环的开头调 `getLabel()`）时，挂起的跳转就落在当前位置上，伪指令后面那条指令成了跳转目标。
+  一种源码写法出不出错，要按望舒前端为它生成的指令对这两个条件来判断，不能只看源码的样子，也不能只看 `luac5.1 -l`。伪指令后面那条指令成为跳转目标，在测试的内核里见到的来源有四种。
+  第一种，它是 FORLOOP / TFORLOOP：闭包是数值 for、泛型 for 循环体的最后一条语句，循环入口跳到那里。
+  第二种，有向后的跳转以它为目标：`while` 循环和条件不是常量 `true` 的 `repeat` 循环，跳回的目标是循环的第一条指令，闭包后面紧跟这样的循环时就是伪指令后面那条。这与前端怎样处理向前的跳转无关，`luac5.1` 生成的指令也是这样。
+  数值 for、泛型 for 跳回的是循环体的第一条指令，前面隔着循环的初始化指令，`repeat … until true` 不生成跳回的指令；闭包后面紧跟这几种循环时，伪指令后面那条指令不因此成为跳转目标。
+  第三种，语句层面挂起的向前跳转（`if` 跳过分支的那个）落在它上面。落在哪里由前端怎样处理挂起的跳转决定（`internal/frontend/compile/funcstate.go`）：接下来发射的是一条由 `jump()` 生成的 JMP 时，挂起的跳转被串到这条 JMP 上，一起去它的目标，
+  伪指令后面的这条 JMP 不是跳转目标；接下来发射的是别的指令、或者在这里取了标号（`while`、`repeat` 循环的开头调 `getLabel()`）时，挂起的跳转就落在当前位置上，伪指令后面那条指令成了跳转目标。
+  第四种，`and` / `or` 的短路跳转被回填到它上面。表达式的值要放进寄存器时，短路跳转不是挂起的跳转：`exp2reg`（`internal/frontend/compile/expdesc.go`）在最后一个操作数的值进了寄存器之后自己取标号，
+  把不需要补布尔值的短路跳转直接回填到这个位置，不看接下来发射什么。所以闭包是最后一个操作数、又有这样的短路跳转跳过它时，伪指令后面那条指令是跳转目标，哪怕它是一条由 `jump()` 生成的 JMP
+  （`while` 循环自己跳回的 JMP、跳过 `else` 的 JMP）。跳过闭包的短路跳转里有一个要补布尔值时（比较式、`not` 的结果），`exp2reg` 先在闭包后面发射一条 JMP 和两条 LOADBOOL 再取标号，
+  伪指令后面是这条 JMP，短路跳转去的是 LOADBOOL 或者它们后面，它不是跳转目标。
   望舒的前端在这上面与 `luac5.1` 不完全相同，量到过的有两处：`true or …`、`false and …` 生成的是一条无条件 JMP 加两条 LOADBOOL；
   `if … end` 后面紧跟一个以 `break` 开头的循环时，循环的第一条指令是 `break` 的 JMP，望舒把跳过分支的跳转落在这条 JMP 上，`luac5.1` 把它接到 JMP 的目标上。
   后面这一处只有在循环没有向后的跳转时才看得出来：`repeat break until true` 不生成跳回的指令，望舒生成的伪指令后面那条 JMP 是跳转目标，`luac5.1` 生成的不是；
@@ -844,8 +850,8 @@ end
   符合条件 2、修改前出错的（六个内核）：`local done = false` 后面接 `local function f() … end`，`local less = a < b` 后面接闭包，`x = true` 后面接 `f = function() … end`，
   表构造式 `{true, function() return b end}`，循环里的 `local done = false` 后面接闭包，以及 `local done = false` 后面接同时捕获 `b` 和第一个参数的闭包（第一个参数变成 `b` 的值）。
 
-  两个条件都不符合、修改前结果就是对的（十四个内核；这一组是对照，说明伪指令后面块还没有结束时原来就没有问题）：
-  - 语句右边直接写闭包（`f = function … end`），后面那条指令不是跳转目标：`while`、`repeat` 循环体的最后一条语句，后面还有 `else` 的分支，赋给全局变量，捕获循环变量（后面是 CLOSE）；
+  两个条件都不符合、修改前结果就是对的（十六个内核；这一组是对照，说明伪指令后面块还没有结束时原来就没有问题）：
+  - 语句右边直接写闭包（`f = function … end`），后面那条指令不是跳转目标：`while`、`repeat` 循环体的最后一条语句，后面还有 `else` 的分支，`if` 分支末尾赋给全局变量、表的字段、upvalue（后面是 SETGLOBAL、SETTABLE、SETUPVAL），捕获循环变量（后面是 CLOSE）；
   - `if` 语句后面紧跟一条由语句自己发射的无条件 JMP，跳过分支的跳转被串到这条 JMP 上：这条 `if` 是 `while` 循环体的最后一条语句，是外层分支的最后一条语句而外层后面还有 `else`，后面紧跟 `break`；
   - `and` / `or` 表达式里伪指令后面不是跳转目标的几种：`a < b and function … end`、`not a or function … end`、`a > b or c or function … end`（结果要补成布尔值，伪指令后面是跳过两条 LOADBOOL 的 JMP），
     `false or function … end`（不生成跳转），整个表达式用作 `if` 的条件（后面是 TEST）；
@@ -871,22 +877,22 @@ end
 - **P4**：P4 的 `buildCFG`（`internal/gibbous/jit/peroptranslator/cfg.go`）对 `LOADBOOL` 是同一条规则，但 `AnalyzeNative` 拒绝「基本块边界落在伪指令中间」的函数，
   所以结果是对的，只是这类函数不被原生翻译：amd64 上其中一部分经逐指令重放执行，arm64 上留在解释器里。没有在这里改，见 [#383](https://github.com/Liam0205/wangshu/issues/383)。
 - **验证**：
-  - `test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）四十四个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
+  - `test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）四十六个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
     四种方式执行，互相比较并与 `lua5.1` 比较；预热后强制升层的那一遍还要求正好进入升层代码两次（内核的第二、第三次调用），内核被拒绝升层时这一条失败。
     条件 2 的七个内核（出错的六个和只捕获第一个参数的一个）在 P4 上只比较结果，不要求进入升层代码（`closureAfterLoadBoolRunsCompiled`，按构建分两个文件）。
   - `internal/gibbous/wasm` 的三个单元测试：`TestCFG_LoadBoolThatSkipsNothingEndsNoBlock`、`TestCFG_LoadBoolThatSkips`（各自的块边界和后继），
     `TestCompiler_BlockBoundaryInsidePseudoInstructions`（手工构造跳进伪指令的字节码，两种位置；`SupportsAllOpcodes` 拒绝，`translate` 报错；边界正好在伪指令之后的照常接受）。
-  - 把 `internal/gibbous/wasm` 的 `translate.go`、`cfg.go`、`compiler.go` 换回修改前的内容（`go test -overlay`），P3 上四十四段里二十五段失败：
+  - 把 `internal/gibbous/wasm` 的 `translate.go`、`cfg.go`、`compiler.go` 换回修改前的内容（`go test -overlay`），P3 上四十六段里二十五段失败：
     条件 1 的十九段（捕获一个局部变量、两个局部变量、一个 upvalue 的 `if` 分支，数值 for 和泛型 for 的循环体末尾，`while` 和 `repeat` 里的 `if` 分支，
     `or` 的右操作数、`and` 的右操作数、`or` 的结果存进 upvalue、存进全局变量、前面有一个通向闭包的比较式的 `or`，
     `f = f or function … end` 作 `while` 循环体的最后一条语句、写在后面还有 `else` 的分支里，普通操作数后面隔着一个常量的 `or`，
     紧跟 `while` 和紧跟 `repeat` 的闭包，`if … end` 后面紧跟 `while true do break end`、紧跟 `repeat break until true`）和条件 2 的六段。
-    通过的十九段是对照，其中十四段不符合条件：不捕获变量的闭包，`while` 和 `repeat` 循环体的最后一条语句，`while` 循环体末尾的 `if` 分支，后面还有 `else` 的分支，
-    外层后面还有 `else` 的分支里最后一条 `if` 语句的分支，后面紧跟 `break` 的 `if` 语句的分支，赋给全局变量的闭包，
+    通过的二十一段是对照，其中十六段不符合条件：不捕获变量的闭包，`while` 和 `repeat` 循环体的最后一条语句，`while` 循环体末尾的 `if` 分支，后面还有 `else` 的分支，
+    外层后面还有 `else` 的分支里最后一条 `if` 语句的分支，后面紧跟 `break` 的 `if` 语句的分支，`if` 分支末尾赋给全局变量、表的字段、upvalue 的闭包，
     捕获循环变量的闭包，左操作数是比较式的 `and`、左操作数是 `not` 的 `or`、隔着一个普通操作数的比较式的 `or`、左操作数是 `false` 的 `or`，用作 `if` 条件的 `and`；
     两段指令上符合条件 1、但创建闭包的块执行不到：左操作数是 `1` 的 `or`、左操作数是 `nil` 的 `and`；
     三段被执行的伪指令的来源是 0 号寄存器。
-    P4 不编译这三个文件，修改前后四十四段都通过。
+    P4 不编译这三个文件，修改前后四十六段都通过。
   - linux/arm64 上用 `qemu-aarch64` 执行过 `TestTiered_ClosureAtTheEndOfABlock`，P3、P4 两种构建都通过。
 - **变异**（P3 构建，`./test/difftest/ ./internal/gibbous/wasm/ ./internal/crescent/ ./test/regression/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
 
