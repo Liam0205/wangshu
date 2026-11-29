@@ -53,9 +53,10 @@
   解释器命中哈希部分之前确认下标在表内。记录在 [P3 implementation-progress §15](../../docs/design/p3-wasm-tier/implementation-progress.md) 和
   [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 #364 一节。
 
-- **【未修，产品缺陷】P4：数学内建函数的调用缓存按地址认函数** — 调用点在 `math.sqrt` 等内建函数上预热之后，那个闭包被回收、地址被新的 Lua 闭包重用时，
-  升层代码仍然执行原来的内建函数（`PopulateHostIntrinsic` 记下的是闭包的整个值，检查只比较这个值）。与上一条是同一类问题，只在 P4 上出现。
-  见 [#372](https://github.com/Liam0205/wangshu/issues/372)。
+- **【已完成 2026-11-29，#372、#380、#381】P4：调用点把一个值认成另一个函数** — 三处：内联的数学内建函数按闭包的地址认函数，闭包被回收、
+  地址被重用之后仍然执行原来的内建函数（现在闭包被释放时通知调用点忘掉它）；普通调用的快路径比较原型编号，编号相同的宿主函数被当成那个 Lua 函数，
+  报内部错误或者进程崩溃（现在先看闭包头的宿主标志位）；函数体只有一条方法调用的模板不看方法是什么，宿主函数、带 `__call` 的表和不能调用的值都出错
+  （现在这几种走通用调用）。记录在 [P4 implementation-progress §31](../../docs/design/p4-method-jit/implementation-progress.md)。
 
 - **【未修，产品缺陷】`loadstring` 得到的函数丢掉之后，它的字符串常量不回收** — 每个 State 把加载过的每个代码块的字符串常量作为回收器的根
   （06 §5.1 的 R6），函数全部不可达之后这一项也不摘掉。常量各不相同的代码块反复加载时，占用随加载次数增长。脚本能观察到的差别
