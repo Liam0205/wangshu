@@ -171,10 +171,10 @@ func (c *Collector) separateFinalizers() {
 // nodes afterwards, so that the outcome does not depend on the order of the tables. Only
 // those nodes are read again, not their tables: a large cache in which a few entries died
 // last round costs a few nodes.
+//
+// A round without weak tables still goes through clearDeadStringKeys: it records nothing,
+// which is what lets that function give back an array a large earlier round left behind.
 func (c *Collector) clearWeakTables() {
-	if len(c.weakList) == 0 {
-		return
-	}
 	dead := c.deadWhite()
 	for _, w := range c.weakList {
 		c.clearWeakTable(w, dead)
@@ -268,7 +268,8 @@ func (c *Collector) clearDeadStringKeys(dead uint8) {
 		}
 	}
 	// The backing array is kept for the next collection, which in a steady state records
-	// about as many nodes, unless this one used less than a quarter of it.
+	// about as many nodes, unless it is larger than minKeptUnsettledKeys and this
+	// collection used less than a quarter of it.
 	if n := len(c.unsettledKeys); cap(c.unsettledKeys) > minKeptUnsettledKeys && n < cap(c.unsettledKeys)/4 {
 		c.unsettledKeys = nil
 	} else {

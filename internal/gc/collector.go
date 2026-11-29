@@ -74,7 +74,8 @@ type Collector struct {
 
 	// DEAD nodes of this round's weak tables whose string key was not marked when
 	// clearWeakTable passed them; clearDeadStringKeys settles them once every weak
-	// table has been walked. Empty between collections; the backing array is kept.
+	// table has been walked. Empty between collections; the backing array is kept until
+	// a collection uses less than a quarter of it.
 	unsettledKeys []deadNode
 
 	// The interned "__mode" string for this round (null when there is none). What
