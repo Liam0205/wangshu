@@ -627,8 +627,8 @@ func (c *p4Code) Run(stack []uint64, base uint32) int32 {
 				break
 			}
 			// Length operation: host.Len is byte-for-byte isomorphic to the
-			// interpreter's LEN (string byte length / table border / table __len /
-			// error on other types, can raise).
+			// interpreter's LEN (string byte length / table border / __len on
+			// anything else, or the error when there is none; can raise).
 			st := c.host.Len(int32(base), preludePC,
 				int32(c.preludeArg), int32(c.retA))
 			if st != 0 {

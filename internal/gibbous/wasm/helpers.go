@@ -67,7 +67,8 @@ type HostState interface {
 	Arith(base, pc, op, b, c, a int32) int32
 	// Unm handles the UNM slow path (string coercion + __unm).
 	Unm(base, pc, b, a int32) int32
-	// Len handles LEN (string length / table border / error on other types; reuses execute.go LEN section).
+	// Len handles LEN (string length / table border / __len on anything else, or the error when there is
+	// none; reuses execute.go LEN section).
 	Len(base, pc, b, a int32) int32
 	// Concat handles CONCAT (reuses the full execute.go doConcat logic + safepoint).
 	Concat(base, pc, a, b, c int32) int32

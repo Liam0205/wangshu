@@ -98,8 +98,8 @@ type P4HostState interface {
 
 	// Len is the length-operation LEN slow-path helper (same signature as
 	// gibbous_host.go::Len, byte-for-byte isomorphic to the interpreter's
-	// LEN case: string byte length / table border / table __len / error on
-	// other types).
+	// LEN case: string byte length / table border / __len on anything else,
+	// or the error when there is none).
 	//
 	// Params: base/pc as in Arith; b = source register number; a = target
 	// register number (R(A)).

@@ -534,8 +534,8 @@ func (c *Compiler) emitNot(em *emitter, ins bytecode.Instruction) {
 }
 
 // emitLen LEN A B —— R(A) := #R(B) (02 §3.2.5). All go through h_len (string
-// length / table border / error on other types — inlining is too complex, the
-// helper reuses execute.go's LEN section).
+// length / table border / __len on anything else, or the error when there is
+// none — inlining is too complex, the helper reuses execute.go's LEN section).
 func (c *Compiler) emitLen(em *emitter, ins bytecode.Instruction, pc int32) {
 	a := uint32(bytecode.A(ins))
 	b := uint32(bytecode.B(ins))
