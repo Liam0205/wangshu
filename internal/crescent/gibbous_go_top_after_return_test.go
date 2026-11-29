@@ -66,8 +66,10 @@ return g, f, work`
 }
 
 // TestSyncCurFromSeg_TakesTheTopFromItsWord: compiled code writes the top word without telling
-// Go. The sync at the Go boundary has to take th.top from it even when the frame depth did not
-// change, which is what a caller that restored its top after a call looks like.
+// Go. The sync at the Go boundary has to take th.top from it in both states it can find the
+// frame depth in: unchanged, which is what a caller that restored its top after a call looks
+// like once an earlier sync took the depth over, and one frame deeper on the Go side than in
+// the depth word, which is a callee that tore its frame down in Wasm.
 func TestSyncCurFromSeg_TakesTheTopFromItsWord(t *testing.T) {
 	st, mainCl := loadFn(t, `return 1`)
 	if _, err := st.Call(value.GCRefOf(mainCl), nil, 1); err != nil {
@@ -77,16 +79,24 @@ func TestSyncCurFromSeg_TakesTheTopFromItsWord(t *testing.T) {
 	if th.topWordRef == 0 || th.ciDepthWordRef == 0 {
 		t.Fatal("the main thread has no top or depth word")
 	}
+	if th.ciDepth != 0 {
+		t.Fatalf("frame depth %d after the call, want 0", th.ciDepth)
+	}
 	th.ensureStack(32)
+
 	th.setTop(5)
-	depth := th.ciDepth
 	th.arena.SetWordAt(th.topWordRef, 17)
 	th.syncCurFromSeg()
-	if th.top != 17 {
-		t.Errorf("th.top = %d after the sync, want 17 from the word", th.top)
+	if th.top != 17 || th.ciDepth != 0 {
+		t.Errorf("depth unchanged: top %d, depth %d after the sync; want 17 and 0", th.top, th.ciDepth)
 	}
-	if th.ciDepth != depth {
-		t.Errorf("the sync changed the frame depth from %d to %d", depth, th.ciDepth)
+
+	th.setTop(5)
+	th.arena.SetWordAt(th.topWordRef, 23)
+	th.ciDepth = 1 // Go still has the frame the depth word no longer counts
+	th.syncCurFromSeg()
+	if th.top != 23 || th.ciDepth != 0 {
+		t.Errorf("Go one frame deeper than the word: top %d, depth %d after the sync; want 23 and 0", th.top, th.ciDepth)
 	}
 	th.setTop(0)
 }
