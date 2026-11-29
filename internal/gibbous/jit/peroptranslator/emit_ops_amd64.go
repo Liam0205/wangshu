@@ -807,7 +807,8 @@ func inlineNumericCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b,
 
 // emitCompareExitTail emits the HelperCompareSlow exit-reason + packed-
 // result branch to succExec/succSkip. Shared by emitCompare's non-inline
-// path and inlineNumericCompare's guard-miss slow block.
+// path, inlineNumericCompare's guard-miss slow block and
+// emitEqMetamethodCheck.
 //
 // The dispatcher runs host.Compare (op re-derived from proto.Code[pc] —
 // EQ rides the same helper; host.Compare's doCompare handles all three)
