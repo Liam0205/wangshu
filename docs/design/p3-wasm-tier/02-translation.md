@@ -950,15 +950,16 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 - **伪指令与基本块边界**（#382）：伪指令是数据，翻译器只能跳过它们；把其中一个字当指令发射，执行的是 `R(0) := R(B)` 或 `R(0) := Upval[B]`。基本块的边界与它们有三种位置关系：
   - **边界正好在最后一条伪指令之后**（合法，前端会生成）：最后一条伪指令后面的那条指令是跳转目标，基本块的最后一个字是伪指令，不是指令。例如把闭包赋给局部变量的语句是
     `if` 语句最后一个分支的最后一条语句，是数值 for 或泛型 for 循环体的最后一条语句（后面是 FORLOOP / TFORLOOP，循环入口跳到那里），闭包是 `and` / `or` 表达式的最后一个操作数、
-    并且跳过它的短路跳转直接落在伪指令后面（`cb = cb or function … end`，`TEST` 后面的 JMP 跳到那里），或者后面紧跟一个 `while` / `repeat` 循环（循环的第一条指令是跳回的目标）。
+    并且跳过它的短路跳转直接落在伪指令后面（`cb = cb or function … end`，`TEST` 后面的 JMP 跳到那里；左操作数是常量、结果就是这个常量时也生成这样的跳转，
+    例如 `1 or function … end`、`nil and function … end`，只是它每次都跳，闭包所在的块执行不到），或者后面紧跟一个 `while` / `repeat` 循环（循环的第一条指令是跳回的目标）。
     `emitBlockBody` 把块的最后一条指令当结束指令单独处理，所以前缀循环跳过伪指令之后要看一眼有没有越过最后一个字：越过了，这个块就没有自己的结束指令，
     直接发射到唯一后继的边（`emitFallthrough`）。
   - **伪指令后面块还没结束**（合法，照常处理）：`while` / `repeat` 循环体的最后一条语句（后面是循环自己的 JMP 或 `until` 的条件），`while` 循环体以 `if` 语句结尾时那个分支的最后一条语句
     （跳过分支的 JMP 直接跳回循环开头，分支末尾接的是循环自己的 JMP），后面还有 `else` / `elseif` 的分支（后面是跳过其余分支的 JMP），
     闭包赋给全局变量、表的字段或 upvalue（后面是 SETGLOBAL / SETTABLE / SETUPVAL），闭包捕获了所在块里声明的局部变量（后面是 CLOSE），
-    `and` / `or` 表达式里不在最后的闭包、整个表达式用作 `if` / `while` / `until` 的条件时最后的闭包（后面是 TEST），
+    `and` / `or` 表达式里不在最后的闭包、整个表达式用作 `if` / `while` / `until` 的条件时最后的闭包（后面是 TEST 或 TESTSET），
     跳过闭包的短路里有一个来自比较式或 `not` 的闭包（`a < b and function … end`、`not a or function … end`：结果要补成布尔值，伪指令后面是跳过两条 LOADBOOL 的 JMP）。
-    左操作数是常量时（`false or function … end`）编译器不生成跳转，伪指令后面没有跳转目标。
+    左操作数是常量、并且结果是右操作数时（`false or function … end`、`true and function … end`）编译器不生成跳转，伪指令后面没有跳转目标。
   - **边界落在伪指令中间或者 CLOSURE 与它的伪指令之间**（前端不会生成这样的跳转；`buildCFG` 自己也不能造出这样的边界）：下一个块会从数据开始。
     `buildCFG` 只对 C 不为 0 的 LOADBOOL（它跳过下一条指令）把后面两个字记成块的开头；C 为 0 的 LOADBOOL 是普通赋值，不结束基本块，
     否则 `local done = false` 后面紧跟一个闭包时，第二个字就是伪指令。另有两处检查挡住其余来源：`SupportsAllOpcodes` 遇到伪指令越过块尾的 CLOSURE 就拒绝整个函数，

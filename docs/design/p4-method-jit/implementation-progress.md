@@ -2865,8 +2865,8 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
   （`bridge.MaxCompilableInsns`），更大的函数不升层，所以实际会碰到的只有 pc 256 到 1999 这一段的截断。
   ④ 重放路径的数值 for 在循环跳回处检查步数预算和取消（`LoopPreempt`）时，传的是 FORPREP 的 pc，解释器在 FORLOOP 上检查。luac 把 FORPREP
   记在 `do` 那一行、FORLOOP 记在 `for` 那一行，所以循环头跨行时 `instruction budget exceeded` 的行号差一行。记录里加上 FORLOOP 的 pc
-  （`forLoopBackPC`），`LoopPreempt` 用它；`ForPrep` 仍用 FORPREP 的 pc。P3 在同一种报错上报的是循环体最后一条语句的行号，
-  修改前就这样，这次没有改，记在 [#357](https://github.com/Liam0205/wangshu/issues/357)。
+  （`forLoopBackPC`），`LoopPreempt` 用它；`ForPrep` 仍用 FORPREP 的 pc。P3 在同一种报错上当时报的是循环体最后一条语句的行号，
+  这一轮没有改，后来在 [#357](https://github.com/Liam0205/wangshu/issues/357) 修了（见 [P3 过程记录 §16](../p3-wasm-tier/implementation-progress.md)）。
   ⑤ 重放路径的泛型 for（迭代器是宿主函数时）在同一处检查时，传的是 TFORLOOP 的 pc，解释器在它后面那条向回跳的 JMP 上检查。luac 把
   TFORLOOP 记在 `in` 后面第一个迭代器表达式所在的那一行、JMP 记在循环体最后一条语句那一行，这两行不是同一行时行号就不同。
   记录里加上那条 JMP 的 pc
