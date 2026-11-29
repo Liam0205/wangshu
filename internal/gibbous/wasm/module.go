@@ -113,7 +113,7 @@ func sleb32Bytes(v int32) []byte {
 	}
 }
 
-// typeSection declares the 5 function types.
+// typeSection declares the function types (numTypes of them).
 func typeSection() []byte {
 	var p []byte
 	p = append(p, uleb32(numTypes)...) // count
@@ -148,7 +148,7 @@ func typeSection() []byte {
 	return sectionOf(0x01, p)
 }
 
-// importSection declares import memory + 4 helpers.
+// importSection declares the imports: the memory, the table and the helpers.
 //
 // memory comes from the "env" module (memadapter holder, a normal module that
 // exports memory); helpers come from the "host" module (Go functions registered
@@ -159,8 +159,8 @@ func typeSection() []byte {
 // (PW2-c cross-module memory sharing was already validated by a spike).
 //
 // The import order determines each helper's function index (constants in
-// helpers_index.go): h_getupval=0, h_setupval=1, h_return=2, h_safepoint=3. The
-// memory import does not occupy function index space.
+// helpers_index.go): h_getupval=0, h_setupval=1, h_return=2, h_safepoint=3 and so
+// on. The memory and table imports do not occupy function index space.
 func importSection() []byte {
 	var p []byte
 	// count = 1 memory + 1 table + 24 funcs = 26 (PW10 R3 adds host.h_callerr)
@@ -211,7 +211,7 @@ func importSection() []byte {
 }
 
 // functionSection declares the type index of the local function (entry run).
-// The entry is the function index after the imports = numHelpers (4).
+// The entry is the function index after the imports = numHelpers.
 func functionSection() []byte {
 	var p []byte
 	p = append(p, uleb32(1)...)         // count = 1 local function
@@ -227,7 +227,7 @@ func exportSection() []byte {
 	p = append(p, byte(len(name)))
 	p = append(p, name...)
 	p = append(p, 0x00)                  // kind=func
-	p = append(p, uleb32(numHelpers)...) // entry function index = 4 (first local after imports)
+	p = append(p, uleb32(numHelpers)...) // entry function index: the first local after the imports
 	return sectionOf(0x07, p)
 }
 
