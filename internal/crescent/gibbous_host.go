@@ -175,6 +175,15 @@ func (st *State) gibCI(th *thread) *callInfo {
 	return &th.cur
 }
 
+// publishRegBase leaves the byte address of the top frame's registers in the
+// transfer word. A compiled Wasm frame keeps that address in a local and takes
+// it from this word whenever something outside it may have changed it: after a
+// callee it reached through call_indirect returned, and after a helper that
+// reported a moved value stack (okStatus).
+func (st *State) publishRegBase(th *thread) {
+	st.arena.SetWordAt(st.ciTransferRef, uint64((th.stackBaseW+uint32(th.cur.base))*8))
+}
+
 // SetReg writes val directly into the current frame's R(idx) slot (NaN-box u64;
 // dedicated to the gibbous-jit P4 PJ7 simplified form).
 //
@@ -368,8 +377,8 @@ func (st *State) DoReturn(base int32, pc int32, a int32, b int32) int32 {
 	// callee may have growStack-relocated the segment). Ignored (harmless) when
 	// the caller is non-gibbous or takes the baseline Run path.
 	if th.ciDepth > 0 {
-		caller := st.gibCI(th)
-		st.arena.SetWordAt(st.ciTransferRef, uint64((th.stackBaseW+uint32(caller.base))*8))
+		st.gibCI(th)
+		st.publishRegBase(th)
 	}
 	return 0 // OK
 }
@@ -1454,6 +1463,13 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 	if e2 != nil {
 		st.raiseGibbous(e2)
 		return 1
+	}
+	// The chain ended in the interpreter, whose return does not write the transfer
+	// word. A compiled Wasm caller that reached this frame through call_indirect
+	// reads its register base from that word next, and what is in it is the base
+	// this frame was entered with (issue #393).
+	if th.ciDepth > 0 {
+		st.publishRegBase(th)
 	}
 	return 0
 }
