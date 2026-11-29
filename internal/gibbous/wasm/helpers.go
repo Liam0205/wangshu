@@ -46,8 +46,8 @@ type HostState interface {
 	// returns accordingly.
 	DoReturn(base int32, pc int32, a int32, b int32) int32
 	// Safepoint is the back-edge checkpoint (GC + loop step-budget accounting). Returns
-	// status (0=OK / 1=raise: budget exceeded or ctx canceled); the gibbous section
-	// returns 1 to bubble up accordingly.
+	// status (0=OK / 1=raise: budget exceeded or ctx canceled / 2=OK, value stack moved);
+	// the gibbous section returns 1 to bubble up accordingly.
 	Safepoint(base int32, pc int32) int32
 	// LoopBudgetAddr returns the linear-memory byte address of the loop-budget fuel word
 	// (P3 loop step-budget fix): the back edge decrements it inline, only crossing the
