@@ -1932,7 +1932,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 | 解释器的 LEN 把操作数传两次 | `TestDiff_MetamethodLookup` 一段（处理器检查第二个实参是 nil） |
 | 解释器的 LEN 只传一个实参 | `TestDiff_MetamethodLookup` 一段（处理器检查实参个数是 2） |
 
-同样十三行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第五、第六行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败。
+同样十三行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第五、第六行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败，第二行还使 `TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 失败。
 宿主助手 `Len`（升层代码取长度经过它，默认构建里没有调用者）的两种改法只在 P3、P4 构建下有测试失败：不查 `__len` 时 `TestTiered_MetamethodLookup` 五段，只传一个实参时一段。
 解释器的 LEN 调用处理器之后有三行重新取当前帧、原型和指令数组，去掉它们没有测试失败，是等价的改法：`currentCI` 总是返回同一个地址，处理器返回之后当前帧还是原来那个函数的帧；
 留着是为了与旁边 `UNM`、算术的写法一致。
