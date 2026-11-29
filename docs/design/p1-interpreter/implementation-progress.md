@@ -1621,6 +1621,8 @@ M 不超过 1000 的五行都不比修改前慢；每张表各有一张元表时
 「字符串也算死」和「留下来的对象不清回收器专用的三位」两行在 P3、P4 构建下也跑过，各自另外使 `TestTiered_WeakTables` 失败：前一种是存字符串、数条目、读字段的三段，后一种是设置 `__mode` 的一段。
 `clearWeakTable` 判断条目时 `w.weakKey &&`、`w.weakVal &&` 两个条件去掉之后没有测试失败，这是等价的改法：强的一侧在标记阶段都标过，不会是死白；留着它们只是不去读强的一侧。
 
+过程记录见 [#348、#367、#354 复盘](../../../llmdoc/memory/reflections/2026-11-29-issue348-367-354-weak-tables-and-stop.md)。
+
 ## 相关
 
 [00-overview](./00-overview.md) · [../engineering](../engineering.md) ·
