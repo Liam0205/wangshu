@@ -139,12 +139,22 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 	termOp := bytecode.Op(term)
 
 	// Straight-line prefix (all instructions before the terminator).
-	for pc := blk.startPC; pc < lastPC; {
+	pc := blk.startPC
+	for pc < lastPC {
 		skip, err := c.emitOpcode(em, proto, pc)
 		if err != nil {
 			return err
 		}
 		pc += 1 + int32(skip) // skip CLOSURE's trailing pseudo-instructions
+	}
+	if pc > lastPC {
+		// The block ends in the pseudo-instructions of a CLOSURE: the statement
+		// that creates the closure is followed by a jump target (the end of an
+		// if branch, a FORLOOP). Those words are data that the CLOSURE's helper
+		// has read; the word at lastPC is a MOVE or GETUPVAL with A = 0 and
+		// must not be emitted as one (issue #382). The block has no terminator
+		// of its own and falls through.
+		return c.emitFallthrough(em, cfg, plan, stack, bb, "CLOSURE")
 	}
 
 	switch termOp {
@@ -178,21 +188,28 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 	default:
 		// An ordinary op splits the BB because "the next instruction is a
 		// leader" (single-successor fallthrough). Emit that op first, then
-		// emit the fallthrough edge. (Ordinary op skip=0; CLOSURE never lands
-		// in this branch — it is followed by pseudo-instructions, and its BB
-		// boundary is after those pseudo-instructions, so CLOSURE is not a BB's
-		// last instruction.)
+		// emit the fallthrough edge. A CLOSURE lands here only when it
+		// captures nothing (skip = 0); one with pseudo-instructions was
+		// handled above, the BB boundary being after them.
 		if _, err := c.emitOpcode(em, proto, lastPC); err != nil {
 			return err
 		}
-		if len(blk.succs) == 1 {
-			return c.emitEdge(em, cfg, plan, *stack, bb, blk.succs[0])
-		}
-		if len(blk.succs) == 0 {
-			return nil
-		}
-		return &translateError{reason: fmt.Sprintf("p4: unexpected %d succs after %s", len(blk.succs), termOp)}
+		return c.emitFallthrough(em, cfg, plan, stack, bb, termOp.String())
 	}
+}
+
+// emitFallthrough emits the edge of a block that ends without a control
+// instruction: to its single successor, or nothing when it has none. after
+// names what the block ends in, for the error.
+func (c *Compiler) emitFallthrough(em *emitter, cfg *cfg, plan *structPlan, stack *[]scope, bb int, after string) error {
+	blk := cfg.blocks[bb]
+	switch len(blk.succs) {
+	case 0:
+		return nil
+	case 1:
+		return c.emitEdge(em, cfg, plan, *stack, bb, blk.succs[0])
+	}
+	return &translateError{reason: fmt.Sprintf("p4: unexpected %d succs after %s", len(blk.succs), after)}
 }
 
 // emitJmpTerm JMP terminator: sole successor (jumpTarget).
