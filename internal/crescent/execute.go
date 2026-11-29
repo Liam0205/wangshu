@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/Liam0205/wangshu/internal/arena"
 	"github.com/Liam0205/wangshu/internal/bytecode"
 	"github.com/Liam0205/wangshu/internal/object"
 	"github.com/Liam0205/wangshu/internal/value"
@@ -627,27 +628,58 @@ func (st *State) doCompare(th *thread, ci *callInfo, i bytecode.Instruction) (bo
 		if st.rawEqual(b, c) {
 			return true, nil
 		}
-		// __eq: only triggers when both operands are tables (or both userdata)
-		// AND [both sides' metamethods are the same function] (5.1 get_compTM:
-		// different handlers → false directly)
-		if value.Tag(b) == value.TagTable && value.Tag(c) == value.TagTable {
-			h := st.metaFieldOfValue(b, "__eq")
-			h2 := st.metaFieldOfValue(c, "__eq")
-			if value.Tag(h) == value.TagFunction && h == h2 {
-				res, e := st.callMetaHandler(th, h, []value.Value{b, c}, 1)
-				if e != nil {
-					return false, e
-				}
-				return value.Truthy(res), nil
-			}
+		h := st.eqHandler(b, c)
+		if h == value.Nil {
+			return false, nil
 		}
-		return false, nil
+		res, e := st.callMetaHandler(th, h, []value.Value{b, c}, 1)
+		if e != nil {
+			return false, e
+		}
+		return value.Truthy(res), nil
 	case bytecode.LT:
 		return st.lessThan(th, b, c)
 	case bytecode.LE:
 		return st.lessEqual(th, b, c)
 	}
 	return false, errf("interpreter: bad compare op")
+}
+
+// eqHandler is lvm.c's get_compTM for __eq: the handler to call for two operands that
+// are not raw-equal, or Nil when == is plainly false.
+//
+// Only two tables or two userdata get one. The first operand's metatable must carry
+// __eq; with one shared metatable that is the handler, otherwise the second operand's
+// __eq must be raw-equal to it. The handler need not be a function: whatever it is gets
+// called, so a table with __call works and a number raises "attempt to call".
+func (st *State) eqHandler(b, c value.Value) value.Value {
+	var mt1, mt2 arena.GCRef
+	switch {
+	case value.Tag(b) == value.TagTable && value.Tag(c) == value.TagTable:
+		mt1 = object.TableMetaRef(st.arena, value.GCRefOf(b))
+		mt2 = object.TableMetaRef(st.arena, value.GCRefOf(c))
+	case value.Tag(b) == value.TagUserdata && value.Tag(c) == value.TagUserdata:
+		mt1 = object.UserdataMetaRef(st.arena, value.GCRefOf(b))
+		mt2 = object.UserdataMetaRef(st.arena, value.GCRefOf(c))
+	default:
+		return value.Nil
+	}
+	if mt1 == 0 {
+		return value.Nil
+	}
+	key := value.MakeGC(value.TagString, st.gc.Intern([]byte("__eq")))
+	h1, _ := st.tableGet(mt1, key)
+	if h1 == value.Nil || mt1 == mt2 {
+		return h1
+	}
+	if mt2 == 0 {
+		return value.Nil
+	}
+	h2, _ := st.tableGet(mt2, key)
+	if h2 == value.Nil || !st.rawEqual(h1, h2) {
+		return value.Nil
+	}
+	return h1
 }
 
 // lessThan is lvm.c's luaV_lessthan, shared by OP_LT and table.sort's default comparator.
