@@ -5348,7 +5348,10 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 	//   1. the SELF NodeHit segment uses the NoRet variant (success
 	//      falls through; the deopt path rets)
 	//   2. BuildVoid0ArgSkeleton (amd64 120B / arm64 164B): enterLuaFrame
-	//      byte-level inline, writing CallInfo[depth] 5 words + ciDepth++
+	//      byte-level inline, writing CallInfo[depth] 5 words + ciDepth++.
+	//      The segment has no capacity check: CallInfo[depth] exists because
+	//      crescent's enterLuaFrame keeps one free frame above the running
+	//      one (issue #384)
 	//   3. the ExitHelperRequest segment (amd64 24B / arm64 ~28B, 0 placeholder):
 	//      writes jitCtx.exitReasonCode=ExitInlineHelper +
 	//      jitCtx.exitArg0=HelperRunCallee + mov rax,ExitInlineHelper + ret —
@@ -5461,12 +5464,10 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		selfRecvSrcReg:  info.selfRecvSrcReg,
 		selfRecvIsUpval: info.selfRecvIsUpval,
 		useSpecSelfCall: true,
-		// PJ5 Option B Spike 1 frame-setup inlining (per §9.20): passes through
-		// info.useFrameInline. Currently analyzeSelfCallSpecForm does not set this
-		// field (archSupportsFrameInline=false blocks it), so useFrameInline=false.
-		// At Step C-2 real integration, analyzeSelfCallSpecForm adds extra gating
-		// (callee Proto metadata known + NumParams=0 + !IsVararg + !NeedsArg +
-		// MaxStack≤32) and sets info.useFrameInline=true.
+		// PJ5 Option B frame-setup inlining (per §9.20): passes through
+		// info.useFrameInline, which analyzeSelfCallSpecForm sets for a void,
+		// non-tail method call with at most 7 arguments on an architecture
+		// that supports it.
 		useFrameInline:       info.useFrameInline,
 		frameInlineResumeOff: frameInlineResumeOff,
 	}, nil
