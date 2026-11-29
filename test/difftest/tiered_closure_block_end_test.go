@@ -7,12 +7,14 @@ import (
 	"testing"
 )
 
-// tieredClosureBlockEndCases are kernels in which the statement that creates a closure is the
-// last one before a jump target: the end of an if branch, or the end of a loop body. A CLOSURE
-// is followed by one word per captured variable (MOVE 0 B for a local, GETUPVAL 0 B for an
-// upvalue). Those words are data, and here they are the last words of a basic block. A
-// translator that takes the last word of a block for its last instruction executes it, which
-// assigns the captured variable to register 0, the kernel's first parameter (issue #382).
+// tieredClosureBlockEndCases are kernels in which the instruction after a CLOSURE's last
+// pseudo-instruction is a jump target: the closure is made at the end of an if branch, at the
+// end of the body of a for loop, as the right operand of "or", or right before a while or
+// repeat loop. A CLOSURE is followed by one word per captured variable (MOVE 0 B for a local,
+// GETUPVAL 0 B for an upvalue). Those words are data, and here they are the last words of a
+// basic block. A translator that takes the last word of a block for its last instruction
+// executes it, which assigns the captured variable to register 0, the kernel's first parameter
+// (issue #382).
 //
 // Every kernel returns its first parameter, read after the closure was made, and the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
@@ -87,6 +89,52 @@ function K382(u, x)
     if i < 3 then
       f = function() return x end
     end
+  until i >= u
+  return u, i, f
+end`, `6, 2`},
+	// The usual way to default a callback: the test that skips the closure jumps to the
+	// instruction after its pseudo-instruction.
+	{"the_right_operand_of_or", `
+function K382(a, cb, b)
+  cb = cb or function() return b end
+  return a, 0, cb
+end`, `10, nil, 20`},
+	// The loop's first instruction is where its back edge lands.
+	{"the_statement_before_a_while_loop", `
+function K382(a, b)
+  local i, f = 0, nil
+  f = function() return b end
+  while i < 3 do
+    i = i + 1
+  end
+  return a, i, f
+end`, `10, 20`},
+	{"the_statement_before_a_repeat_loop", `
+function K382(a, b)
+  local i, f = 0, nil
+  f = function() return b end
+  repeat
+    i = i + 1
+  until i >= 3
+  return a, i, f
+end`, `10, 20`},
+	// At the end of a while or repeat body the pseudo-instruction is followed, in the same
+	// block, by the loop's own JMP or by the until condition: the block ends in an instruction.
+	{"the_last_statement_of_a_while_loop", `
+function K382(u, x)
+  local i, f = 0, nil
+  while i < u do
+    i = i + 1
+    f = function() return x end
+  end
+  return u, i, f
+end`, `6, 2`},
+	{"the_last_statement_of_a_repeat_loop", `
+function K382(u, x)
+  local i, f = 0, nil
+  repeat
+    i = i + 1
+    f = function() return x end
   until i >= u
   return u, i, f
 end`, `6, 2`},
