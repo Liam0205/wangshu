@@ -231,11 +231,27 @@ func (c *nativeCode) dispatchHelper(base int32) bool {
 		// closure. Populate the IC once the call succeeds — a raise
 		// still gets to record the miss so shape-change tracking
 		// isn't blind to error paths.
+		//
+		// A math-intrinsic observation is recorded before the call
+		// instead. It carries the closure's address, and the call
+		// itself can be what frees the closure: R(A) may be the last
+		// reference, the result overwrites it, and the safepoint that
+		// ends a host call may collect. Recorded first, the slot is
+		// there for that collection to clear (ForgetHostCallee); recorded
+		// afterwards, it would cache the address of a freed closure
+		// (issue #372). Recording it for a call that then raises is
+		// harmless: the fast path checks its arguments itself.
 		observed := c.snapshotCallCallee(base, a)
+		intrinsic := observedIntrinsicKind(observed) != 0
+		if intrinsic {
+			c.populateCallIC(pc, observed)
+		}
 		if st := c.host.CallBaseline(base, pc, a, b, cc); st != 0 {
 			return false
 		}
-		c.populateCallIC(pc, observed)
+		if !intrinsic {
+			c.populateCallIC(pc, observed)
+		}
 	case jit.HelperExecutePlainCall:
 		CallInlineFastHitCount.Add(1)
 		callA := a
@@ -354,6 +370,26 @@ func (c *nativeCode) snapshotCallCallee(base int32, a int32) uint64 {
 	return c.host.ObserveCallCallee(base, int32(a))
 }
 
+// observedIntrinsicKind returns the math intrinsic kind packed into a callee
+// observation (bits 56..63, present only together with the host flag), or 0
+// when the observed callee is not a recognized intrinsic.
+func observedIntrinsicKind(observed uint64) uint8 {
+	if uint8(observed>>48)&CallICFlagIsHost == 0 {
+		return 0
+	}
+	return uint8(observed >> 56)
+}
+
+// ForgetHostCallee implements bridge.HostCalleeForgetter: the host closure
+// callee is being collected, so the call sites that cached it as their math
+// intrinsic stop using it (issue #372). Runs on the State's goroutine, from
+// the collector's sweep, while no segment is executing a guard.
+func (c *nativeCode) ForgetHostCallee(callee uint64) {
+	for i := range c.callICs {
+		c.callICs[i].ForgetIntrinsicCallee(callee)
+	}
+}
+
 // populateCallIC updates the per-CALL-site inline cache with an
 // observation snapshotted via snapshotCallCallee. observed is the
 // packed uint64 from P4HostState.ObserveCallCallee — see the interface
@@ -386,7 +422,7 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 	// value (MakeGC(TagFunction, gcref)) for the segment's identity guard
 	// and cache the intrinsic instead of going Stuck like a plain host
 	// closure. Takes precedence over the generic host handling below.
-	if kind := uint8(observed >> 56); kind != 0 && uint8(observed>>48)&CallICFlagIsHost != 0 {
+	if kind := observedIntrinsicKind(observed); kind != 0 {
 		gcref := observed & 0x0000_FFFF_FFFF_FFFF
 		calleeVal := uint64(value.TagFunction)<<48 | gcref
 		c.callICs[idx].PopulateHostIntrinsic(kind, calleeVal)

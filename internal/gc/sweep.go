@@ -82,7 +82,7 @@ func (c *Collector) freeObject(ref arena.GCRef, ot object.OBJType) {
 		}
 	case object.OBJ_CLOSURE:
 		if c.releaseHostFn != nil && object.IsHostClosure(c.a, ref) {
-			c.releaseHostFn(object.ClosureProtoID(c.a, ref))
+			c.releaseHostFn(ref, object.ClosureProtoID(c.a, ref))
 		}
 	case object.OBJ_USERDATA:
 		delete(c.hasFinalizer, ref)
