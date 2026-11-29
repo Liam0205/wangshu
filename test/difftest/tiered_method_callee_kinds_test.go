@@ -16,7 +16,8 @@ import (
 //
 // SIX381 passes six arguments: with the default thresholds a function shorter than ten
 // instructions is not compiled, and the six argument loads make it long enough. ZERO381 is the
-// shortest form; force-all compiles it.
+// shortest form; force-all compiles it. TWO381 asks the call for two results, which go to
+// locals nothing reads: the template takes that form too.
 const tieredMethodCalleeWarm = `
 N381 = 0
 LOG381 = {}
@@ -24,9 +25,10 @@ O381 = { m = %s }
 function ZERO381(t) t:m() end
 function SIX381(t) t:m(1, 2, 3, 4, 5, 6) end
 function REG381(t, a, b) t:m(a, b) end
-for i = 1, 40 do ZERO381(O381) SIX381(O381) REG381(O381, i, i) end`
+function TWO381(t) local a, b = t:m(5) end
+for i = 1, 40 do ZERO381(O381) SIX381(O381) REG381(O381, i, i) TWO381(O381) end`
 
-// tieredMethodCalleeRun installs the second value and calls the three callers through pcall
+// tieredMethodCalleeRun installs the second value and calls the four callers through pcall
 // wrappers (a Lua function called by pcall stays in the interpreter, the caller it calls does
 // not). Only the line number of an error's position is kept: the chunk names differ.
 const tieredMethodCalleeRun = `
@@ -38,7 +40,8 @@ end
 local function zero() ZERO381(O381) end
 local function six() SIX381(O381) end
 local function reg() REG381(O381, 7, 8) end
-for i = 1, 3 do try(zero) try(six) try(reg) end
+local function two() TWO381(O381) end
+for i = 1, 3 do try(zero) try(six) try(reg) try(two) end
 return N381, table.concat(LOG381, " | ")`
 
 var tieredMethodCalleeKinds = []struct{ name, first, second string }{
