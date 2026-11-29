@@ -19,9 +19,9 @@ import (
 // "and" / "or" expression whose short-circuit jumps land right behind it, or a while or repeat
 // loop follows. A translator that takes the last word of a block for its last instruction
 // executes it. In the kernels marked afterLoadBool a block
-// starts with the pseudo-instruction instead; they say how. The rest are controls: in all but
-// two the block goes on after the pseudo-instructions, and in those two the block that ends in
-// them never runs.
+// starts with the pseudo-instruction instead; they say how. The rest are controls: in most of
+// them the block goes on after the pseudo-instructions, one has a closure with no
+// pseudo-instructions at all, and in two the block that ends in them never runs.
 //
 // Every kernel returns its first parameter, read after the closure was made, and the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
@@ -124,6 +124,16 @@ function K382(a, b)
   up = nil
   return a, 0, f
 end`, `10, 20`, false},
+	// The same with a global, where the instruction is a SETGLOBAL. The kernel resets the
+	// global first: left set by the earlier calls, the block that makes the closure would
+	// not run again. It resets it to false, not nil: with nil, P4 does not enter compiled
+	// code for this kernel.
+	{"the_right_operand_of_or_stored_in_a_global", `
+function K382(a, b)
+  G382or = false
+  G382or = G382or or function() return b end
+  return a, 0, G382or
+end`, `10, 20`, false},
 	// A comparison earlier in the expression does not change that when its jump leads into the
 	// closure: the only jump over the closure is the one after the plain operand's TESTSET.
 	{"the_last_operand_of_or_after_a_comparison_that_leads_into_it", `
@@ -213,6 +223,34 @@ function K382(a, b)
   end
   return a, 0, f
 end`, `10, 20`, false},
+	// An if statement followed by an unconditional jump: the jump that skips the branch is
+	// chained to that jump's target, so nothing lands on the JMP behind the pseudo-instructions.
+	// Here the jump is the one over the else part of the enclosing if.
+	{"an_if_at_the_end_of_a_branch_followed_by_else", `
+function K382(a, b, n)
+  local f, x
+  if n > 0 then
+    x = 1
+    if b > 0 then
+      f = function() return b end
+    end
+  else
+    x = 2
+  end
+  return a, x, f
+end`, `10, 20, 3`, false},
+	// And here it is a break.
+	{"an_if_followed_by_break", `
+function K382(a, b, n)
+  local f
+  for i = 1, n do
+    if b > 0 then
+      f = function() return b end
+    end
+    break
+  end
+  return a, 0, f
+end`, `10, 20, 3`, false},
 	{"a_global_at_the_end_of_an_if_branch", `
 function K382(a, b)
   if b > 0 then
