@@ -15,8 +15,8 @@ import (
 //
 // In most kernels the instruction after the last pseudo-instruction is a jump target, so the
 // pseudo-instructions are the last words of a basic block: the closure goes to a local as the
-// last statement of the last branch of an if or of a for body, it is the right operand of
-// "and" or "or", or a while or repeat loop follows. A translator that takes the last word of a
+// last statement of the last branch of an if or of a for body, it is the last operand of an
+// "and" / "or" expression, or a while or repeat loop follows. A translator that takes the last word of a
 // block for its last instruction executes it. In the kernels marked afterLoadBool a block
 // starts with the pseudo-instruction instead; they say how. The rest are controls, in which
 // the block goes on after the pseudo-instructions.
@@ -188,6 +188,26 @@ function K382(a, b)
   for i = 1, 4 do
     f = function() return i + b end
   end
+  return a, 0, f
+end`, `10, 20`, false},
+	// The if statement is the last one of the while body: the jump that skips the branch goes
+	// straight back to the loop's start, and the branch ends in the loop's own JMP.
+	{"an_if_branch_that_ends_a_while_body", `
+function K382(u, x)
+  local i, f = 0, nil
+  while i < u do
+    i = i + 1
+    if i > 1 then
+      f = function() return x end
+    end
+  end
+  return u, i, f
+end`, `6, 2`, false},
+	// The left operand is a comparison: its result is made a boolean by two LOADBOOLs, and a
+	// JMP over them follows the pseudo-instruction.
+	{"the_right_operand_of_and_after_a_comparison", `
+function K382(a, b)
+  local f = a < b and function() return b end
   return a, 0, f
 end`, `10, 20`, false},
 	// A LOADBOOL right before the CLOSURE. LOADBOOL can skip the next instruction, so a
