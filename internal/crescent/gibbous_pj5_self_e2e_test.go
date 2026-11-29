@@ -1832,9 +1832,10 @@ return t.val`
 }
 
 // TestPJ5_FrameInline_E2E_RunHit checks that Run really reaches runFrameInlineDispatcher
-// (prove-the-path after the commit-5m ciDepth Go vs mirror sync bug fix): 200 iters
-// all on the useFrameInline path, SpecFrameInlineRunHits should = 200 where the architecture
-// supports frame inlining (amd64, arm64) and 0 elsewhere.
+// (prove-the-path after the commit-5m ciDepth Go vs mirror sync bug fix): of the 200 calls,
+// 199 take the useFrameInline path where the architecture supports frame inlining (amd64,
+// arm64); the first one compiles the caller on entry and does not go through the template.
+// The test requires the count not to be 0 there.
 func TestPJ5_FrameInline_E2E_RunHit(t *testing.T) {
 	jit.ResetSpecHits()
 	src := `

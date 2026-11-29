@@ -64,10 +64,9 @@ var specSelfCallSpecHits uint64
 // emits BuildVoid0ArgSkeleton + archEmitHelperCall(HelperRunCalleeAfterFrameInline)
 // + PopVoid0ArgSkeleton.
 //
-// **Spike 1 phase**: archSupportsFrameInline=false blocks real triggering, so
-// this counter is currently always 0; it only increments after Step C-2 wires
-// it up + Step D flips archSupportsFrameInline=true, as prove-the-path hit
-// evidence.
+// It stays 0 on an architecture where archSupportsFrameInline is false (neither
+// amd64 nor arm64); elsewhere it is the prove-the-path evidence that the
+// template was emitted.
 var specFrameInlineHits uint64
 
 // specForLoopDeoptHits is the Run-time reach count of the PJ3 reg-limit
@@ -124,8 +123,8 @@ func SpecSelfCallSpecHits() uint64 { return atomic.LoadUint64(&specSelfCallSpecH
 
 // SpecFrameInlineHits returns the cumulative PJ5 Option B Spike 1 frame
 // building inline Compile hit count (BuildVoid0ArgSkeleton + helper call +
-// PopVoid0ArgSkeleton). Test use only. Currently always 0 in the Spike 1 phase
-// (blocked by archSupportsFrameInline=false).
+// PopVoid0ArgSkeleton). Test use only. Always 0 where archSupportsFrameInline
+// is false.
 func SpecFrameInlineHits() uint64 { return atomic.LoadUint64(&specFrameInlineHits) }
 
 // SpecForLoopDeoptHits returns the cumulative PJ3 reg-limit FORLOOP deopt
@@ -197,9 +196,8 @@ func incSpecSelfCallHits() { atomic.AddUint64(&specSelfCallHits, 1) }
 func incSpecSelfCallSpecHits() { atomic.AddUint64(&specSelfCallSpecHits, 1) }
 
 // incSpecFrameInlineHits in-package ++ (called when Compile triggers PJ5
-// Option B Spike 1 frame building inline). Per §9.20 Spike 1. Currently blocked
-// by archSupportsFrameInline=false; the call site is left for Step C-2 wire-up
-// (the compileSpecSelfCall useFrameInline branch).
+// Option B Spike 1 frame building inline, in the compileSpecSelfCall
+// useFrameInline branch). Per §9.20 Spike 1.
 func incSpecFrameInlineHits() { atomic.AddUint64(&specFrameInlineHits, 1) }
 
 // incSpecFrameInlineRunHits Run-time ++ (on entering runFrameInlineDispatcher).
