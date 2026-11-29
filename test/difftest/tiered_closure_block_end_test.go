@@ -19,8 +19,9 @@ import (
 // "and" / "or" expression whose short-circuit jumps land right behind it, or a while or repeat
 // loop follows. A translator that takes the last word of a block for its last instruction
 // executes it. In the kernels marked afterLoadBool a block
-// starts with the pseudo-instruction instead; they say how. The rest are controls, in which
-// the block goes on after the pseudo-instructions.
+// starts with the pseudo-instruction instead; they say how. The rest are controls: in all but
+// two the block goes on after the pseudo-instructions, and in those two the block that ends in
+// them never runs.
 //
 // Every kernel returns its first parameter, read after the closure was made, and the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
@@ -234,11 +235,24 @@ function K382(a, b)
   local f = a > b or c or function() return b end
   return a, 0, f
 end`, `10, 20`, false},
-	// The left operand is a constant: the compiler knows which operand the result is and emits
-	// no jump at all.
+	// The left operand is a constant that makes the closure the result: the compiler emits no
+	// jump at all.
 	{"the_right_operand_of_or_after_a_constant", `
 function K382(a, b)
   local f = false or function() return b end
+  return a, 0, f
+end`, `10, 20`, false},
+	// The left operand is a constant that is the result itself. The compiler still emits the
+	// TEST and a JMP that lands right behind the pseudo-instruction, so the block ends in it,
+	// but the JMP is always taken and that block never runs.
+	{"the_right_operand_of_or_after_a_constant_that_is_the_result", `
+function K382(a, b)
+  local f = 1 or function() return b end
+  return a, 0, f
+end`, `10, 20`, false},
+	{"the_right_operand_of_and_after_a_constant_that_is_the_result", `
+function K382(a, b)
+  local f = nil and function() return b end
   return a, 0, f
 end`, `10, 20`, false},
 	// The expression is a condition: its value is tested, not stored, and a TEST follows the
