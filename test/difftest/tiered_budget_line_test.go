@@ -11,9 +11,15 @@ import (
 	"github.com/Liam0205/wangshu"
 )
 
-// budgetLineKernels are the two sizes each loop is tried in: a short kernel, which the native
-// translators compile, and one behind errorNameFarPad, whose loop P4 runs through head-op replay
-// on amd64.
+// budgetLineKernels are the two sizes each loop is tried in: a short kernel, and one behind
+// errorNameFarPad, which puts the loop past pc 255. Which of P4's paths runs a loop depends on
+// the loop and on the architecture; the tests say so where it matters to them.
+//
+// Every loop in this file has one place per iteration where the budget is checked. Compiled
+// code checks once per batch of back edges and the interpreter at every one, so in a loop with
+// several such places (a nested loop, a while whose branches alternate, a body that calls a Lua
+// function) the two can stop at different places and report different lines; that is the
+// granularity of the budget, not the pc these tests are about.
 var budgetLineKernels = []struct{ name, pad string }{
 	{"short_kernel", ""},
 	{"beyond_pc_255", errorNameFarPad},
@@ -46,7 +52,7 @@ end`)
 // TestTiered_StepBudgetLineInNumericForBranches is the same for a body that ends in an if
 // statement. The loop is then reached from two places, the end of each branch, and the branch
 // taken when the budget runs out must not show in the line: the interpreter checks on the
-// FORLOOP whichever way the iteration went. t[1] picks the branch.
+// FORLOOP whichever way the iteration went. The global BRANCH339 picks the branch.
 func TestTiered_StepBudgetLineInNumericForBranches(t *testing.T) {
 	for _, branch := range []string{"then", "else"} {
 		for _, c := range budgetLineKernels {
@@ -100,7 +106,7 @@ end`)
 // TestTiered_StepBudgetLineInGenericForBranches is the same for a body that ends in an if
 // statement. The JMP after the TFORLOOP then has the line of the if statement's "end", the last
 // token of the body, which is the line of no instruction in either branch: the interpreter
-// reports it whichever branch the iteration took. t[1] picks the branch.
+// reports it whichever branch the iteration took. The global BRANCH339 picks the branch.
 func TestTiered_StepBudgetLineInGenericForBranches(t *testing.T) {
 	for _, branch := range []string{"then", "else"} {
 		for _, c := range budgetLineKernels {
