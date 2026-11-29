@@ -147,13 +147,17 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 		}
 		pc += 1 + int32(skip) // skip CLOSURE's trailing pseudo-instructions
 	}
+	if pc > blk.endPC {
+		return errPseudoWordsSplit(pc - 1)
+	}
 	if pc > lastPC {
-		// The block ends in the pseudo-instructions of a CLOSURE: the statement
-		// that creates the closure is followed by a jump target (the end of an
-		// if branch, a FORLOOP). Those words are data that the CLOSURE's helper
-		// has read; the word at lastPC is a MOVE or GETUPVAL with A = 0 and
-		// must not be emitted as one (issue #382). The block has no terminator
-		// of its own and falls through.
+		// The block ends in the pseudo-instructions of a CLOSURE: the
+		// instruction after them is a jump target (the closure is made at the
+		// end of an if branch, right before a FORLOOP, as the right operand of
+		// "or"). Those words are data that the CLOSURE's helper has read; the
+		// word at lastPC is a MOVE or GETUPVAL with A = 0 and must not be
+		// emitted as one (issue #382). The block has no terminator of its own
+		// and falls through.
 		return c.emitFallthrough(em, cfg, plan, stack, bb, "CLOSURE")
 	}
 
@@ -188,14 +192,26 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 	default:
 		// An ordinary op splits the BB because "the next instruction is a
 		// leader" (single-successor fallthrough). Emit that op first, then
-		// emit the fallthrough edge. A CLOSURE lands here only when it
-		// captures nothing (skip = 0); one with pseudo-instructions was
-		// handled above, the BB boundary being after them.
-		if _, err := c.emitOpcode(em, proto, lastPC); err != nil {
+		// emit the fallthrough edge. A CLOSURE that is the last word of a
+		// block captures nothing: with pseudo-instructions after it the block
+		// would end inside them, which buildCFG never does and
+		// SupportsAllOpcodes turns away.
+		skip, err := c.emitOpcode(em, proto, lastPC)
+		if err != nil {
 			return err
+		}
+		if skip != 0 {
+			return errPseudoWordsSplit(lastPC + int32(skip))
 		}
 		return c.emitFallthrough(em, cfg, plan, stack, bb, termOp.String())
 	}
+}
+
+// errPseudoWordsSplit reports a block boundary inside the pseudo-instructions
+// of a CLOSURE, the last of which is at pc. The next block would start with
+// data and emit it as instructions, so the function is not translated.
+func errPseudoWordsSplit(pc int32) error {
+	return &translateError{reason: fmt.Sprintf("p3: a block ends inside the pseudo-instructions of a CLOSURE (last one at pc=%d)", pc)}
 }
 
 // emitFallthrough emits the edge of a block that ends without a control
@@ -284,11 +300,7 @@ func (c *Compiler) emitOpcode(em *emitter, proto *bytecode.Proto, pc int32) (int
 		// skips them (makeClosure reads them inside the helper); return skip so
 		// the caller steps pc.
 		c.emitClosure(em, ins, pc)
-		bx := bytecode.Bx(ins)
-		if bx < len(proto.SubNUps) {
-			return int(proto.SubNUps[bx]), nil
-		}
-		return 0, nil
+		return int(closurePseudoWords(proto, ins)), nil
 	default:
 		return 0, &translateError{reason: fmt.Sprintf("p3 PW3: opcode %s not implemented (pc=%d)", op, pc)}
 	}

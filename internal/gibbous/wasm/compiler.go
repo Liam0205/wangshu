@@ -261,6 +261,15 @@ func (c *Compiler) SupportsAllOpcodes(proto *bytecode.Proto) bool {
 			if int(op) >= numOpcodes || !c.supported[op] {
 				return false
 			}
+			// The words after a CLOSURE are data: step over them. A block that
+			// ends inside them makes the next block start with data, which
+			// would be emitted as instructions → reject.
+			if op == bytecode.CLOSURE {
+				pc += closurePseudoWords(proto, ins)
+				if pc >= blk.endPC {
+					return false
+				}
+			}
 			// LOADK string constant: the real value cannot be baked out at compile time
 			if op == bytecode.LOADK {
 				bx := bytecode.Bx(ins)
