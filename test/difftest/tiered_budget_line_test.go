@@ -18,8 +18,9 @@ import (
 // Every loop in this file has one place per iteration where the budget is checked. Compiled
 // code checks once per batch of back edges and the interpreter at every one, so in a loop with
 // several such places (a nested loop, a while whose branches alternate, a body that calls a Lua
-// function) the two can stop at different places and report different lines; that is the
-// granularity of the budget, not the pc these tests are about.
+// function, a generic for whose iterator is a Lua function) the two can stop at different
+// places and report different lines; that is the granularity of the budget, not the pc these
+// tests are about.
 var budgetLineKernels = []struct{ name, pad string }{
 	{"short_kernel", ""},
 	{"beyond_pc_255", errorNameFarPad},
