@@ -436,8 +436,8 @@ func (st *State) PopErrFrame() {
 // budget/ctx is armed: every this-many back-edges cross the tier boundary into
 // h_safepoint once, charging this batch to stepBudget. The ~143ns cross-tier
 // cost is amortized over quantum iterations (64 -> about 2ns per iteration).
-// Mirrors the intent of P4's HelperLoopFuel=32 (P3 cross-tier is slightly more
-// expensive, so a slightly larger value).
+// P4's loop fuel has the same purpose and refills jit.SegCallFuelBudgeted
+// (4096) back-edges at a time.
 const loopFuelQuantum = 64
 
 // loopFuelUnlimited is the refill amount when there is no budget/ctx: a large

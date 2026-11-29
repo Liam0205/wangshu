@@ -343,9 +343,14 @@ func boolToI32(v int) int32 {
 
 // emitTForLoopTerm TFORLOOP A C (PW4b, 02 §3.5.3): call the iterator
 // R(A)(R(A+1),R(A+2)); results land in R(A+3..A+2+C); if the first value is
-// non-nil → control variable R(A+2):=first value, fall to the back-edge JMP
-// (continue); if the first value is nil → skip the back edge (exit). Everything
-// goes through h_tforloop (cross-layer iterator call, reusing callLuaFromHost).
+// non-nil → control variable R(A+2):=first value, fall to the JMP that leads
+// back into the body (continue); if the first value is nil → skip that JMP
+// (exit). Everything goes through h_tforloop (cross-layer iterator call, reusing
+// callLuaFromHost).
+//
+// The TFORLOOP's block is the loop header (the JMP before the loop enters
+// there), so the edge to the JMP's block is a forward one, without a safepoint;
+// the loop's back edge is the one from the end of the body to this block.
 //
 // h_tforloop returns i64: ≥0 = refreshed base (continue; the iterator call may
 // growStack and relocate the segment) / -1 = ERR / -2 = exit. Structure:
@@ -354,10 +359,10 @@ func boolToI32(v int) int32 {
 //	(if (i64.eq $i64c -1) (then (return 1)))            ;; ERR bubbles
 //	(if (i64.eq $i64c -2)
 //	  (then <emitEdge succSkip exit>)
-//	  (else (local.set $base (i32.wrap $i64c)) <emitEdge succExec back edge>))
+//	  (else (local.set $base (i32.wrap $i64c)) <emitEdge succExec continue>))
 //
-// succExec = lastPC+1 (back-edge JMP BB), succSkip = lastPC+2 (exit BB); same as
-// the compare terminator.
+// succExec = lastPC+1 (the block of the bytecode's backward JMP), succSkip =
+// lastPC+2 (exit BB); same as the compare terminator.
 func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, stack *[]scope, bb int, lastPC int32) error {
 	succExec, succSkip, err := c.compareSuccs(cfg, lastPC)
 	if err != nil {
@@ -381,7 +386,7 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 	em.i32Const(1)
 	em.ret()
 	em.end()
-	// Exit (== -2) → succSkip; otherwise refresh base + back edge succExec
+	// Exit (== -2) → succSkip; otherwise refresh base + continue at succExec
 	em.localGet(localI64c)
 	em.i64Const(^uint64(0) - 1) // i64 bit pattern of -2
 	em.i64Eq()
