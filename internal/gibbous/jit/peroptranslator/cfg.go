@@ -2,8 +2,10 @@
 
 // cfg.go — CFG builder for PJ10 native per-op translator.
 //
-// Directly mirrors internal/gibbous/wasm/cfg.go — same BB slicing rules,
-// same successor edges, same reachability. The only reason it's a separate
+// Mirrors internal/gibbous/wasm/cfg.go — same successor edges, same
+// reachability, and the same BB slicing rules but for one: a LOADBOOL with
+// C = 0 makes the two words after it leaders here and none in the P3 CFG
+// (issue #383). The only reason it's a separate
 // file (not an import of the P3 CFG) is the build tag mismatch: P3 wasm CFG
 // is under wangshu_p3, this translator is under wangshu_p4, and the two are
 // mutually exclusive.
@@ -31,7 +33,8 @@ type cfg struct {
 	entry  int
 }
 
-// buildCFG constructs the CFG from Proto.Code — same leader rules as P3.
+// buildCFG constructs the CFG from Proto.Code — the leader rules of P3, except
+// that every LOADBOOL makes leaders here, whatever its C (issue #383).
 func buildCFG(proto *bytecode.Proto) *cfg {
 	code := proto.Code
 	n := int32(len(code))
