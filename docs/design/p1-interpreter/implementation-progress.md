@@ -1487,19 +1487,40 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 
 | 现象（修改前） | 官方 | 改动 | 位置 |
 |---|---|---|---|
-| 只被弱表弱侧引用的字符串连同条目被清掉：`wv[1] = "str" .. n` 在回收之后是 nil（#348） | 字符串从不被清（`iscleared` 把它标活） | `clearWeakTables` 清条目之前先对所有弱表走一遍，把弱侧的字符串标活 | `gc/sweep.go::markWeakStrings` |
+| 只被弱表弱侧引用的字符串连同条目被清掉：`wv[1] = "str" .. n` 在回收之后是 nil（#348） | 字符串从不被清（`iscleared` 把它标活） | `clearWeakTables` 判断条目时，弱侧的字符串标活、不算死 | `gc/sweep.go::deadOnWeakSide` |
 | `setmetatable` 之后才设置、改掉或去掉元表的 `__mode` 不起作用（#367） | 每次标记表时读元表的 `__mode` | 标记表时读元表；表头里的两个缓存位和 `SetMeta` 里的解析去掉 | `gc/mark.go::weakMode`、`object/table.go::TableGetStr`、`crescent/meta.go` |
 | `collectgarbage("stop")` 之后的 `collectgarbage()` / `("step")` 不恢复自动回收（#354） | 没有「停止」状态，回收结束时阈值重新算 | 每次回收的结尾清掉 `stopped` | `gc/collector.go::Collect` |
 
 机制写在 [06 §8.2、§8.4](./06-memory-gc.md)，语义写在 [07 §13](./07-metatables-metamethods.md)，`collectgarbage` 的选项表在 [10 §4.6](./10-stdlib.md)。下面只记这三处文档里没有的东西。
 
 **#348 的两个取舍。** 一是标活的范围照官方的 `cleartable` 走：条目的键是字符串就标活，键没有死才看值。所以键是已死对象的条目，它的字符串值不因为这个条目存活；
-值是已死对象的条目，它的字符串键活过这一轮（`"kv"` 模式下正停在这个条目上的遍历因此可以继续），下一轮起节点不再保活它（#338 定的规则）。
-二是标活和清条目分成两遍。只走一遍的话，结果取决于弱表在 `weakList` 里的先后：表 A 有一个以前被清掉的条目，节点里还留着字符串键 `s`、不保活它；
-表 B 的弱值里有 `s`。先处理 A 时 `s` 还是死白，A 的节点把键换成占位值；先处理 B 就不会。分成两遍之后两种顺序结果相同。
+值是已死对象的条目，它的字符串键活过这一轮，下一轮起节点不再保活它（#338 定的规则）。
+二是结果不能取决于弱表在 `weakList` 里的先后。表 A 有一个以前被清掉的条目，节点里还留着字符串键 `s`、不保活它；表 B 的弱值里有 `s`。
+先处理 A 时 `s` 还是死白，如果这时就把 A 的节点的键换成占位值，先处理 B 就不会换，两种顺序结果不同。做法是每张表只走一遍、边清边标，
+走到这种节点而字符串还没被标活时先不动它，把表记下来，全部弱表走完之后只回头看记下来的表。
 
-**#367 的开销。** 修改前标记一张表只读表头的两位，修改后要查元表。做了两处省略：整个 State 里没有 `"__mode"` 这个字符串时一张元表都不查；
-查过的元表记在每轮清空的 256 项缓存里。量过的两种堆和结果在 06 §8.4 第 1 点。
+**回收耗时。** 一次完整回收（`collectgarbage()`）的中位数，40 次，`GOMAXPROCS=1`，修改前（`ffefb09`）与修改后的两个程序交替运行，
+每格是三轮（#348）或两轮（#367）的范围；机器是多人共用的，绝对值只能与同一轮里的另一格比。
+
+| 堆 | 修改前 | 修改后 |
+|---|---|---|
+| 2000 张弱值表，各 100 个字符串值（数组部分，字符串另有强引用） | 6.13–6.25 ms | 6.11–6.16 ms |
+| 2000 张弱键表，各 100 个字符串键（同上） | 8.98–9.20 ms | 9.28–9.30 ms |
+| 2000 张弱值表，各 100 个表作值（另有强引用） | 8.75–8.87 ms | 8.72–8.80 ms |
+| 2000 张弱键表，各 100 个表作键 | 10.58 ms | 10.44–10.93 ms |
+| 2000 张键值都弱的表，各 100 个表作键和值 | 11.02–11.18 ms | 11.04–11.23 ms |
+| 一张弱值表，数组部分 20 万个字符串 | 5.63–5.67 ms | 5.50–5.54 ms |
+| 2000 张弱值表，各 100 个字符串键、表作值 | 18.22–18.81 ms | 17.72–17.89 ms |
+| 30 万个普通表，外加一张 1 万个条目的弱值表 | 12.00–12.12 ms | 11.58–11.90 ms |
+| 30 万个带元表的表，轮流用 8 个元表（另有一张弱表） | 11.12–11.58 ms | 11.30–11.31 ms |
+| 30 万个带元表的表，轮流用 1000 个元表（另有一张弱表） | 11.41–11.56 ms | 13.13–13.23 ms |
+| 20 万个带元表的表，各有一张自己的元表（另有一张弱表） | 41.47–41.91 ms | 43.40–47.70 ms |
+| 30 万个带元表的表，轮流用 8 个元表，State 里没有弱表 | 11.40–11.63 ms | 11.61–11.75 ms |
+
+前八行是 #348：弱表每个条目多的只是把弱侧的字符串改一次颜色，弱键表里字符串作键的那一行慢 1% 到 3%，其余各行两边的范围重叠或者修改后略低。
+后四行是 #367：修改前标记一张表只读表头的两位，修改后要查元表。做了两处省略：整个 State 里没有 `"__mode"` 这个字符串时一张元表都不查（最后一行）；
+查过的元表记在每轮清空的 256 项缓存里（按元表地址直接映射）。不同的元表不超过缓存大小时两边的范围重叠；1000 个元表互相顶掉缓存，慢 14% 到 16%；
+每张表各有一张元表时慢 4% 到 15%（这一行里元表本身也要标记，所以基数大，两轮之间的波动也大）。
 
 **#354 清标志的位置。** 清在 `Collector.Collect` 的结尾，不是清在 `collectgarbage` 的 `collect` / `step` 分支里。两种做法对脚本没有区别，
 区别在宿主的 `State.Collect()`：清在回收器里，宿主的 `Collect()` 也结束停止状态，与官方的 `lua_gc(L, LUA_GCCOLLECT, 0)` 相同；
@@ -1511,7 +1532,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 **没有动的相邻问题。** `__mode` 里带 `\0` 时官方只看第一个 `\0` 之前的部分，望舒看整个字符串，仍在
 [#355](https://github.com/Liam0205/wangshu/issues/355) 里等决定。
 
-**官方测试套件。** `gc.lua` 在第 111 行（增量 step 的断言）截断，后面的弱表一段因此一直没有执行，其中第 167 行断言的正是「弱表不清字符串」。
+**官方测试套件。** `gc.lua` 在第 111 行（增量 step 的断言）截断，后面的弱表一段因此一直没有执行，其中第 166 行断言的正是「弱表不清字符串」。
 这一段（第 118–200 行，到用 `newproxy` 的 userdata 一段之前）登记进 `resumeAt`，执行 115 次断言，与 `lua5.1` 执行同一段的次数相同；
 修改前它在第 161 行失败。
 
@@ -1527,6 +1548,8 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   `TestTiered_GCStopEndedByCollectOrStep` 在 P3 / P4 下让分配的循环在升层代码里执行，并断言进入了升层代码。
   原来固定 #348 差异的两个测试改成固定新的结果：`TestDiff_NextFromKeysHeldByWeakTables` 现在两边相同；`TestRemovedStringKeysOfWeakValuedTable`
   改名为 `TestRemovedStringKeysOfWeakTables`，加上了原来因为 #348 排除在外的 `"k"`、`"kv"` 两种模式。
+  `TestDiff_NextFromKeysOfClearedEntries` 加上了 `"kv"` 模式：值被清掉的条目，它的字符串键在这种模式下由回收器标活、活过那一轮，之后与弱值表一样。
+  `TestDiff_WeakTables` 第四段（遍历停在被清掉的条目上还能继续）不依赖这次修改，修改前也通过：循环变量自己引用着键。
 - `test/api`：`TestCollect_EndsAScriptsStop`（宿主的 `Collect()` 结束脚本留下的停止状态），P3 / P4 下另有 `…Compiled`。
 - `test/luasuite`：`gc.lua:118-200`。
 
@@ -1536,12 +1559,14 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 
 | 改法（`internal/gc` 的 `sweep.go` / `mark.go` / `collector.go`，或 `internal/object/table.go`） | 失败的测试 |
 |---|---|
-| `clearWeakTables` 里去掉调用 `markWeakStrings` 的那个循环 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
-| 把 `markWeakStrings(w, dead)` 挪进清条目的循环，每张表标完马上清，不再先标完全部弱表 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
-| `markWeakStrings` 里去掉 `c.markString(k, dead)` | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
-| `markWeakStrings` 里去掉哈希部分的 `c.markString(v, dead)`（连同外面的 `if`） | `TestDiff_WeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringsAreNotCleared` |
-| `markWeakStrings` 里去掉数组部分的 `c.markString(...)` | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeak_StringsAreNotCleared` |
-| `markWeakStrings` 里去掉 `if !c.refIsDead(k, dead)`，值无条件标活 | `TestWeak_StringValueOfAnEntryClearedForItsKey` |
+| `deadOnWeakSide` 里字符串也算死（去掉标活和它后面的 `return false`） | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
+| `deadOnWeakSide` 里字符串不算死，但不标活（条目留下了，字符串照样被释放） | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` |
+| `clearWeakTable` 里走到「已清条目留下的、字符串还没标活的节点」时不等，马上把键换成占位值 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
+| `clearWeakTables` 里不再回头看记下来的表（去掉调用 `clearDeadStringKeys` 的循环） | `TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
+| `clearWeakTable` 里键已经死了也照样看值（值是字符串就被标活） | `TestWeak_StringValueOfAnEntryClearedForItsKey` |
+| `clearWeakTable` 里弱侧的字符串键不算死，但不标活 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`；`TestRemovedStringKeysOfWeakTables` 不结束（单独运行两次，都到 40 秒的超时；打印出来的调用栈停在回收器的 `scanTable` 里） |
+| `clearWeakTable` 里哈希部分弱侧的字符串值不算死，但不标活 | `TestDiff_WeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` |
+| `clearWeakTable` 里数组部分的字符串值不算死，但不标活 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables` |
 | `markRoots` 里去掉清空 `modeCacheMeta` 的那一行 | `TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeakMode_SetAfterTheMetatable` |
 | `weakMode` 里把 `c.modeCacheMeta[slot] != mt` 改成 `c.modeCacheMeta[slot] == 0`（槽位被别的元表占着也当作命中） | `TestWeakMode_ManyMetatables` |
 | `weakMode` 里 `__mode` 不是 nil 也不是字符串时把两位都置上 | `TestDiff_WeakTables`、`TestWeakMode_Values` |
@@ -1557,7 +1582,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 「去掉 `c.stopped = false`」另外使 `TestTiered_GCStopEndedByCollectOrStep` 和 `TestCollect_EndsAScriptsStopCompiled` 失败，
 「`SetPause` 里加一行」另外使 `TestTiered_GCStopEndedByCollectOrStep` 失败，「挪到 `updateGCPending()` 之后」仍然只有 `TestCollect_EndsAStopInTheGCPendingWord` 一个失败
 （循环里每次分配都会重新同步那个标志字，脚本层面看不出这一处先后）。
-`clearWeakTables` 清条目的条件里 `w.weakKey &&`、`w.weakVal &&` 两个判断去掉之后没有测试失败，这是等价的改法：强的一侧在标记阶段都标过，不会是死白。
+`clearWeakTable` 判断条目时 `w.weakKey &&`、`w.weakVal &&` 两个条件去掉之后没有测试失败，这是等价的改法：强的一侧在标记阶段都标过，不会是死白；留着它们只是不去读强的一侧。
 
 ## 相关
 

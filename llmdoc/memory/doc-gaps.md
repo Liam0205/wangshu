@@ -9,7 +9,7 @@
   检查节点的值（[[design-claims-vs-codebase-physics]] §2.1 的消费者表）。保留这一次 bump 只是沿用以前的行为，代价是同一张表上所有
   内联缓存在每次删除之后失效一次。去掉它之前要把消费者表逐行重新核对一遍，并且用变异确认每一行的「slot != Nil」都有测试在看。
 
-- **【已完成 2026-11-29，#348】弱表会清掉字符串键和字符串值** — `clearWeakTables` 在清条目之前先把所有弱表弱侧的字符串标活
+- **【已完成 2026-11-29，#348】弱表会清掉字符串键和字符串值** — `clearWeakTables` 判断条目时把弱侧的字符串标活、不算死
   （照官方 `cleartable` 的判断：每个有值条目的键；键没死再看值），字符串不再被清掉。记录在
   [P1 implementation-progress 的 2026-11-29 一节](../../docs/design/p1-interpreter/implementation-progress.md)，机制在
   [06 §8.4](../../docs/design/p1-interpreter/06-memory-gc.md) 第 2 点。
