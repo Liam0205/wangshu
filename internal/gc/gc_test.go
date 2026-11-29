@@ -581,3 +581,97 @@ func TestMarkMetatable_LooksOncePerCollection(t *testing.T) {
 		}
 	}
 }
+
+// TestClearWeakTables_RecordsOnlyTheUnsettledNodes: a DEAD node of a weak table whose string
+// key is not marked is settled after all weak tables have been walked, and only such nodes
+// are gone back to, not the tables that hold them.
+//
+// The weak-valued table has three nodes: a live entry under a string key, a DEAD node whose
+// string key nothing else holds, and a DEAD node whose string key is a value of a second
+// weak-valued table that comes later in the list. After a collection the first DEAD node has
+// lost its key, the second still has it (the later table marked the string), and the live
+// entry is untouched. The list of recorded nodes is empty again and keeps its array.
+func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
+	a, c := newTestVM(t)
+	str := func(s string) value.Value { return value.MakeGC(value.TagString, c.Intern([]byte(s))) }
+	table := func(asize, hsize uint32) arena.GCRef {
+		ref := object.AllocTable(a, asize, hsize)
+		c.LinkSweep(ref)
+		return ref
+	}
+	meta := table(0, 1)
+	object.SetNode(a, meta, 0, str("__mode"), str("v"), -1)
+
+	live := table(0, 0)
+	cache := table(0, 4)
+	object.SetTableMeta(a, cache, meta)
+	object.SetNode(a, cache, 0, str("kept"), value.MakeGC(value.TagTable, live), -1)
+	// The two DEAD nodes are made the way the collector leaves them when it clears an
+	// entry; a DEAD node left by a store of nil keeps its string key alive instead.
+	object.SetNode(a, cache, 1, str("nobody holds this key"), value.True, -1)
+	object.ClearNodeValue(a, cache, 1)
+	object.SetNode(a, cache, 2, str("a later table holds this key"), value.True, -1)
+	object.ClearNodeValue(a, cache, 2)
+
+	later := table(1, 0)
+	object.SetTableMeta(a, later, meta)
+	object.SetTableArrayAt(a, later, 0, str("a later table holds this key"))
+
+	// The roots. The gray stack is last in, first out, so the cache is scanned, and listed
+	// as a weak table, before the later table.
+	g := table(3, 0)
+	object.SetTableArrayAt(a, g, 0, value.MakeGC(value.TagTable, live))
+	object.SetTableArrayAt(a, g, 1, value.MakeGC(value.TagTable, later))
+	object.SetTableArrayAt(a, g, 2, value.MakeGC(value.TagTable, cache))
+	c.SetRoots(Roots{Globals: g})
+
+	// Half a collection by hand, to see what clearWeakTable records.
+	c.markRoots()
+	c.markAll()
+	if len(c.weakList) != 2 || c.weakList[0].t != cache || c.weakList[1].t != later {
+		t.Fatalf("the weak list is %v, want the cache and then the later table", c.weakList)
+	}
+	dead := c.deadWhite()
+	c.clearWeakTable(c.weakList[0], dead)
+	if len(c.unsettledKeys) != 2 || c.unsettledKeys[0] != (deadNode{cache, 1}) || c.unsettledKeys[1] != (deadNode{cache, 2}) {
+		t.Fatalf("after the cache was walked the recorded nodes are %v, want its nodes 1 and 2", c.unsettledKeys)
+	}
+	c.clearWeakTable(c.weakList[1], dead)
+	if len(c.unsettledKeys) != 2 {
+		t.Fatalf("the later table has no DEAD node, but %d nodes are recorded after it", len(c.unsettledKeys))
+	}
+	gen := object.TableGen(a, cache)
+	c.clearDeadStringKeys(dead)
+	if object.TableGen(a, cache) == gen {
+		t.Errorf("a node of the cache lost its key and the table's gen is still %d", gen)
+	}
+	if k := object.NodeKey(a, cache, 1); k != object.DeadKey {
+		t.Errorf("the DEAD node whose key nothing holds still has the key %#x", uint64(k))
+	}
+	if k := object.NodeKey(a, cache, 2); k != str("a later table holds this key") {
+		t.Errorf("the DEAD node whose key a later weak table holds has the key %#x, want the string", uint64(k))
+	}
+	if k, v := object.NodeKey(a, cache, 0), object.NodeVal(a, cache, 0); k != str("kept") || v != value.MakeGC(value.TagTable, live) {
+		t.Errorf("the live entry is %#x = %#x after the walk", uint64(k), uint64(v))
+	}
+	if len(c.unsettledKeys) != 0 || cap(c.unsettledKeys) < 2 {
+		t.Errorf("after settling, the list has %d nodes and capacity %d, want it empty with its array kept", len(c.unsettledKeys), cap(c.unsettledKeys))
+	}
+}
+
+// TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
+// array from one collection to the next, and gives it back when a collection used less
+// than a quarter of it.
+func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
+	_, c := newTestVM(t)
+	c.unsettledKeys = make([]deadNode, 0, 8*minKeptUnsettledKeys)
+	c.clearDeadStringKeys(c.deadWhite())
+	if cap(c.unsettledKeys) != 0 {
+		t.Errorf("an unused list of capacity %d kept capacity %d", 8*minKeptUnsettledKeys, cap(c.unsettledKeys))
+	}
+	c.unsettledKeys = make([]deadNode, 0, minKeptUnsettledKeys)
+	c.clearDeadStringKeys(c.deadWhite())
+	if cap(c.unsettledKeys) != minKeptUnsettledKeys {
+		t.Errorf("an unused list of the minimum capacity %d has capacity %d afterwards", minKeptUnsettledKeys, cap(c.unsettledKeys))
+	}
+}
