@@ -228,9 +228,8 @@ func (c *nativeCode) dispatchHelper(base int32) bool {
 		// host.CallBaseline: R(A) after CallBaseline is overwritten
 		// by the return-value moveResults, so any post-call read
 		// would see the first return value's tag, not the callee
-		// closure. Populate the IC once the call succeeds — a raise
-		// still gets to record the miss so shape-change tracking
-		// isn't blind to error paths.
+		// closure. Populate the IC once the call succeeds; a call
+		// that raises records nothing.
 		//
 		// A math-intrinsic observation is recorded before the call
 		// instead. It carries the closure's address, and the call

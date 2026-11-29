@@ -1098,8 +1098,10 @@ var ErrRunNotImplemented = errors.New("internal/gibbous/jit: p4Code Run failed: 
 //     status codes):
 //     - HelperRunCallee: call host.ExecuteCalleeFromInlineFrame(base, pc, callA,
 //     callArgCount, nresults) (callA/callArgCount/nresults: commit-5l/5p/5q signature
-//     extension; pc, the CALL's, was added later for the caller's traceback line)
-//     completes readCISegInto + luaReentry++ + executeFrom + popCallInfo
+//     extension; pc, the CALL's, was added later for the caller's traceback line),
+//     which takes the segment's frame off again and makes the call from the
+//     value in R(callA): a Lua function is entered, anything else goes through
+//     CallBaseline
 //     - HelperGrowStack: future extension (arena grow trigger)
 //     - HelperGCBarrier: future extension (GC write barrier)
 //  2. If the helper returns 1=ERR, set ERR return 1 (error propagation)
@@ -1114,16 +1116,16 @@ var ErrRunNotImplemented = errors.New("internal/gibbous/jit: p4Code Run failed: 
 //   - dispatchInlineHelper is kept as an engineering-foundation anchor, the
 //     interface for a future real trampoline asm CALL path (per §9.20.9 (5))
 //
-// **Currently archSupportsFrameInline=false blocks the real trigger**, so this
-// function is not reached; enabled after commit-5e opens the switch +
-// analyzeSelfCallSpecForm sets useFrameInline=true.
+// Reached on amd64 and arm64 (archSupportsFrameInline), for the call sites
+// analyzeSelfCallSpecForm compiled with useFrameInline.
 func (c *p4Code) runFrameInlineDispatcher(base int32) int32 {
 	incSpecFrameInlineRunHits() // per §9.20.9 commit-5i: Run-time reach probe
 	// 1. route the helper request: read jitCtx.exitArg0 to decide the helper type
 	helperCode := c.jitCtx.ExitArg0()
 	switch helperCode {
 	case HelperRunCallee:
-		// run the callee Lua body (host completes readCISegInto + executeFrom + popCallInfo)
+		// make the call (the host enters a Lua callee, or calls anything else as the
+		// interpreter would)
 		// pc is the CALL's pc, retPC-1 (the spec template is SELF + CALL + RETURN); the helper
 		// stores pc+1 as the caller's ci.pc, so a traceback taken inside the callee has the
 		// caller's line and the callee's name.

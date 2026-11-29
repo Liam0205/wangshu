@@ -986,39 +986,23 @@ func (st *State) TForLoop(base, pc, a, c int32) int64 {
 	return -2 // first value nil: exit the loop
 }
 
-// ExecutePlainCallInlineFrame is the plain-CALL variant of
-// ExecuteCalleeFromInlineFrame (issue #50 Spike 2). Mirrors the SELF
-// path but does NOT add an implicit self to nargs — the mmap segment
-// already wrote the callee CI slot with the correct base (= caller
-// base + A + 1, no self shift) and passes the raw nargs = CALL.B - 1.
+// ExecutePlainCallInlineFrame makes the call of a plain CALL whose segment
+// passed the fast-path guard (issue #50 Spike 2). It takes nargs = CALL.B - 1
+// as it is: there is no implicit self, unlike ExecuteCalleeFromInlineFrame.
 //
-// Segment protocol (Spike 2 minimal form):
+// Segment protocol: the segment checked that R(callA) is a Lua closure with
+// the proto the call site's inline cache holds, then RETs with
+// jitCtx.exitReason = ExitInlineHelper + exitArg0 = HelperExecutePlainCall
+// packed with (callA, nargs, nresults). It writes no CallInfo and does not
+// touch ciDepth.
 //
-//  1. segment wrote CI[ciDepth-1] with 5 words:
-//     word0 = base|funcIdx (caller base + callA is funcIdx; callee's
-//     base = funcIdx + 1 for the non-vararg fixed-arity form)
-//     word1 = top | pc     (top will be set to caller.base + callArgCount
-//     + callee.MaxStack when we know callee's MaxStack — segment
-//     leaves top at 0; helper sets it below via th.setTop)
-//     word2 = protoID | (nresults & 0xFFFF)<<32
-//     word3 = closure GCRef (payload only)
-//     word4 = nVarargs = 0 (Spike 2 rejects vararg callees)
-//  2. segment incremented the ciDepth mirror word by 1.
-//  3. segment RETs with jitCtx.exitReason = ExitInlineHelper +
-//     exitArg0 = HelperExecutePlainCall packed with (callA, nargs, nresults).
+// Helper flow:
 //
-// Helper flow (mirror of ExecuteCalleeFromInlineFrame with the +1
-// difference removed):
-//
-//  1. Sync Go th.ciDepth from mirror (segment bumped it).
-//  2. Read CI[ciDepth-1].cl for callee validation.
-//  3. Decrement th.ciDepth to undo the segment bump (enterLuaFrame
-//     will re-bump).
-//  4. funcIdx = th.cur.base + callA.
-//  5. If callee is P4-promoted and on mainTh → enterGibbous
+//  1. funcIdx = caller base + callA; the callee is read from that slot.
+//  2. If the callee is P4-promoted and on mainTh → enterGibbous
 //     (zero-cross); else enterLuaFrame + executeFrom.
-//  6. Bump th.ciDepth back by 1 to leave the segment's PopFrame
-//     symmetric.
+//  3. The callee's frame is popped by its RETURN, so ciDepth ends where it
+//     was.
 //
 // Return: 0=OK / 1=ERR (raiseGibbous already set state.pendingErr).
 func (st *State) ExecutePlainCallInlineFrame(base, pc, callA, nargs, nresults int32) int32 {
@@ -1145,8 +1129,9 @@ func (st *State) CalleeSeg2SegRetCount(protoID uint32) int32 {
 
 // ObserveCallCallee snapshots the callee shape at R(A) for the issue
 // #50 Spike 1 per-CALL-site inline cache. Returns a packed uint64 the
-// PJ10 native dispatcher uses to populate the IC after
-// host.CallBaseline succeeds.
+// PJ10 native dispatcher uses to populate the IC: after
+// host.CallBaseline succeeds, or before the call when the callee is a
+// math intrinsic (issue #372).
 //
 // Packing (matches jit.P4HostState.ObserveCallCallee):
 //

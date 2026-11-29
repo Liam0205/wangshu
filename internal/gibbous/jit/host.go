@@ -509,30 +509,24 @@ type P4HostState interface {
 	// names the callee from that CALL.
 	ExecuteCalleeFromInlineFrame(base int32, pc int32, callA int32, callArgCount int32, nresults int32) int32
 
-	// ExecutePlainCallInlineFrame is the PJ10 native CALL variant of
-	// ExecuteCalleeFromInlineFrame — same shape (mmap segment builds
-	// the callee CI slot + increments ciDepth, then exits via
-	// HelperExecutePlainCall; helper drives executeFrom + rebalances
-	// ciDepth for the segment-side PopFrame), differing only in the
-	// caller-side arg convention:
+	// ExecutePlainCallInlineFrame makes the call of a plain CALL whose
+	// segment passed the fast-path guard (R(callA) is a Lua closure with
+	// the proto the call site's inline cache holds) and exited via
+	// HelperExecutePlainCall. The segment writes no CallInfo and leaves
+	// ciDepth alone: the helper reads the callee from R(callA), enters
+	// it (its compiled code when it has some, the interpreter otherwise)
+	// and returns with ciDepth where the caller expects it.
 	//
-	//   - SELF variant assumes callArgCount = user-arg count and the
-	//     helper computes nargs = 1 + callArgCount (self is implicit).
-	//   - plain-CALL variant takes nargs directly (matches CALL.B - 1;
-	//     B=1 → 0 args, B=N → N-1 args). No implicit self.
-	//
-	// The helper interprets the segment-written CI slot as-is: word3
-	// carries the callee closure GCRef, word0 carries base|funcIdx,
-	// word2 carries protoID|nresults. Zero raises are propagated back
-	// to Run's Go-side error path via jitCtx.exitReason.
+	// Unlike ExecuteCalleeFromInlineFrame, whose callArgCount excludes
+	// the implicit self, nargs is taken directly (CALL.B - 1; B=1 → 0
+	// args, B=N → N-1 args).
 	//
 	// Params:
 	//
 	//   - base:  jitCtx.valueStackBase (caller frame R(0) byte offset).
 	//   - pc:    the CALL's pc; stored as the caller's ci.pc = pc+1 before the callee runs, as
 	//     CallBaseline does, so a traceback inside the callee has the caller's line and callee name.
-	//   - callA: CALL.A field — R(callA) held the closure that the
-	//     segment reflected into CI[depth].cl.
+	//   - callA: CALL.A field — R(callA) holds the callee closure.
 	//   - nargs: CALL.B - 1 (0..255).
 	//   - nresults: CALL.C - 1 (-1 for multret, but the segment guard
 	//     rejects multret in the Spike 2 minimal form).
@@ -573,8 +567,11 @@ type P4HostState interface {
 	// reason dispatcher just before host.CallBaseline to populate the
 	// per-CALL-site inline cache (issue #50 Spike 1). The observation
 	// snapshots the callee before CallBaseline overwrites R(A) with
-	// return values, so callers can populate the IC after the call
-	// succeeds without a second reg read.
+	// return values, so the dispatcher can populate the IC after the
+	// call succeeds without a second reg read. A math-intrinsic
+	// observation is the exception: the dispatcher records it before
+	// the call, because the call can free the closure whose address the
+	// observation carries (issue #372).
 	//
 	// The returned uint64 packs:
 	//

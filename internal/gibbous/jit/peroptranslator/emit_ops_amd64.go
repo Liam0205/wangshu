@@ -2970,7 +2970,7 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	// HelperExecutePlainCall (issue #50 Spike 2 step 4b).
 	//
 	// Spike 2 keeps frame management fully Go-side: the segment only
-	// guards (R(A) tag + IC protoID + Flags/NumParams) then exits via
+	// guards (R(A) tag + not a host closure + IC protoID + Flags/NumParams) then exits via
 	// HelperExecutePlainCall. The Go helper reads R(callA) directly
 	// (th.cur is still the caller frame — the segment did NOT push a
 	// CI slot or bump ciDepth) and runs enterLuaFrame + executeFrom,
@@ -2997,7 +2997,7 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	emitExitReason(cb, jit.HelperExecutePlainCall, pc, int32(a), nargs, nresults)
 
 	// After the fast-body exit-reason RET, emit the slow-path
-	// HelperCall exit-reason. Guard failures (jne1..jne4) branch here;
+	// HelperCall exit-reason. Guard failures (jne1..jne4 and jnzHost) branch here;
 	// the fast body ends with a RET so control never falls through
 	// into this block except via a guard-fail jne.
 	slowPathPos := len(cb.bytes)
