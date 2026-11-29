@@ -4,6 +4,7 @@ package difftest
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -70,9 +71,8 @@ local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
 
 // TestTiered_CallbackAfterCompiledCall runs each kernel the four ways
 // TestTiered_ClearWhileTraversing does and requires them to agree with each other and with
-// lua5.1. The callee has a loop, so the default thresholds compile it as well. The kernel calls
-// it twice, which lets the number of entries into compiled code tell whether the kernel itself
-// was compiled, see callbackKernelEntries.
+// lua5.1. The kernel calls the callee twice, which lets the number of entries into compiled
+// code tell whether the kernel itself was compiled, see callbackKernelEntries.
 func TestTiered_CallbackAfterCompiledCall(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredCallbackAfterCallCases {
@@ -105,5 +105,50 @@ return s, tostring(z), p`
 					n, callbackKernelEntries)
 			}
 		})
+	}
+}
+
+// TestTiered_StackGrowsAfterCompiledCall is the other thing Go does with the top of the stack:
+// when a call needs a larger value stack, the slots below the top are copied to the new one
+// (issue #387). The kernel calls a compiled callee, fills thirty locals and then, in its last
+// call only, calls a function with 150 locals, which does not fit. With the callee's top still
+// in place the copy stopped below most of the kernel's locals. There is no callback here.
+func TestTiered_StackGrowsAfterCompiledCall(t *testing.T) {
+	names := make([]string, 150)
+	values := make([]string, 150)
+	for i := range names {
+		names[i] = fmt.Sprintf("v%d", i+1)
+		values[i] = "x"
+	}
+	warm := fmt.Sprintf(`
+local function work(x)
+  local s = 0
+  for i = 1, 20 do s = s + i * x end
+  return s
+end
+local function big(x)
+  local %s = %s
+  return v1 + v150
+end
+function K387G(b, grow)
+  local p = work(b) + work(b)
+  local l1, l2, l3, l4, l5, l6, l7, l8, l9, l10 = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+  local l11, l12, l13, l14, l15, l16, l17, l18, l19, l20 = 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+  local l21, l22, l23, l24, l25, l26, l27, l28, l29, l30 = 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+  local q = 0
+  if grow then q = big(b) end
+  return l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10
+    + l11 + l12 + l13 + l14 + l15 + l16 + l17 + l18 + l19 + l20
+    + l21 + l22 + l23 + l24 + l25 + l26 + l27 + l28 + l29 + l30, q, p
+end
+for i = 1, 4 do K387G(2, false) end`, strings.Join(names, ", "), strings.Join(values, ", "))
+	run := `
+local s, q, p
+for i = 1, 3 do s, q, p = K387G(2, i == 3) end
+return s, q, p`
+	tiered := runWarmThenForced(t, findOracle(), warm, run)
+	if n := tiered.GibbousEntries(); callbackKernelEntries != 0 && n != callbackKernelEntries {
+		t.Errorf("warm, then force-all entered compiled code %d times, want %d: the kernel was not compiled",
+			n, callbackKernelEntries)
 	}
 }
