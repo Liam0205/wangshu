@@ -584,8 +584,8 @@ func (st *State) Unm(base, pc, b, a int32) int32 {
 	return 0
 }
 
-// Len handles LEN (string length / table border / error on other types; reuses
-// the execute.go LEN section).
+// Len handles LEN (string length / table border / __len on anything else, or
+// the error when there is none; mirrors the execute.go LEN section).
 func (st *State) Len(base, pc, b, a int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
@@ -601,7 +601,16 @@ func (st *State) Len(base, pc, b, a int32) int32 {
 		setReg(th, ci, int(a), value.NumberValue(float64(border)))
 		return 0
 	default:
-		return st.raiseGibbous(st.errWithName(ci, "get length of", int(b), bv))
+		h := st.metaFieldOfValue(bv, "__len")
+		if h == value.Nil {
+			return st.raiseGibbous(st.errWithName(ci, "get length of", int(b), bv))
+		}
+		res, e := st.callMetaHandler(th, h, []value.Value{bv, value.Nil}, 1)
+		if e != nil {
+			return st.raiseGibbous(e)
+		}
+		setReg(th, ci, int(a), res)
+		return 0
 	}
 }
 
