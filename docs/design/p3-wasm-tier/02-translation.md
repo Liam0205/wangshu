@@ -410,7 +410,7 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 #### 3.2.5 LEN A B —— `R(A) := #R(B)`
 
 ```wat
-;; LEN A B —— string len / table border / 异类报错
+;; LEN A B —— string len / table border / 其他类型查 __len,没有才报错
 (local.set $vb (i64.load offset=8*B (local.get $base)))
 ;; tag = (vb >> 47) & 0xF —— NaN-box tag 提取(01 §3.1)
 (local.set $vt (i32.and
@@ -429,13 +429,13 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
       (local.set $r (f64.convert_i32_u (call $h_table_border (local.get $vb))))
       (i64.store offset=8*A (local.get $base) (i64.reinterpret_f64 (local.get $r)))
       (br $done)))
-  ;; default:报错
+  ;; default:查 __len,有就调用,没有才报错(实现里整条指令都交给 h_len)
   (local.set $st (call $h_err_len (local.get $base) (i32.const PC) (i32.const B)))
   (br $err))
 ```
 
 - LEN 不带 IC(02 §1.2 注 2),三分支按 NaN-box tag 直接拣选。
-- 与解释器同构(execute.go 182-193 行):TagString → `object.StringLen`、TagTable → `st.rawBorder`、default → 报错。Wasm 侧三个 case 通过助手回 Go 完成具体计算,helper 实现直接复用 execute.go 中同样的代码。
+- 与解释器同构(execute.go 的 LEN 一段):TagString → `object.StringLen`、TagTable → `st.rawBorder`、default → 查 `__len`,有就以 `(操作数, nil)` 调用,没有才报错([P1 07 §7](../p1-interpreter/07-metatables-metamethods.md))。Wasm 侧三个 case 通过助手回 Go 完成具体计算,helper 实现直接复用 execute.go 中同样的代码。
 - **为什么 string_len / table_border 走助手而不内联**:string 长度需要读 arena 内的 string header(`StringLen` 实现细节),table border 需要在 array 段做二分查找——这两个的 Wasm 内联翻译过于复杂(且边角较多),走助手更稳。spike 验证 helper 跨层 < 50ns 后基本无收益空间。
 
 #### 3.2.6 CONCAT A B C —— `R(A) := R(B) .. ... .. R(C)`(右结合)
@@ -531,7 +531,7 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
     (if (i64.eq (local.get $vb) (local.get $vc))
       (then (local.set $vt (i32.const 1)))
       (else
-        ;; raw 不等 → 可能 __eq(仅两 table 且元方法同一函数,5.1 语义)
+        ;; raw 不等 → 可能 __eq(两张表或两个 userdata 才查,处理器按 5.1 的规则取)
         (local.set $st (call $h_eq
                               (local.get $base) (i32.const PC)
                               (i32.const B) (i32.const C)))
@@ -544,7 +544,7 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 ```
 
 - EQ 的双 number 必须用 `f64.eq` 而非 `i64.eq`:NaN-box 把 canonical NaN 编成固定 bit pattern,`i64.eq` 会判 `NaN == NaN` 为 true(bit 相等),但 IEEE 语义 `NaN ≠ NaN`;且 `+0` 与 `-0` 的 bit pattern 不同但 `+0 == -0`。`f64.eq` 正确处理两者。这是 execute.go 592-598 行 `rawEqual` 的「数字先走浮点比较」注释的 Wasm 对应。
-- 非双 number 时,`i64.eq`(raw bit 相等)处理同 GCRef / 同 bool / 同 nil(因为这些 NaN-box u64 相等当且仅当语义相等),raw 不等再走 `__eq` 助手(仅两 table 且元方法同一函数,execute.go 517-527 行)。
+- 非双 number 时,`i64.eq`(raw bit 相等)处理同 GCRef / 同 bool / 同 nil(因为这些 NaN-box u64 相等当且仅当语义相等),raw 不等再走 `__eq` 助手(两张表或两个 userdata 才查;处理器怎么取、不要求是函数,见 [P1 07 §9.1](../p1-interpreter/07-metatables-metamethods.md))。
 - EQ 不带 IC(02 §1.2 注 1),所以无 numHits 记录。
 - 与解释器同构(execute.go 212-249 行 EQ 分支 + doCompare 511-528 行):双 number → f64.eq;否则 rawEqual + __eq 助手。**注意**:execute.go 的 EQ 也走 doCompare(212 行的 case 含 EQ),但快路径只对 LT/LE 内联;P3 把 EQ 的双 number 也内联(因为 f64.eq 是单指令),这不改变语义只是更紧凑——同构仍成立(双 number 的 f64.eq 结果与 doCompare 的 rawEqual 对双 number 走 `AsNumber(a)==AsNumber(b)` 完全一致)。
 

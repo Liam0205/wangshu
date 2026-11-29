@@ -1910,18 +1910,19 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 文件句柄上的 `__lt`、`__le`（含没有 `__le` 时用 `__lt`）、`__add`、`__concat`、`__unm`、`__call` 也相同。
 
 **验证。** `test/difftest` 的 `TestDiff_MetamethodLookup`（每种构建）四十六个内核与 `lua5.1` 比较：三十四个 `==` / `~=`（十四个是处理器不会被调用的操作数组合，例如两个数字、同一张表、表和别的类型、只有一边有元表；
-二十个是两张带元表的表或者两个 userdata，包括处理器是带 `__call` 的表、数字、`false`，同一张元表里放 NaN，两张元表各放 NaN、各放 `0` 和 `-0`）、四个算术、八个取长度。
+二十个是两张带元表的表或者两个 userdata，包括处理器是带 `__call` 的表、数字、`false`，同一张元表里放 NaN，两张元表各放 NaN、一张放 `0` 一张放运行时算出来的 `-0`）、四个算术、八个取长度。
 `TestTiered_MetamethodLookup`（P3、P4）用同一批内核按四种升层方式执行。把 `execute.go`、`meta.go`、`gibbous_host.go` 三个文件换回修改前的内容（`go test -overlay`），
 默认构建下十五个内核与官方不同（八个 `==`、两个算术、五个取长度），P3、P4 构建下也是这十五个，各种升层方式都与解释器一样错。
 
-**变异**（默认构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
+**变异**（默认构建，`./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`；P3、P4 构建下再加上 `./internal/gibbous/jit/peroptranslator/`，这个包在默认构建下没有文件。每行改一处，经 `go test -overlay` 施加）：
 
 | 改法 | 失败的测试 |
 |---|---|
 | `eqHandler` 不处理两个 userdata | `TestDiff_MetamethodLookup` 两段（userdata 的 `__eq` 是函数、是数字） |
 | `eqHandler` 不处理两张表 | `TestDiff_MetamethodLookup` 十二段、`TestDiff_FeatureProbes`（`probe_meta_eq`）、`TestDiff_RandomScripts` |
 | 两张元表是同一张时仍然比较两个处理器 | `TestDiff_MetamethodLookup` 一段（同一张元表里放 NaN） |
-| 两个处理器按位比较，不按 rawequal | `TestDiff_MetamethodLookup` 一段（两张元表各放 NaN） |
+| 两个处理器按位比较，不按 rawequal | `TestDiff_MetamethodLookup` 两段（两张元表各放 NaN；一张放 `0` 一张放 `-0`） |
+| 两个处理器按位比较，只把 NaN 另外算作不相等 | `TestDiff_MetamethodLookup` 一段（一张放 `0` 一张放 `-0`） |
 | 不比较两个处理器，第二个不是 nil 就用第一个 | `TestDiff_MetamethodLookup` 两段（两个不同的函数、两张元表各放 NaN）、`TestDiff_FeatureProbes`（`probe_meta_eq_different_mt`） |
 | 不看第二个操作数的元表 | `TestDiff_MetamethodLookup` 三段（上一行的两段，加上只有第一张表有元表）、`TestDiff_FeatureProbes`（同上） |
 | 处理器不是函数就当成没有 | `TestDiff_MetamethodLookup` 七段 |
@@ -1932,7 +1933,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 | 解释器的 LEN 把操作数传两次 | `TestDiff_MetamethodLookup` 一段（处理器检查第二个实参是 nil） |
 | 解释器的 LEN 只传一个实参 | `TestDiff_MetamethodLookup` 一段（处理器检查实参个数是 2） |
 
-同样十三行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第五、第六行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败，第二行还使 `TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 失败。
+同样十四行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第六、第七行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败，第二行还使 `TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 失败。
 宿主助手 `Len`（升层代码取长度经过它，默认构建里没有调用者）的两种改法只在 P3、P4 构建下有测试失败：不查 `__len` 时 `TestTiered_MetamethodLookup` 五段，只传一个实参时一段。
 解释器的 LEN 调用处理器之后有三行重新取当前帧、原型和指令数组，去掉它们没有测试失败，是等价的改法：`currentCI` 总是返回同一个地址，处理器返回之后当前帧还是原来那个函数的帧；
 留着是为了与旁边 `UNM`、算术的写法一致。

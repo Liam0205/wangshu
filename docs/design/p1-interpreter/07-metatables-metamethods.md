@@ -210,9 +210,9 @@ const (
 | `__unm` | `UNM` 非 number | `(a, a)`(5.1 传两次同操作数,见 §6) | 1 值 | ✅ | `unmMeta`(§6) |
 | `__concat` | `CONCAT` 含非 string/number | `(a,b)` | 1 值 | ✅ | `concatMeta`(§7 之前的 §8) |
 | `__len` | `LEN` 且操作数是 **userdata** | `(a, nil)`(5.1 按二元接口传参,第二个是 nil,见 §7) | 1 值 | ✅(**仅 userdata**) | `lenMeta`(§7) |
-| `__eq` | `EQ` 且同为 table 或同为 userdata 且 rawequal 假 | `(a,b)` | 真值 | ✅ | `equalMeta`(§10) |
-| `__lt` | `LT` 快路径失败 | `(a,b)` | 真值 | ✅ | `lessThan`(§10) |
-| `__le` | `LE` 快路径失败 | `(a,b)`(无 `__le` 回退 `__lt`,见 §10) | 真值 | ✅(**有 `__lt` 回退**) | `lessEqual`(§10) |
+| `__eq` | `EQ` 且同为 table 或同为 userdata 且 rawequal 假 | `(a,b)` | 真值 | ✅ | `equalMeta`(§9.1) |
+| `__lt` | `LT` 快路径失败 | `(a,b)` | 真值 | ✅ | `lessThan`(§9.2) |
+| `__le` | `LE` 快路径失败 | `(a,b)`(无 `__le` 回退 `__lt`,见 §9.3) | 真值 | ✅(**有 `__lt` 回退**) | `lessEqual`(§9.3) |
 | `__call` | `CALL`/`TAILCALL` callee 不可调用 | `(callee, args...)` | callee 的返回 | ✅ | `callMeta`(§11) |
 | `__tostring` | `tostring(v)` / `print` | `(v)` | string | ✅(stdlib) | §12 |
 | `__metatable` | `getmetatable`/`setmetatable` | —(字段,非调用) | — | ✅ | §1.3 |
