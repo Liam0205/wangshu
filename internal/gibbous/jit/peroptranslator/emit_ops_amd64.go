@@ -458,15 +458,16 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 	// Fast path: inline numeric compare via UCOMISd. Supports LT/LE
 	// with reg-reg, reg-K, K-reg, K-K where the K operand is numeric.
 	// Reg operands get IsNumber guards that fall back to the exit tail.
-	// EQ inline uses raw 64-bit bit comparison (Lua rawequal for
-	// primitives; skips __eq metamethod, safe for numeric-only Protos).
+	// EQ inline uses raw 64-bit bit comparison (Lua rawequal); two
+	// registers whose bits differ and that may have an __eq to run take
+	// the exit tail (see inlineRawEq).
 	if op == bytecode.LT || op == bytecode.LE {
 		if inlineNumericCompare(cb, op, pc, a, b, c, succExec, succSkip) {
 			return
 		}
 	}
 	if op == bytecode.EQ {
-		if inlineRawEq(cb, a, b, c, succExec, succSkip) {
+		if inlineRawEq(cb, pc, a, b, c, succExec, succSkip) {
 			return
 		}
 	}
@@ -478,9 +479,16 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 // (number/nil/bool), bit-equal is correct. For GCRef types (table,
 // userdata, string, function, thread) bit-equal reflects pointer
 // identity; Lua 5.1 == on strings uses interning so ptr-equal ↔
-// string-equal; other GCRefs are always ptr-equal by design. __eq
-// metamethod is skipped — safe for numeric-only Protos (the current
-// gate's use case).
+// string-equal; other GCRefs are always ptr-equal by design.
+//
+// Differing bits are not the last word for two tables or two userdata:
+// lua5.1 then looks for __eq (luaV_equalval). A constant operand is
+// never one of those, so only the register-register form carries the
+// extra check: when both operands are tables, or both userdata, and
+// the first one has a metatable, the compare leaves through
+// emitCompareExitTail and host.Compare decides. The first operand
+// having no metatable settles it inline (get_compTM gives up there),
+// so identity tests on plain tables stay in the segment.
 //
 // Two IEEE exceptions break the raw-bit rule for numbers (issue #103):
 //
@@ -503,7 +511,7 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 //
 // For K operands the 64-bit imm is baked; for reg it's from [rbx+X*8].
 // Returns false if any K operand is out of range (caller falls back).
-func inlineRawEq(cb *codeBuf, a uint8, b, c int, succExec, succSkip int) bool {
+func inlineRawEq(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip int) bool {
 	needNaN := true  // equal bits could be canonNaN
 	needZero := true // differing bits could be a +/-0 pair
 	for _, rk := range [2]int{b, c} {
@@ -601,9 +609,70 @@ func inlineRawEq(cb *codeBuf, a uint8, b, c int, succExec, succSkip int) bool {
 		cb.emit([]byte{0x0F, 0x84, 0x00, 0x00, 0x00, 0x00}) // je condTrue
 		cb.addFixup(cb.pos()-4, cb.pos(), condTrue)
 	}
+	if b < 256 && c < 256 {
+		emitEqMetamethodCheck(cb, pc, a, b, c, succExec, succSkip, condFalse)
+		return true
+	}
 	cb.emit([]byte{0xE9, 0x00, 0x00, 0x00, 0x00}) // jmp condFalse
 	cb.addFixup(cb.pos()-4, cb.pos(), condFalse)
 	return true
+}
+
+// emitEqMetamethodCheck finishes the differing-bits path of a
+// register-register EQ. RAX holds R(B); the operands are known not to
+// be raw-equal. It jumps to condFalse unless both operands are tables,
+// or both userdata, and R(B) has a metatable; in that case it emits the
+// HelperCompareSlow exit tail, whose host.Compare looks __eq up and
+// calls it.
+//
+//	mov rdx, TagTable<<48
+//	cmp rax, rdx
+//	jb  condFalse                  ; number, nil, boolean, light userdata, string
+//	mov rcx, [rbx + C*8]
+//	xor rcx, rax
+//	shr rcx, 48
+//	jnz condFalse                  ; the two tags differ
+//	bt  rax, 48
+//	jc  condFalse                  ; function or thread (odd tags)
+//	mov rdx, payloadMask
+//	and rax, rdx
+//	add rax, [r15 + arenaBaseOff]  ; rax = address of R(B)'s object
+//	test dword [rax], objectHasMetaHeaderBit
+//	jz  condFalse                  ; no metatable, so no __eq
+//	<exit tail>
+func emitEqMetamethodCheck(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip, condFalse int) {
+	jccToCondFalse := func(cc byte) {
+		cb.emit([]byte{0x0F, cc, 0x00, 0x00, 0x00, 0x00})
+		cb.addFixup(cb.pos()-4, cb.pos(), condFalse)
+	}
+	cb.emit(jitamd64.EmitMovRdxImm64(nil, uint64(value.TagTable)<<48))
+	cb.emit([]byte{0x48, 0x39, 0xD0}) // cmp rax, rdx
+	jccToCondFalse(0x82)              // jb
+	{
+		// mov rcx, [rbx + C*8]  (48 8B 8B disp32)
+		disp := int32(c) * 8
+		cb.emit([]byte{0x48, 0x8B, 0x8B,
+			byte(disp), byte(disp >> 8), byte(disp >> 16), byte(disp >> 24)})
+	}
+	cb.emit([]byte{0x48, 0x31, 0xC1})             // xor rcx, rax
+	cb.emit([]byte{0x48, 0xC1, 0xE9, 0x30})       // shr rcx, 48
+	jccToCondFalse(0x85)                          // jnz
+	cb.emit([]byte{0x48, 0x0F, 0xBA, 0xE0, 0x30}) // bt rax, 48
+	jccToCondFalse(0x82)                          // jc
+	cb.emit(jitamd64.EmitMovRdxImm64(nil, 0x0000_FFFF_FFFF_FFFF))
+	cb.emit([]byte{0x48, 0x21, 0xD0}) // and rax, rdx
+	{
+		// add rax, [r15 + arenaBaseOff]  (49 03 87 disp32)
+		off := int32(jit.JITContextArenaBaseOffset)
+		cb.emit([]byte{0x49, 0x03, 0x87,
+			byte(uint32(off)), byte(uint32(off) >> 8), byte(uint32(off) >> 16), byte(uint32(off) >> 24)})
+	}
+	// test dword [rax], objectHasMetaHeaderBit  (F7 00 imm32)
+	cb.emit([]byte{0xF7, 0x00,
+		byte(objectHasMetaHeaderBit & 0xFF), byte(objectHasMetaHeaderBit >> 8 & 0xFF),
+		byte(objectHasMetaHeaderBit >> 16 & 0xFF), byte(objectHasMetaHeaderBit >> 24 & 0xFF)})
+	jccToCondFalse(0x84) // jz
+	emitCompareExitTail(cb, bytecode.EQ, pc, a, b, c, succExec, succSkip)
 }
 
 // shim path.
