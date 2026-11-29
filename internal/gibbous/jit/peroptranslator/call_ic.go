@@ -121,6 +121,14 @@ const callICIntrinsicIDByteOffset = 7
 // package object by TestClosureHostHeaderBit.
 const closureHostHeaderBit = 0x1000
 
+// objectHasMetaHeaderBit is the bit of a table's or a userdata's header word
+// (its low 32 bits) that is set while the object has a metatable: flag bit 0
+// of the header's flags field, the same position for both types. The inline
+// EQ uses it to tell whether two operands that are not the same object can
+// have an __eq to run. Checked against package object by
+// TestObjectHasMetaHeaderBit.
+const objectHasMetaHeaderBit = 0x1000
+
 // callICIntrinsicValByteOffset is the byte offset of IntrinsicCalleeVal
 // (offset 24, after CalleeSegAddr). The intrinsic fast path loads it for
 // the callee-identity guard (issue #77).
