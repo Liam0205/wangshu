@@ -1591,7 +1591,7 @@ M 不超过 1000 的五行都不比修改前慢。每张表各有一张元表时
   四个内核分别在升层代码里往弱值表存运行时拼出来的字符串、数弱键表里回收之后剩下的条目、经内联缓存读弱值表的两个字段、设置和去掉两张表共用的元表的 `__mode`，
   每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」四种方式执行，互相比较并与 `lua5.1` 比较，
   并要求预热后强制升层的那一遍进入升层代码的次数等于内核被调用的次数减一。把这个测试文件放到修改前的代码（`ffefb09`）上，四段在 P3、P4 上都失败。
-  `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用与 `lua5.1` 比较（差分 fuzz 的 prelude 把 `collectgarbage` 换成了桩，看不到它），
+  `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的七种调用和「后面什么都不跟」的对照与 `lua5.1` 比较（差分 fuzz 的 prelude 把 `collectgarbage` 换成了桩，看不到它），
   `TestTiered_GCStopEndedByCollectOrStep` 在 P3 / P4 下让分配的循环在升层代码里执行，并断言进入了升层代码。
   原来固定 #348 差异的两个测试改成固定新的结果：`TestDiff_NextFromKeysHeldByWeakTables` 现在两边相同；`TestRemovedStringKeysOfWeakValuedTable`
   改名为 `TestRemovedStringKeysOfWeakTables`，加上了原来因为 #348 排除在外的 `"k"`、`"kv"` 两种模式。
