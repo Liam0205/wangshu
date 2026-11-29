@@ -954,12 +954,14 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
     例如 `1 or function … end`、`nil and function … end`，只是它每次都跳，闭包所在的块执行不到），或者后面紧跟一个 `while` / `repeat` 循环（循环的第一条指令是跳回的目标）。
     `emitBlockBody` 把块的最后一条指令当结束指令单独处理，所以前缀循环跳过伪指令之后要看一眼有没有越过最后一个字：越过了，这个块就没有自己的结束指令，
     直接发射到唯一后继的边（`emitFallthrough`）。
-  - **伪指令后面块还没结束**（合法，照常处理）：`while` / `repeat` 循环体的最后一条语句（后面是循环自己的 JMP 或 `until` 的条件），`while` 循环体以 `if` 语句结尾时那个分支的最后一条语句
+  - **伪指令后面块还没结束**（合法，照常处理）：伪指令后面的那条指令不是跳转目标。语句右边直接写闭包（`f = function … end`）时，下面这些位置属于这一类：
+    `while` / `repeat` 循环体的最后一条语句（后面是循环自己的 JMP 或 `until` 的条件），`while` 循环体以 `if` 语句结尾时那个分支的最后一条语句
     （跳过分支的 JMP 直接跳回循环开头，分支末尾接的是循环自己的 JMP），后面还有 `else` / `elseif` 的分支（后面是跳过其余分支的 JMP），
-    闭包赋给全局变量、表的字段或 upvalue（后面是 SETGLOBAL / SETTABLE / SETUPVAL），闭包捕获了所在块里声明的局部变量（后面是 CLOSE），
-    `and` / `or` 表达式里不在最后的闭包、整个表达式用作 `if` / `while` / `until` 的条件时最后的闭包（后面是 TEST 或 TESTSET），
+    闭包赋给全局变量、表的字段或 upvalue（后面是 SETGLOBAL / SETTABLE / SETUPVAL），闭包捕获了所在块里声明的局部变量（后面是 CLOSE）。
+    同样的位置上右边写成 `f or function … end` 时，短路跳转正好落在这条指令上，属于上一类。
+    另外还有 `and` / `or` 表达式里不在最后的闭包、整个表达式用作 `if` / `while` / `until` 的条件时最后的闭包（后面是 TEST 或 TESTSET），
     跳过闭包的短路里有一个来自比较式或 `not` 的闭包（`a < b and function … end`、`not a or function … end`：结果要补成布尔值，伪指令后面是跳过两条 LOADBOOL 的 JMP）。
-    左操作数是常量、并且结果是右操作数时（`false or function … end`、`true and function … end`）编译器不生成跳转，伪指令后面没有跳转目标。
+    表达式只有两个操作数、左边是常量、并且结果是右操作数时（`false or function … end`、`true and function … end`）编译器不生成跳转，伪指令后面没有跳转目标。
   - **边界落在伪指令中间或者 CLOSURE 与它的伪指令之间**（前端不会生成这样的跳转；`buildCFG` 自己也不能造出这样的边界）：下一个块会从数据开始。
     `buildCFG` 只对 C 不为 0 的 LOADBOOL（它跳过下一条指令）把后面两个字记成块的开头；C 为 0 的 LOADBOOL 是普通赋值，不结束基本块，
     否则 `local done = false` 后面紧跟一个闭包时，第二个字就是伪指令。另有两处检查挡住其余来源：`SupportsAllOpcodes` 遇到伪指令越过块尾的 CLOSURE 就拒绝整个函数，
