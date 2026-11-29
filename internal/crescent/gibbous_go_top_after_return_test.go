@@ -100,3 +100,104 @@ func TestSyncCurFromSeg_TakesTheTopFromItsWord(t *testing.T) {
 	}
 	th.setTop(0)
 }
+
+// TestSafepoint_FinalizerAfterReturnFast: the back-edge safepoint is a helper too, and a
+// collection it starts can call a finalizer written in Lua (issue #395). f calls work, which
+// returns in Wasm, fills sixteen locals and runs a loop that reaches Go only through the
+// safepoint of its back edge. Under the stress mode that safepoint collects, the userdata
+// registered below is dead, and its __gc handler runs there. Its frame goes where Go has the
+// top of the stack: with work's top that is in the middle of f's locals.
+//
+// The second handler recurses three hundred levels deep, which moves the value stack: the
+// safepoint then has to tell f that its registers are somewhere else, as the other helpers do
+// (issue #394). No script reaches either case yet, because nothing registers a finalizer
+// outside tests.
+func TestSafepoint_FinalizerAfterReturnFast(t *testing.T) {
+	for _, c := range []struct{ name, handler string }{
+		{"a_handler_with_a_frame_of_its_own", "shallow"},
+		{"a_handler_that_moves_the_value_stack", "deep"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := `
+local ran = 0
+local function rec(n)
+  if n == 0 then return 0 end
+  local a, b, c, d, e, f = 1, 2, 3, 4, 5, 6
+  return 1 + rec(n - 1)
+end
+local function shallow(u)
+  local a, b, c, d, e, f = 21, 22, 23, 24, 25, 26
+  ran = ran + a + b + c + d + e + f
+end
+local function deep(u) ran = ran + rec(300) end
+local function work(x) return x * 2 end
+local function f(b)
+  local p = work(b)
+  local l1, l2, l3, l4, l5, l6, l7, l8 = 1, 2, 3, 4, 5, 6, 7, 8
+  local l9, l10, l11, l12, l13, l14, l15, l16 = 9, 10, 11, 12, 13, 14, 15, 16
+  local i = 0
+  while i < 3 do i = i + 1 end
+  local m1, m2 = l1 + 100, l2 + 200
+  return l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10 + l11 + l12 + l13 + l14 + l15 + l16 + p + i + m1 + m2
+end
+local function g(b) return f(b) + 1000 end
+local function count() return ran end
+return g, f, work, count, ` + c.handler
+			st, mainCl := loadFn(t, src)
+			rets, err := st.Call(value.GCRefOf(mainCl), nil, 5)
+			if err != nil {
+				t.Fatalf("run main: %v", err)
+			}
+			gVal, fVal, workVal, countVal, handler := rets[0], rets[1], rets[2], rets[3], rets[4]
+			args := []value.Value{value.NumberValue(20)}
+			// 136 for the locals, 40 from work, 3 from the loop, 101 and 202, 1000 from g.
+			const want = 1482
+			got, e := st.Call(value.GCRefOf(gVal), args, 1)
+			if e != nil || value.AsNumber(got[0]) != want {
+				t.Fatalf("interpreted g(20) = %v, %v; want %d", got, e, want)
+			}
+			fPid := object.ClosureProtoID(st.arena, value.GCRefOf(fVal))
+			workPid := object.ClosureProtoID(st.arena, value.GCRefOf(workVal))
+			if !promoteProto(st, workPid) || !promoteProto(st, fPid) {
+				t.Fatal("f or work was not promoted")
+			}
+
+			// A dead userdata whose metatable, kept alive by a global, has the handler as __gc.
+			ud := object.AllocUserdata(st.arena, 8)
+			st.gc.LinkSweep(ud)
+			meta := st.allocTable(0, 8)
+			gcKey := value.MakeGC(value.TagString, st.gc.Intern([]byte("__gc")))
+			if e := st.tableSet(meta, gcKey, handler); e != nil {
+				t.Fatalf("set __gc: %v", e)
+			}
+			object.SetUserdataMeta(st.arena, ud, meta)
+			st.SetGlobal("meta395", value.MakeGC(value.TagTable, meta))
+			st.gc.RegisterFinalizer(ud)
+
+			st.SetGCStressMode(true)
+			beforeSafe, beforeInd := st.safepointCalls, st.indirectCalls
+			got, e = st.Call(value.GCRefOf(gVal), args, 1)
+			st.SetGCStressMode(false)
+			if e != nil {
+				t.Fatalf("g(20) with f and work promoted: %v", e)
+			}
+			if value.AsNumber(got[0]) != want {
+				t.Errorf("g(20) with f and work promoted = %v, want %d", value.AsNumber(got[0]), want)
+			}
+			if n := st.indirectCalls - beforeInd; n < 1 {
+				t.Errorf("f did not reach work through call_indirect (%d direct calls)", n)
+			}
+			if n := st.safepointCalls - beforeSafe; n < 1 {
+				t.Errorf("f's loop never went to the safepoint helper")
+			}
+			ranWant := float64(141)
+			if c.handler == "deep" {
+				ranWant = 300
+			}
+			ran, e := st.Call(value.GCRefOf(countVal), nil, 1)
+			if e != nil || value.AsNumber(ran[0]) != ranWant {
+				t.Errorf("the handler left %v, %v; want %v: it did not run exactly once", ran, e, ranWant)
+			}
+		})
+	}
+}
