@@ -10,9 +10,10 @@ import (
 )
 
 // TestTiered_GCStopEndedByCollectOrStep runs gcStopProbe with force-all on, so that the loop
-// that allocates runs as compiled code. Compiled code decides at a loop's back edge whether to
-// call the collector; P3 reads the collector's pending word for that, which has to follow the
-// end of a stop like the collector's own check does.
+// that allocates runs as compiled code. The collections it observes start in the helper that
+// allocates the loop's table, which asks the collector as the interpreter does. The pending word
+// that P3 reads at a loop's back edge is not what this test sees: internal/gc's
+// TestCollect_EndsAStopInTheGCPendingWord checks that word.
 func TestTiered_GCStopEndedByCollectOrStep(t *testing.T) {
 	prog, err := wangshu.Compile([]byte(gcStopProbe), "gcstop")
 	if err != nil {
