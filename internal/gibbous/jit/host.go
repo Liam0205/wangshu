@@ -472,56 +472,37 @@ type P4HostState interface {
 	// enterLuaFrame sets the callee frame top (top = base + MaxStack).
 	TopHostAddr() uintptr
 
-	// ExecuteCalleeFromInlineFrame is the Spike 1 Step C-1 helper API (per
-	// §9.20.7 real-wiring breakdown + §9.20.9 trampoline exit-resume
-	// protocol commit-2 interface + commit-5l signature fix: callA
-	// replaces retA, in the SELF + CALL form the method is at R(callA), and
-	// callA is the correct field for identifying the callee slot).
+	// ExecuteCalleeFromInlineFrame makes the call of a `t:m(...)` whose segment
+	// was compiled with frame inlining (the PJ5 SELF + CALL spec template,
+	// §9.20.9 exit-resume protocol).
 	//
-	// **Preconditions** (the caller mmap segment must guarantee):
-	//   - the mmap segment's BuildVoid0ArgSkeleton has finished writing the
-	//     CallInfo[depth] 5-word fields (word0 is a compile-time placeholder
-	//     0, ignored inside the helper which instead reads calleeCI.cl word3
-	//     to reverse-look-up the callee Proto; funcIdx is computed from
-	//     caller.base + callA)
-	//   - the mmap segment's EmitFrameInlineCIDepthInc has done ciDepth++
-	//   - the thread.cur field has not been updated by the mmap segment (a
-	//     Go-side cold field)
+	// **What the segment has done** when it asks:
+	//   - fetched the method into R(callA) and the receiver into R(callA+1),
+	//     and loaded the arguments after it;
+	//   - written a CallInfo at CI[depth] of which only word3 is filled (the
+	//     low 48 bits of R(callA)), and incremented the ciDepth mirror word;
+	//   - left thread.cur alone (a Go-side cold field).
 	//
-	// **Flow** (corresponding to the crescent.State implementation):
-	//   1. read CI[ciDepth-1].cl (the callee closure GCRef loaded by
-	//      BuildVoid0Arg LoadClosureGCRef)
-	//   2. reverse-look-up the callee Proto: object.ClosureProtoID(cl) →
-	//      st.protos[pid]
-	//   3. ciDepth-- to cancel the BuildVoid0Arg side effect
-	//   4. funcIdx = th.cur.base + callA (caller frame R(callA) = method slot)
-	//   5. nargs=1 + nresults=0 (the Spike 1 SELF + CALL 0-user-arg setter
-	//      form: SELF already wrote R(callA+1)=self, caller CALL.B=2 = 1
-	//      nargs (self only), enterLuaFrame expects nargs=1)
-	//   6. luaReentry++/enterLuaFrame/executeFrom/popCallInfo
-	//   7. on exit ciDepth++ to balance PopVoid0Arg (commit-5m syncs the Go
-	//      field ciDepth from the mirror at entry first, to avoid the mmap
-	//      CIDepthInc being out of sync with the Go field)
+	// The segment does not look at what the method is. R(callA) can hold a Lua
+	// function, a host function, a value with a __call metamethod, or
+	// something that cannot be called, and the helper must do what a CALL
+	// does for each of them.
+	//
+	// **Flow** (the crescent.State implementation):
+	//   1. take the segment's frame off again: ciDepth--, synced from the
+	//      mirror word first;
+	//   2. call R(callA) with nargs = 1 + callArgCount (self and the
+	//      arguments) and nresults results: a Lua function is entered here,
+	//      anything else goes the way of CallBaseline;
+	//   3. ciDepth++ on success, to balance the decrement the segment does
+	//      when it resumes (PopVoid0Arg).
 	//
 	// **Returns**: 0=OK (callee completed + return values landed in
 	// R(callA..callA+nresults-1)) / 1=ERR (state.pendingErr set, the Run
 	// dispatcher takes the error path).
 	//
-	// **commit-5l signature fix** (per PR review + self-check): the
-	// original retA was RETURN.A (always 0 in the setter form), which
-	// cannot correctly compute funcIdx; changed to callA which is CALL.A
-	// (the method slot position in the SELF + CALL form), aligned with the
-	// same semantics as host.CallBaseline.
-	//
-	// **commit-5p Spike 2 signature extension**: adds the callArgCount
-	// param, allowing the N-arg SELF + CALL form (callArgCount=0..7; inside
-	// the helper enterLuaFrame nargs = 1+callArgCount = self + N user args).
-	//
-	// **commit-5q Spike 4 signature extension**: adds the nresults param,
-	// allowing the multi-return form (callC=1 → 0-return setter / callC=2 →
-	// 1-return getter / callC=3..16 → N=2..15 return, dropping multi-ret;
-	// inside the helper enterLuaFrame sets nresults + the callee RETURN
-	// doReturn automatically lands R(callA..callA+nresults-1)).
+	// callA is CALL.A, the method's slot, as in host.CallBaseline. nresults is
+	// CALL.C - 1 (0 for a call statement).
 	//
 	// pc is the CALL's pc; the helper stores pc+1 as the caller's ci.pc before running the callee,
 	// as CallBaseline does, so a traceback taken inside the callee gives the caller's line and
