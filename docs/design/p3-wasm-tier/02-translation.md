@@ -330,6 +330,9 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 - IsNumber 的 NaN-box 实现:[../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §3.2 定 `IsNumber(v) ⇔ v < 0xFFF8_0000_0000_0000`(因为 NaN-box 把非 number 编入 0xFFF8 起的 NaN 高 bits),Wasm 侧用 `i64.lt_u` 直接对应。
 - `<load_RK_B>` 占位的处理:RK 在编译期已知是寄存器还是常量(02 §2.1 RK 标志位)——若是寄存器(B<256),发 `i64.load offset=8*B`;若是常量(B≥256),发 `i64.const <K[B-256].rawU64>`。这是「编译期消化 RK 解码」的优势。
 - `$h_arith` 助手签名:`func(base int32, pc int32, op int32, rkb int32, rkc int32, dst int32) int32`,返回 0=OK / 1=ERR。Go 侧实现就是 execute.go 的 `doArithSlow` 复用——参数包含 op 让一个助手覆盖 ADD/SUB/MUL/DIV/MOD/POW 六个 opcode,代码量小且一致性强。
+- 助手的第三种返回值（实现里有，上面的示意代码没有画）：能调用元方法的助手（算术、取负、连接、表读写、全局变量读写、方法查找）和循环跳回处的检查点助手，在它执行期间值栈搬了位置时返回 2 而不是 0。
+  `$base` 是线性内存里的字节地址，值栈搬到新的栈段之后它指向的是旧的栈段；Go 一侧在返回 2 之前把新的地址写进传递字，Wasm 一侧收到 2 时从传递字重新读 `$base`（`emitHelperStatus`）。
+  `$h_compare` 和 `$h_eq` 的返回值是打包的，用 bit2 表示同一件事。CALL 和 TFORLOOP 的助手把新的基址放在返回值里。来历见 [implementation-progress §19.2](./implementation-progress.md)。
 - 与解释器同构验证(execute.go 141-148 行 + doArith 410-438 行):
   - `value.IsNumber(b) && value.IsNumber(c)` 与 Wasm `i64.lt_u && i64.lt_u` 判定相同。
   - `setReg(... value.NumberValue(r))` ≡ Wasm 的 store + 显式 canonicalize。
