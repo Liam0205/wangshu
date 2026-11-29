@@ -51,7 +51,7 @@
 | M0 | 工程地基:go.mod/目录骨架/Makefile/.githooks 三件套/ci.yml/lint/oracle 校验脚本 | [engineering](../engineering.md) §6 | `make all`/`make hooks` 可跑;hooks 拦截生效;lint+test(-race)+fuzz-smoke 三 job 绿 |
 | M1 | `arena`:线性内存 + bump/freelist 分配器(backing 经 `newBacking()` 注入点) | 06 §1-§3 | 分配/对齐/扩容/偏移稳定性单测;grow 后旧 GCRef 全部有效 |
 | M2 | `value`:NaN-box 编解码 + canonicalize | 01 §3 | round-trip 全类型单测;负 NaN 注入后恒规范;`IsNumber`/`IsCollectable` 边界值表 |
-| M3 | `object`:六类对象布局读写 helper(含 Table gen / Upvalue nextOpen / WeakMode) | 01 §4-§5 | 手动分配下逐字段读写单测;布局字数与 06 §1.3 公式一致 |
+| M3 | `object`:六类对象布局读写 helper(含 Table gen / Upvalue nextOpen) | 01 §4-§5 | 手动分配下逐字段读写单测;布局字数与 06 §1.3 公式一致 |
 | M4 | `bytecode`:opcode 枚举、编解码、Proto、int2fb、上限常量 | 02 | 编解码 round-trip;§8 示例字节码手工核对 |
 | M5 | `gc`:STW mark-sweep + shadow stack + string intern(JSHash)+ pacing | 06 §4-§9 | 高频 GC 模式下对象图压力单测;intern 表弱可达语义;JSHash 与官方哈希值差分测试样本 |
 | M6 | `frontend/token`+`lex` | 03 | 全 token 种类单测;错误目录措辞;行号(四种换行)边界 |

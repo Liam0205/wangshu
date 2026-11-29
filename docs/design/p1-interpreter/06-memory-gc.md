@@ -582,12 +582,12 @@ func (c *Collector) collect() {              // STW full GC,一趟跑完
     c.markRoots()                            // §5.1:枚举 R1..R9 入 gray
     c.markAll()                              // §5.3:gray stack 跑空,存活全黑;弱表弱侧不标记并登记 weakList(§8.4)
     c.separateFinalizers()                   // §10:把待终结 userdata 从死白中分出,标记其可达图(复活)
-    c.clearWeakTables()                      // §8.4:遍历 weakList,先把弱侧的字符串标活,再移除弱侧已死的 entry(承 07 §13 弱表语义)
+    c.clearWeakTables()                      // §8.4:遍历 weakList,移除弱侧已死的 entry;弱侧的字符串标活,不移除(承 07 §13 弱表语义)
     c.clearDeadKeys()                        // §8.4:遍历 deadKeyList,替换已删除节点里对象已死的键
     c.sweep()                                // §8.1:回收死白,存活翻当前白,flipWhite
     c.runFinalizers()                        // §10:在安全点逐个调 __gc(创建逆序)
     c.updatePacing()                         // §8.3:据本轮存活量设下次触发阈值
-    c.stopped = false                        // collectgarbage("stop") 到此为止，见下面 MaybeCollect 之后的说明
+    c.stopped = false                        // collectgarbage("stop") 到此为止,见下面 MaybeCollect 之后的说明
 }
 ```
 
@@ -613,11 +613,20 @@ func (c *Collector) MaybeCollect() {
 官方没有「停止」这个状态：`lua_gc(L, LUA_GCSTOP)` 只是把 `GCthreshold` 设成最大值，一轮回收结束时 `setthreshold` 把它重新算成正常值，
 `LUA_GCSTEP` 也先改写它，所以官方的 `collectgarbage()` 和 `collectgarbage("step")` 之后自动回收就恢复了，宿主调 `lua_gc(L, LUA_GCCOLLECT, 0)` 也一样。
 `setpause`、`setstepmul`、`count` 不碰阈值，两边都保持停止。`test/difftest` 的 `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用
-逐个与 `lua5.1` 比较，`TestTiered_GCStopEndedByCollectOrStep` 让分配的循环在 P3 / P4 的升层代码里执行（P3 的循环在跳回开头时读 gcPending 标志字，
-不调 `MaybeCollect`，这个字要跟着 `stopped` 变），`test/api` 的 `TestCollect_EndsAScriptsStop` 断言宿主的 `Collect()`。
-`restart` 之后官方把阈值设成当前总量，下一次分配检查就开始一轮回收；望舒只清标志，按原来的阈值继续。这只是回收时机的差别。
-实测（`stop`、放一个只被弱表引用的对象、`restart`，再分配 n 个小表，看这个对象还在不在）：没有别的存活数据时两边都是 n = 50 时还在、n = 500 时已经回收；
-另有 5 万个存活的小表时，官方 n = 5000 时还在、n = 50000 时已经回收，望舒 n = 50000 时还在、n = 500000 时已经回收。
+逐个与 `lua5.1` 比较，`TestTiered_GCStopEndedByCollectOrStep` 让分配的循环在 P3 / P4 的升层代码里执行，`test/api` 的 `TestCollect_EndsAScriptsStop` 断言宿主的 `Collect()`。
+P3 的循环在跳回开头时不调 `MaybeCollect`，读的是 gcPending 标志字，这个字要跟着 `stopped` 变；断言它的是 `internal/gc` 的 `TestCollect_EndsAStopInTheGCPendingWord`。
+上面两个升层测试看不到这个字：它们的循环每一圈都建表，建表的助手自己调 `MaybeCollect`，回收是从那里发起的。
+`restart` 之后官方把阈值设成当前总量，下一次分配检查就开始一轮回收；望舒只清标志，按原来的阈值继续。这只是回收时机的差别，谁先谁后取决于 `stop` 之前阈值还剩多少。
+实测（每个进程量一次：先建存活数据，`stop`，放一个只被弱表引用的对象，`restart`，再分配 n 个小表，看这个对象还在不在）：
+
+| `stop` 之前 | 存活数据 | 官方 | 望舒 |
+|---|---|---|---|
+| 先做一次完整回收 | 没有 | n = 50 还在，n = 500 已回收 | 同官方 |
+| 先做一次完整回收 | 5 万个小表 | n = 5000 还在，n = 50000 已回收 | n = 50000 还在，n = 500000 已回收 |
+| 不做 | 没有 | n = 5 还在，n = 50 已回收 | 同官方 |
+| 不做 | 5 万个小表 | n = 5000 还在，n = 50000 已回收 | 同官方 |
+
+刚做过完整回收时望舒的阈值是存活量的两倍，要再分配这么多才回收，所以第二行比官方晚；没有刚做过回收时，建存活数据期间攒下的分配量已经接近阈值，两边差不多。
 
 ### 8.3 GC pacing / 触发阈值(分配量驱动)
 
@@ -666,21 +675,22 @@ type Collector struct {
    读的办法：gc 包不能用 crescent 的表查找，`object.TableGetStr` 是放在 object 包里的按字符串键的原始查找（从键的主位置沿冲突链比较键的位模式，不分配）。
    键 `"__mode"` 的字符串对象每轮回收开始时在驻留表里找一次（`findInterned`，不创建）；找不到说明整个 State 里没有这个字符串，也就没有哪个元表有这个字段，
    所有表直接按强表处理。找得到时，每个元表查过一次之后，结果记在一个按元表地址直接映射的 256 项缓存里（每轮回收清空），
-   因为带元表的对象很多时不同的元表通常很少。实测两种堆（State 里都另有一张弱表，所以每个元表都要查）：30 万个存活的表轮流用 8 个元表时，
-   一次完整回收的耗时修改前后相同（11.5 ms）；20 万个存活的表各有一张自己的元表时，缓存起不了作用，从 18.7 ms 变成 19.8 ms。`TestWeakMode_*`（`internal/crescent`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
+   因为带元表的对象很多时不同的元表通常很少。不同的元表超过 256 个时缓存会互相顶掉，每张带元表的表多一次查找；
+   量过的三种堆和耗时在 [implementation-progress](./implementation-progress.md) 的 2026-11-29 一节。`TestWeakMode_*`（`internal/crescent`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
 2. **clearWeakTables 阶段**(§8.2 主流程,位于 separateFinalizers 之后、sweep 之前):遍历 `weakList`,对每表遍历全部 entry,移除「弱侧对象为本轮死白」的 entry(key 或 val 是 collectable 且 `colorOf == deadWhite()`;字符串不在此列,见本点末尾)。移除即把值置 Nil(数组槽置 Nil;node 只清 val,key 和 next 保留,节点成为已删除状态,并在 word2 的第 32 位记下「值是回收器清掉的」,[01](./01-value-object-model.md) §5.2),**不**触发 rehash(GC 内不分配)。键本身指向本轮死白对象时,把键换成 `object.DeadKey`(这种节点第 32 位不置位:`SetNode` 写键时把高 32 位清掉,`DeadKey` 不可回收,标记时不看这一位;置位的只是键还活着、值被清掉的节点)。该表的哈希部分有条目被清或有键被替换时 `BumpGen` 一次(只清了数组槽时不 bump,与 `rawSet` 在数组部分赋 nil 一样;数组部分的内联消费者各自检查槽位的值)。
    保留键是为了让正停在这个条目上的遍历能继续：`for k, v in pairs(weak) do ... collectgarbage() end` 里，回收清掉了当前条目的值，
    下一步 `next(weak, k)` 仍然要能找到 `k`。官方的 `cleartable` 清值之后用 `removeentry` 把可回收的键改成 `LUA_TDEADKEY`，键指向的对象还活着也一样；
    它的 `next` 按地址认得 dead key，遍历同样可以继续。望舒只在键指向的对象已死时才替换键，由此带来的差异见第 3 点末尾。
-   **字符串从不被清掉**（07 §13.1）。mark 阶段没有标记弱侧，所以只被弱表的弱侧引用的字符串这时还是死白；`clearWeakTables` 在清任何条目之前，
-   先对 `weakList` 里的全部表走一遍（`markWeakStrings`），照官方 `cleartable` 的判断 `iscleared(key) || iscleared(value)` 把字符串标活：
-   每个有值条目的键是字符串就标活；键没有死，再看值，值是字符串也标活。键是已死的对象时不看值，这个条目反正要清掉，它的字符串值不因此存活。
-   字符串没有子对象，直接改颜色即可。标活和清条目分成两遍，是为了让结果与表的先后顺序无关：别的表（或者同一张表）里可能有一个
-   回收器以前清掉的条目，它的节点还拿这个字符串当键、又不让它存活（第 3 点），这个节点要等所有弱表都标完才能判断键死没死；
+   **字符串从不被清掉**（07 §13.1）。mark 阶段没有标记弱侧，所以只被弱表的弱侧引用的字符串这时还是死白；`clearWeakTables` 判断一个条目时
+   照官方 `cleartable` 的 `iscleared(key) || iscleared(value)` 走（`deadOnWeakSide`）：弱侧的键是字符串就标活、不算死；键没有死，再看弱侧的值，
+   值是字符串也标活。键是已死的对象时不看值，这个条目反正要清掉，它的字符串值不因此存活。字符串没有子对象，直接改颜色即可。
+   标活是边清边做的，一张表只走一遍，所以一个字符串活没活要等全部弱表走完才定。只有一种节点的处理依赖这个最终结果：
+   回收器以前清掉的条目留下的节点，它还拿一个字符串当键、又不让它存活（第 3 点）。走到这种节点而它的字符串键还没被标活时，先不动它，
+   把表记下来，全部弱表走完之后再回来把仍然死白的键换成 `object.DeadKey`（`clearDeadStringKeys`）；这样结果与表在 `weakList` 里的先后无关。
    变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
    `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
-   `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前四段断言；官方测试套件 `gc.lua` 的弱表一段
-   （第 131–200 行，其中第 167 行的断言旁边写着 `strings are *values*`）经 `resumeAt` 运行。
+   `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前三段断言；官方测试套件 `gc.lua` 的弱表一段
+   （第 150–200 行，其中第 166 行的断言旁边写着 `strings are *values*`）经 `resumeAt` 运行。
 3. **已删除节点里的键（clearDeadKeys）**：脚本用 `t[k] = nil` 删除的键留在节点里（[01](./01-value-object-model.md) §5.2），但节点不该让键指向的
    对象一直存活。mark 阶段遇到已删除的节点时不标记它的键（赋 nil 留下的字符串除外，见下），并把表登记进 `deadKeyList`；`clearDeadKeys` 在 sweep 之前遍历
    这些表，把指向死白对象的键换成 `object.DeadKey` 并 `BumpGen`。弱表里已删除的节点由 `clearWeakTables` 用同样的办法处理。
@@ -692,8 +702,8 @@ type Collector struct {
    word2 的第 32 位区分：`clearWeakTables` 只清值、键还活着时置位（`object.ClearNodeValue`），之后任何一次写这个节点的键或值都清掉它（`SetNode`），只改
    链接不清（`SetNodeNext`）。对已经是已删除状态的键再赋 nil 不写节点，标记保持原样：回收器清掉的条目，脚本再执行一次 `t[k] = nil`，
    它的字符串键也不会因此被保活。条目被清掉的那一轮，它的字符串键在三种弱表模式下都是活的：弱值表（`__mode = "v"`）里它是作为有值条目的强键标记的，
-   键也是弱引用的两种模式里它由 `markWeakStrings` 标活（第 2 点末尾，判断条目时先看键）。所以它至少活过这一轮，
-   正停在这个条目上的遍历可以继续；从下一轮起只看它有没有别的引用。实测 10 万个约 105 字节的键、值全部死亡之后回收三次，
+   键也是弱引用的两种模式里它由 `deadOnWeakSide` 标活（第 2 点末尾，判断条目时先看键）。所以它至少活过这一轮，
+   从下一轮起只看它有没有别的引用（正停在这个条目上的遍历不靠这一点：循环变量自己引用着键）。实测 10 万个约 105 字节的键、值全部死亡之后回收三次，
    `"v"` 和 `"kv"` 两种模式都从 21296KB 降到 3084KB（官方从 28079KB 降到 5402KB）。`TestWeak_DeletedStringKeyIsKept`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、
    `TestWeak_ClearedEntryStoredAgainIsAnOrdinaryNode`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、
    `TestWeak_ClearedEntryInATableMadeStrong` 和 `weak_valued_cache_releases_its_string_keys` 断言。
@@ -716,7 +726,8 @@ type Collector struct {
 
    登记在 `test/difftest/corners_test.go` 的 `exemptions` 和 README 的差异表里，`TestDiff_NextFromCollectedStringKey` 固定望舒一侧的结果
    （官方一侧取决于分配器，只记录、不断言）。回收器清掉的条目，两边都不让它的字符串键存活，键在两边都没有别的引用时，对这种键调用 `next` 剩下的差别只在官方按地址认已回收的键（把还活着的键写回去时的差别见本点末尾）：
-   重新拼出来的字符串正好分配在原地址上时官方的 `next` 成功，望舒一律报错，`TestDiff_NextFromKeysOfClearedEntries` 固定望舒一侧的结果。
+   重新拼出来的字符串正好分配在原地址上时官方的 `next` 成功，望舒一律报错，`TestDiff_NextFromKeysOfClearedEntries` 固定望舒一侧的结果（值是弱引用的两种模式 `"v"` 和 `"kv"`，清掉条目之后再回收两次）。
+   清掉条目的那一轮键还活着（第 3 点），所以只回收一次就调用 `next` 时望舒成功，中间又发生过一次回收就报错：这一种结果随回收时机变化，两种模式都一样。
    官方有一类永远不回收的字符串：保留字、`ltm.c` 列的 17 个元方法名（没有 `__tostring` 和 `__metatable`）和 `"not enough memory"`（`llex.c`、`ltm.c`、`lstate.c` 里的 `luaS_fix`）。它们作键时，被清掉的条目的 dead key 一直指向
    还活着的对象，官方的 `next` 每次都成功；望舒不固定任何字符串：键没有别的引用时照常被回收，`next` 报错；另有引用时（`__index` 是字符串元表的键，`__mode` 是弱表自己元表的键）两边都成功。这一种两边的结果都是确定的，
    `TestDiff_NextFromFixedKeysOfClearedEntries` 固定两边各自的结果。一个字符串在两边是否另有引用不一定相同，效果相同，
