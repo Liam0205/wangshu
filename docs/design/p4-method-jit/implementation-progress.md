@@ -3582,27 +3582,29 @@ linux/arm64 的发射代码是另一个函数（`emitSelfTailCallLoopArm64`）�
     `TestPJ10_EqOnObjectsAsksForTheMetamethod` 的内核循环体只有一条寄存器对寄存器的 EQ，循环 200 次，十九种操作数，强制升层和按热度升层各执行一遍；
     断言比较为真的次数、内核确实作为原生代码执行，以及从原生代码到宿主的往返次数（`DispatchHelperCount`）：两张表或两个 userdata 不是同一个对象、并且第一个有元表的七种正好 200 次，其余十二种 0 次。
     0 次的十二种是：两个数字、相差一个最小单位的两个数字（高 16 位相同，见变异表第二行）、同一张表、两张没有元表的表、表和 nil、表和字符串、表和函数、表和 userdata、两个函数、两个协程、只有第二张表有元表、同一个 userdata。
+    `TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 让比较发生在段间直接调用的四层深处：作为被调的一段，比较不能中途退出到宿主，要退回去把整个调用重做一遍。
+    数字和两张没有元表的表不退回（退回重做 0 次）；两张共用带 `__eq` 的元表的表退回重做，处理器正好执行一次，结果是处理器给的。
   - `test/difftest` 的 `TestDiff_MetamethodLookup`（每种构建）和 `TestTiered_MetamethodLookup`（P3、P4）四十六个内核，其中三十四个是 `==` / `~=`：内核把比较的结果存进局部变量、用在 `if` 和循环里、取反，
     另有八个局部变量在比较前后保持不变。后一个测试按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」四种方式执行，互相比较并与 `lua5.1` 比较，
     并要求预热后强制升层的那一遍正好进入升层代码 2 次（运行块调用内核三次，第一次调用时编译，后两次进入；把内核改成带可变参数的函数实测是 0 次）。
   - 把 `emit_ops_amd64.go` 换回修改前的内容（`go test -overlay`，P4 构建）：白盒测试十九种里七种失败（两种升层方式都失败），`TestTiered_MetamethodLookup` 十四个内核失败，
-    三种升层方式都与解释器不同。
-  - linux/arm64 上用 `qemu-aarch64` 执行过 `TestPJ10_EqOnObjectsAsksForTheMetamethod`，通过；把 `translator_native_arm64.go` 换回修改前的内容，同样是七种失败。
+    三种升层方式都与解释器不同；`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 也失败（结果 40 而不是 41，处理器没有执行）。
+  - linux/arm64 上用 `qemu-aarch64` 执行过 `TestPJ10_EqOnObjectsAsksForTheMetamethod`、`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 和三种构建的 `…MetamethodLookup`，通过；把 `translator_native_arm64.go` 换回修改前的内容，同样是七种失败。
     arm64 的发射代码另做了六种变异，都在模拟器里用这个测试核对：不做检查（七种失败）、去掉第 1 步（测试进程崩溃）、去掉第 2 步（表和字符串、表和函数、表和 userdata 三种失败）、
     去掉第 3 步（两个函数一种失败）、去掉第 4 步（两张没有元表的表、只有第二张表有元表两种失败）、退出路径把两个后继对调（七种失败）。
 - **变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加；改的是 amd64 的发射代码）：
 
   | 改法 | 失败的测试 |
   |---|---|
-  | 不做检查，位不相同就判为不相等 | `TestPJ10_EqOnObjectsAsksForTheMetamethod`（两种升层方式各七段）、`TestTiered_MetamethodLookup`（十四段） |
+  | 不做检查，位不相同就判为不相等 | `TestPJ10_EqOnObjectsAsksForTheMetamethod`（两种升层方式各七段）、`TestTiered_MetamethodLookup`（十四段）、`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` |
   | 去掉第 1 步 | 两个包的测试进程都以 `SIGSEGV` 结束：相差一个最小单位的两个数字高 16 位相同而且是偶数，过了第 2、第 3 步之后被当成对象去读对象头，低 48 位不是 arena 里的地址 |
-  | 第 1 步的界线改成 `TagFunction<<48`（表也算在界线以下） | 白盒测试（表的五段，两种升层方式）、`TestTiered_MetamethodLookup`（十二段） |
+  | 第 1 步的界线改成 `TagFunction<<48`（表也算在界线以下） | 白盒测试（表的五段，两种升层方式）、`TestTiered_MetamethodLookup`（十二段）、`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` |
   | 去掉第 2 步（不比较两个标签） | 白盒测试：表和字符串、表和函数、表和 userdata 三段的往返次数不是 0 |
   | 去掉第 3 步（函数和协程不提前判为不相等） | 白盒测试：两个函数一段的往返次数不是 0（两个协程一段照常通过：协程的对象头里那一位是 0） |
-  | 去掉第 4 步（不看有没有元表） | 白盒测试：两张没有元表的表、只有第二张表有元表两段的往返次数不是 0 |
+  | 去掉第 4 步（不看有没有元表） | 白盒测试：两张没有元表的表、只有第二张表有元表两段的往返次数不是 0；`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod`（两张没有元表的表也退回重做） |
   | 第 4 步改成看第二个操作数的对象头 | 白盒测试：只有第一张表有元表、只有第二张表有元表两段的往返次数不对 |
-  | `objectHasMetaHeaderBit` 改成 `0x2000` | `TestObjectHasMetaHeaderBit`、白盒测试（七段）、`TestTiered_MetamethodLookup`（十四段） |
-  | 退出路径把两个后继对调 | 白盒测试（七段）、`TestTiered_MetamethodLookup`（十三段） |
+  | `objectHasMetaHeaderBit` 改成 `0x2000` | `TestObjectHasMetaHeaderBit`、白盒测试（七段）、`TestTiered_MetamethodLookup`（十四段）、`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` |
+  | 退出路径把两个后继对调 | 白盒测试（七段）、`TestTiered_MetamethodLookup`（十三段）、`TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` |
 
   第四到第七行的改法不改变比较的结果，只是多退出或者少退出，差分测试看不出来，由白盒测试的往返次数发现。
 - **耗时**：数字、字符串、函数、没有元表的表之间的比较，检查本身没有量到代价；第一个操作数有元表的两个不同对象之间的比较，每次要到宿主走一趟，慢到与解释器相当。
