@@ -13,18 +13,23 @@ import (
 // executed, each assigns its captured variable to register 0, the kernel's first parameter
 // (unless that variable is register 0 itself).
 //
-// In most kernels the instruction after the last pseudo-instruction is a jump target, so the
-// pseudo-instructions are the last words of a basic block: the closure goes to a local as the
-// last statement of the last branch of an if or of a for body, it is the last operand of an
-// "and" / "or" expression whose short-circuit jumps land right behind it, or a while or repeat
-// loop follows, whose back edge lands there. Whether a forward jump lands there is the
-// frontend's doing: a pending jump is chained on to a JMP the next statement emits, and lands
-// where it is when anything else is emitted or a loop takes its label. A translator that takes the last word of a block for its last
-// instruction executes it. In the kernels marked afterLoadBool a block
-// starts with the pseudo-instruction instead; they say how. The rest are controls: in most of
-// them the block goes on after the pseudo-instructions, one has a closure with no
-// pseudo-instructions at all, in two the block that ends in them never runs, and in three the
-// executed word copies register 0 to itself.
+// Twenty-five kernels came out wrong before the fix. In nineteen of them the instruction after
+// the last pseudo-instruction is a jump target, so the pseudo-instructions are the last words
+// of a basic block, and a translator that takes the last word of a block for its last
+// instruction executes it: the closure goes to a local as the last statement of the last
+// branch of an if or of a for body, it is the last operand of an "and" / "or" expression, or a
+// while or repeat loop follows, whose back edge lands there. Where a forward jump lands is the
+// frontend's doing, and it has two rules. The jump that skips an if branch is pending when the
+// branch ends: it is chained on to a JMP the next statement emits, and lands where it is when
+// anything else is emitted or a loop takes its label. The short-circuit jumps of an "and" /
+// "or" whose value goes to a register are not pending: exp2reg patches them to the position
+// right after the last operand's code, whatever is emitted next. In the other six, marked
+// afterLoadBool, a block starts with the pseudo-instruction instead; they say how.
+//
+// The remaining kernels are controls that were right all along. In sixteen neither holds: the
+// block goes on after the pseudo-instructions, or the closure has none. In two the block that
+// ends in the pseudo-instructions never runs. In three the executed word copies register 0 to
+// itself; one of those is marked afterLoadBool too.
 //
 // Every kernel returns its first parameter, read after the closure was made, and the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
@@ -285,6 +290,24 @@ function K382(a, b)
     G382 = function() return b end
   end
   local f = G382
+  return a, 0, f
+end`, `10, 20`, false},
+	// And two more stores: into a table field (SETTABLE) and into an upvalue (SETUPVAL).
+	{"a_table_field_at_the_end_of_an_if_branch", `
+function K382(a, b, t)
+  if b > 0 then
+    t.f = function() return b end
+  end
+  local f = t.f
+  return a, 0, f
+end`, `10, 20, {}`, false},
+	{"an_upvalue_assigned_at_the_end_of_an_if_branch", `
+local up
+function K382(a, b)
+  if b > 0 then
+    up = function() return b end
+  end
+  local f = up
   return a, 0, f
 end`, `10, 20`, false},
 	{"a_closure_over_the_loop_variable", `
