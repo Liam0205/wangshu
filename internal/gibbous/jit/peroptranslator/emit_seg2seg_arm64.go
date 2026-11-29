@@ -222,9 +222,8 @@ func emitGETUPVALInlineArm64(cb *codeBuf, a, b uint8) {
 // emitCallIntrinsicFastPathArm64 is the arm64 mirror of
 // emitCallIntrinsicFastPath (issue #77). It emits the math intrinsic
 // guard + inline body on emitCallInlineFastPathArm64's guard-miss slow
-// path (a host-closure callee always fails the protoID guard and lands
-// there, so the hot Lua-callee seg2seg path pays zero intrinsic
-// overhead). Appends "b done" (rel26) fixup offsets to *doneFixups; all
+// path (that guard turns a host closure away, so it lands there, and the
+// hot Lua-callee seg2seg path pays zero intrinsic overhead). Appends "b done" (rel26) fixup offsets to *doneFixups; all
 // guard misses fall through to the next byte (the caller's deopt guard +
 // HelperCall). Shape pre-checked by the caller: c == 2, b == 2 (unary)
 // or b == 3 (max/min).
@@ -394,6 +393,14 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 15, regX27,
 		uint16(jit.JITContextArenaBaseOffset)))
 	cb.emit(jitarm64.EmitAddXdXnXm(nil, 10, 10, 15))
+	// host closure? w11 = header low32; w11 &= closureHostHeaderBit; cbnz slow.
+	// A host closure keeps its host function id where a Lua closure keeps
+	// its proto id, so it must not reach the compare below.
+	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 11, 10, 0))
+	cb.emit(jitarm64.EmitMovzWdImm16(nil, 13, closureHostHeaderBit))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 11, 11, 13))
+	slowBranches = append(slowBranches, len(cb.bytes))
+	cb.emit(jitarm64.EmitCbnzW(nil, 11, 0)) // cbnz slow
 	// w11 = protoID = [closureAddr + 8]; w11 += 1 (unbias vs IC.CalleeProtoID+1)
 	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 11, 10, 8))
 	cb.emit(jitarm64.EmitAddXdImm12(nil, 11, 11, 1))
@@ -561,9 +568,10 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 		a64PatchRel19(cb, off, slowPos)
 	}
 	// Math intrinsic fast path (issue #77): a math.* host closure fails
-	// guard 2 and lands here; on a hit it computes inline + b's done, on a
-	// miss it falls through to the deopt guard + HelperCall. Hostable
-	// shapes only (c == 2; b == 2 unary / b == 3 max/min).
+	// the host-closure test of the guard above and lands here; on a hit it
+	// computes inline + b's done, on a miss it falls through to the deopt
+	// guard + HelperCall. Hostable shapes only (c == 2; b == 2 unary /
+	// b == 3 max/min).
 	var intrinsicDoneFixups []int
 	if mathIntrinsicsEnabled && c == 2 && (b == 2 || b == 3) {
 		emitCallIntrinsicFastPathArm64(cb, a, b, callSiteIdx, &intrinsicDoneFixups)

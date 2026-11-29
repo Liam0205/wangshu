@@ -2448,9 +2448,9 @@ func emitCALL(cb *codeBuf, pc int32, a, b, c uint8) {
 
 // emitCallIntrinsicFastPath emits the issue #77 math intrinsic guard +
 // inline body, called from emitCallInlineFastPath's guard-miss slow path
-// (a math intrinsic callee is a host closure, so it always fails the
-// normal protoID guard and lands here — meaning the hot Lua-callee
-// seg2seg path pays ZERO intrinsic overhead). It appends "jmp done"
+// (a math intrinsic callee is a host closure, which that guard turns
+// away, so it lands here — meaning the hot Lua-callee seg2seg path pays
+// ZERO intrinsic overhead). It appends "jmp done"
 // rel32 fixup offsets to *doneFixups (the caller patches them to land
 // past the whole CALL emit, alongside the seg2seg done jump). All guard
 // misses fall through to the next byte, which the caller fills with the
@@ -2638,6 +2638,8 @@ func emitCallIntrinsicFastPath(cb *codeBuf, a, b uint8, callSiteIdx int, doneFix
 //	and rcx, rdx                   ; rcx = closure GCRef offset
 //	mov rdx, [r15 + arenaBaseOff]  ; rdx = arena base
 //	add rcx, rdx                   ; rcx = closure abs addr
+//	test dword [rcx], 0x1000       ; host closure? its word1 holds a host fn id
+//	jnz fallthrough
 //	mov eax, [rcx + 8]             ; low 32 bits of word1 = protoID
 //	inc eax                        ; unbias against IC.CalleeProtoID+1
 //	mov rdx, icSlotAddr            ; bake IC slot's abs addr
@@ -2682,6 +2684,15 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	}
 	// 9. add rcx, rdx                (3B: 48 01 D1)
 	cb.emit([]byte{0x48, 0x01, 0xD1})
+	// 9a. test dword [rcx], closureHostHeaderBit   (6B: F7 01 imm32)
+	//     jnz fallthrough                          (6B: 0F 85 rel32)
+	//     A host closure is never this site's Lua callee, whatever its
+	//     word1 says: that field is its host function id there.
+	cb.emit([]byte{0xF7, 0x01,
+		byte(closureHostHeaderBit & 0xFF), byte(closureHostHeaderBit >> 8 & 0xFF),
+		byte(closureHostHeaderBit >> 16 & 0xFF), byte(closureHostHeaderBit >> 24 & 0xFF)})
+	jnzHostOff := len(cb.bytes) + 2
+	cb.emit([]byte{0x0F, 0x85, 0, 0, 0, 0})
 	// 10. mov eax, [rcx + 8]                (3B: 8B 41 08 — no REX for 32-bit load)
 	cb.emit([]byte{0x8B, 0x41, 0x08})
 	// 11. inc eax                           (2B: FF C0)
@@ -2991,13 +3002,14 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	// into this block except via a guard-fail jne.
 	slowPathPos := len(cb.bytes)
 	writeRel32(cb, jne1Off, int32(slowPathPos)-int32(jne1Off+4))
+	writeRel32(cb, jnzHostOff, int32(slowPathPos)-int32(jnzHostOff+4))
 	writeRel32(cb, jne2Off, int32(slowPathPos)-int32(jne2Off+4))
 	writeRel32(cb, jne3Off, int32(slowPathPos)-int32(jne3Off+4))
 	writeRel32(cb, jne4Off, int32(slowPathPos)-int32(jne4Off+4))
 	// Math intrinsic fast path (issue #77): a math.* host closure callee
-	// always fails guard 2 (its protoID field is the hostFnID, never the
-	// recorded Lua protoID), so it lands here — meaning the hot Lua-callee
-	// seg2seg path above never runs any intrinsic guard. Only the hostable
+	// always fails the host-closure test of the guard above, so it lands
+	// here — meaning the hot Lua-callee seg2seg path above never runs any
+	// intrinsic guard. Only the hostable
 	// shapes are eligible (c == 2 single result; b == 2 unary / b == 3
 	// max/min). On a hit the body computes inline + jmp's done; on a miss
 	// (not an intrinsic slot / different callee / non-number arg) it falls
