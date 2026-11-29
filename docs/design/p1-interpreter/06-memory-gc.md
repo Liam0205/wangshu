@@ -612,10 +612,11 @@ func (c *Collector) MaybeCollect() {
 所以这时走到 `collect()` 的只有明确要求的回收：脚本的 `collectgarbage("collect")` / `("step")` 和宿主的 `State.Collect()`。
 官方没有「停止」这个状态：`lua_gc(L, LUA_GCSTOP)` 只是把 `GCthreshold` 设成最大值，一轮回收结束时 `setthreshold` 把它重新算成正常值，
 `LUA_GCSTEP` 也先改写它，所以官方的 `collectgarbage()` 和 `collectgarbage("step")` 之后自动回收就恢复了，宿主调 `lua_gc(L, LUA_GCCOLLECT, 0)` 也一样。
-`setpause`、`setstepmul`、`count` 不碰阈值，两边都保持停止。`test/difftest` 的 `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用
-逐个与 `lua5.1` 比较，`TestTiered_GCStopEndedByCollectOrStep` 让分配的循环在 P3 / P4 的升层代码里执行，`test/api` 的 `TestCollect_EndsAScriptsStop` 断言宿主的 `Collect()`。
+`setpause`、`setstepmul`、`count` 不碰阈值，两边都保持停止。`test/difftest` 的 `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的七种调用和「后面什么都不跟」的对照
+逐个与 `lua5.1` 比较，`TestTiered_GCStopEndedByCollectOrStep` 让分配的循环在 P3 / P4 的升层代码里执行，`test/api` 的 `TestCollect_EndsAScriptsStop` 断言宿主的 `Collect()`，
+`TestCollect_EndsAScriptsStopCompiled` 是它在升层代码里的版本。
 P3 的循环在跳回开头时不调 `MaybeCollect`，读的是 gcPending 标志字，这个字要跟着 `stopped` 变；断言它的是 `internal/gc` 的 `TestCollect_EndsAStopInTheGCPendingWord`。
-上面两个升层测试看不到这个字：它们的循环每一圈都建表，建表的助手自己调 `MaybeCollect`，回收是从那里发起的。
+`TestTiered_GCStopEndedByCollectOrStep` 和 `TestCollect_EndsAScriptsStopCompiled` 这两个升层测试看不到这个字：它们的循环每一圈都建表，建表的助手自己调 `MaybeCollect`，回收是从那里发起的。
 `restart` 之后官方把阈值设成当前总量，下一次分配检查就开始一轮回收；望舒只清标志，按原来的阈值继续。这只是回收时机的差别，谁先谁后取决于 `stop` 之前阈值还剩多少。
 实测，每个进程量一次，脚本文件原样执行（官方是 `lua5.1 文件名`），脚本是（`live` 是存活数据的个数，第三行的回收按表里第一列做或者不做）：
 
@@ -645,7 +646,7 @@ n 取 5、50、500、5000、50000、500000，表里写的是结果变化的那�
 官方在 `restart` 之后的第一次分配检查就开始一轮增量回收，弱表要等这一轮的标记做完才清，存活数据越多，做完得越晚。望舒要等分配量到阈值，到了就一次做完。
 刚做过完整回收时望舒的阈值是存活量的两倍，要再分配这么多才回收，所以第二行比官方晚。没有做过回收的新 State，初始阈值是 16KB，到脚本调用 `stop` 时已经分配了约 14KB（主要是标准库），
 再分配 2KB 多就回收，所以第三行比官方早：把那个循环一圈一圈看，望舒在第 23 圈清掉弱表里的对象，官方在第 79 圈。
-第一行两边落在同一格里，细看也不在同一圈（官方第 131 圈，望舒第 301 圈）；第四行建存活数据期间望舒已经回收过几次，阈值还剩 1.4MB，与官方做完一轮标记所需的分配量落在同一格（官方第 37776 圈，望舒第 25361 圈）。
+第一行两边落在同一格里，细看也不在同一圈（官方第 131 圈，望舒第 301 圈）；第四行建存活数据期间望舒已经回收过几次，阈值还剩 1.4MB，与官方做完一轮标记所需的分配量落在同一格（官方第 37776 圈，望舒第 25370 圈）。
 
 ### 8.3 GC pacing / 触发阈值(分配量驱动)
 
@@ -950,7 +951,7 @@ func (c *Collector) writeBarrier(parent value.GCRef, child value.Value) {
 type Collector struct {
     // ...(§4.3 字段)
     finalizeList []value.GCRef  // 待终结 userdata(按需保持创建序;终结时逆序遍历)
-    hasFinalizer map[value.GCRef]bool  // 或用 GCHeader flags 位标记「已登记终结」
+    hasFinalizer map[value.GCRef]bool  // 已登记终结的 userdata;不能放进 GCHeader 的 flags(第 0 位各类型自用,第 1 到 3 位归回收器,§8.4 第 1 点)
 }
 
 // 登记:setmetatable(ud, mt) 且 mt.__gc 存在时,把 ud 标「需终结」并记入创建序。

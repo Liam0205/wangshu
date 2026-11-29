@@ -836,7 +836,7 @@ STW §7.3)。本文只列 opt 字符串 → 行为映射(对齐 Lua 5.1):
   所以 `collectgarbage("stop")` 之后再调一次 `collectgarbage()` 或 `collectgarbage("step")`，自动回收就恢复了，不需要 `restart`；
   `setpause`、`setstepmul`、`count` 不改阈值，停止状态保持。望舒的 collector 在每次回收的结尾清掉 `stopped`（[06](./06-memory-gc.md) §8.2），结果与官方相同；
   宿主的 `State.Collect()` 走同一条路径，也会结束脚本留下的停止状态（官方的 `lua_gc(L, LUA_GCCOLLECT, 0)` 同样如此）。
-  `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的八种调用逐个与 `lua5.1` 比较。
+  `TestDiff_GCStopEndedByCollectOrStep` 把 `stop` 之后可以跟的七种调用和「后面什么都不跟」的对照逐个与 `lua5.1` 比较。
 - **`setpause` 的比例**：望舒拿 `live × 比例 / 100` 与**上次回收以来新分配的字节数**比较（06 §8.3），官方拿它与**总字节数**比较
   （`lgc.c` 的 `setthreshold`）。所以望舒的比例 `p` 大约相当于官方的 `p + 100`：200 在官方是总量翻倍时回收，在望舒是总量到三倍时回收；
   100 在官方是回收刚结束就接着回收，在望舒是再分配与存活量一样多的字节之后回收。这是登记的
