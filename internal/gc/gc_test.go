@@ -661,16 +661,17 @@ func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 
 // TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
 // array from one collection to the next, and gives it back when a collection used less
-// than a quarter of it.
+// than a quarter of it. The collections here have no weak table at all, which is what
+// follows when a script drops a large cache: the array has to go then as well.
 func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
 	_, c := newTestVM(t)
 	c.unsettledKeys = make([]deadNode, 0, 8*minKeptUnsettledKeys)
-	c.clearDeadStringKeys(c.deadWhite())
+	c.Collect()
 	if cap(c.unsettledKeys) != 0 {
 		t.Errorf("an unused list of capacity %d kept capacity %d", 8*minKeptUnsettledKeys, cap(c.unsettledKeys))
 	}
 	c.unsettledKeys = make([]deadNode, 0, minKeptUnsettledKeys)
-	c.clearDeadStringKeys(c.deadWhite())
+	c.Collect()
 	if cap(c.unsettledKeys) != minKeptUnsettledKeys {
 		t.Errorf("an unused list of the minimum capacity %d has capacity %d afterwards", minKeptUnsettledKeys, cap(c.unsettledKeys))
 	}
