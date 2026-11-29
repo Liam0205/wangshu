@@ -163,9 +163,9 @@ type State struct {
 	// another Program). Never cleared during the State's lifetime (11 §1.3 loaded is not evicted).
 	loadedCls []arena.GCRef
 
-	// When stepBudget > 0 the execution work budget is enabled: back edges
-	// (JMP/FORLOOP negative displacement), calls and TFORLOOP charge one
-	// unit at each preempt point, and bulk string ops additionally charge
+	// When stepBudget > 0 the execution work budget is enabled: loop back
+	// edges (a backward JMP, a FORLOOP that continues) and frame entries
+	// charge one unit at each preempt point, and bulk string ops additionally charge
 	// for the bytes they move (doConcat -> chargeBulkWork bills len>>6), and
 	// raise "instruction budget exceeded" on overrun. A WORK budget, not a
 	// pure instruction count. The seed for a host-side script quota feature;
@@ -850,8 +850,8 @@ func (st *State) SetAllowFileLoad(on bool) { st.allowFileLoad = on }
 // AllowFileLoad queries the file-read switch (used by stdlib loadfile/dofile).
 func (st *State) AllowFileLoad() bool { return st.allowFileLoad }
 
-// preempt is the VM preempt point entry (called once each by back edge / frame
-// entry / TFORLOOP). It aligns with Go runtime preemption semantics: a preempt
+// preempt is the VM preempt point entry (called once at each loop back edge
+// and each frame entry). It aligns with Go runtime preemption semantics: a preempt
 // point is "check at an instruction boundary whether to yield execution". This
 // implementation's yield conditions:
 //   - stepBudget > 0 and stepUsed overrun → "instruction budget exceeded"
@@ -900,7 +900,7 @@ func (st *State) CheckCancel() *LuaError {
 
 // chargeBulkWork bills the byte volume of a bulk operation to the instruction
 // budget. preempt() counts one step per instruction boundary (loop back edge /
-// frame entry / TFORLOOP), but a single CONCAT can copy and intern megabytes
+// frame entry), but a single CONCAT can copy and intern megabytes
 // while costing only ~2 steps -- so a tight loop of large concats runs for
 // minutes of wall-clock INSIDE the budgeted iteration count. That is the
 // concat-storm family (issues #123-#167): a fuzz worker ran doConcat -> Intern

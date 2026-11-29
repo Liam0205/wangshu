@@ -246,8 +246,13 @@ func (c *Compiler) emitForPrepTerm(em *emitter, cfg *cfg, plan *structPlan, stac
 
 // emitForLoopTerm FORLOOP (02 §3.5.2): the three slots are already normalized to
 // numbers by FORPREP, so the fast path is all f64. idx+=step; check bounds by
-// direction; on continue, write back idx/v + back-edge safepoint + br back to
-// loop; otherwise fall out of the loop (exit).
+// direction; on continue, write back idx/v and go to the loop body; otherwise
+// fall out of the loop (exit).
+//
+// The FORLOOP's block is the loop header (FORPREP jumps to it), so the edge to
+// the body is a forward one and the loop's back edge, with its safepoint, is
+// the one from the end of the body to this block. Only a loop with an empty
+// body has the FORLOOP jump to itself; that edge is then the back edge.
 func (c *Compiler) emitForLoopTerm(em *emitter, proto *bytecode.Proto, cfg *cfg, plan *structPlan, stack *[]scope, bb int, ins bytecode.Instruction, lastPC int32) error {
 	a := uint32(bytecode.A(ins))
 	// Successors: back-jump (jumpTarget) = loop body; fall-out (lastPC+1) = exit.
@@ -266,7 +271,7 @@ func (c *Compiler) emitForLoopTerm(em *emitter, proto *bytecode.Proto, cfg *cfg,
 	em.f64ReinterpretI64()
 	em.f64Add()
 	em.localSet(localF64)
-	// cont = (step>=0) ? idx<=limit : idx>=limit → localI32
+	// cont = (step>0) ? idx<=limit : idx>=limit → localI32
 	c.emitForContinueTest(em, a)
 	em.localGet(localI32)
 	em.ifVoid()
@@ -280,10 +285,10 @@ func (c *Compiler) emitForLoopTerm(em *emitter, proto *bytecode.Proto, cfg *cfg,
 	em.localGet(localF64)
 	em.i64ReinterpretF64()
 	em.i64Store(8 * (a + 3))
-	// br back to the loop header (back edge). The back-edge safepoint (GC +
-	// step-budget accounting) is emitted uniformly by emitEdge in the scLoop
-	// branch (the single choke point, covering all loop forms), so it is not
-	// emitted separately here, to avoid double emission for FORLOOP.
+	// To the loop body. The back-edge safepoint (GC + step-budget accounting)
+	// is emitted uniformly by emitEdge in the scLoop branch (the single choke
+	// point, covering all loop forms), on whichever edge goes back to the
+	// header, so it is not emitted separately here.
 	if e := c.emitEdge(em, cfg, plan, *stack, bb, idBody); e != nil {
 		return e
 	}
