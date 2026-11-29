@@ -162,107 +162,134 @@ func (c *Collector) separateFinalizers() {
 // reached.
 //
 // A string is never removed: 5.1's iscleared marks a string it finds on the weak side and
-// keeps the entry ("strings are `values', so are never weak"). The strings are marked in a
-// pass of their own, before any entry is removed, so that whether a string survives does
-// not depend on the order of the tables: a DEAD node that still holds such a string, in
-// this or another table, must see its final color.
+// keeps the entry ("strings are `values', so are never weak"). clearWeakTable marks them
+// as it goes, so whether a string is alive is only settled once every weak table has been
+// through it. One decision needs that final color: a DEAD node whose key is a string, left
+// by an entry the collector cleared in an earlier round. The tables that hold such a node
+// with a string not marked so far are looked at again afterwards (clearDeadStringKeys), so
+// that the outcome does not depend on the order of the tables.
 func (c *Collector) clearWeakTables() {
 	if len(c.weakList) == 0 {
 		return
 	}
 	dead := c.deadWhite()
+	// Filtered in place: the write position never passes the read position.
+	again := c.weakList[:0]
 	for _, w := range c.weakList {
-		c.markWeakStrings(w, dead)
+		if c.clearWeakTable(w, dead) {
+			again = append(again, w)
+		}
 	}
-	for _, w := range c.weakList {
-		t := w.t
-		// Array segment.
-		if w.weakVal {
-			asize := object.TableASize(c.a, t)
-			for i := uint32(0); i < asize; i++ {
-				if c.refIsDead(object.TableArrayAt(c.a, t, i), dead) {
-					object.SetTableArrayAt(c.a, t, i, value.Nil)
-				}
-			}
-		}
-		// Hash segment.
-		// A cleared entry becomes a DEAD node, as on the rawSet delete path and in 5.1's
-		// cleartable: the value goes, the chain link stays (the node may sit in the middle
-		// of a collision chain whose later entries must remain reachable), and the key
-		// stays too, so a traversal standing on the entry can continue from it. Only a key
-		// whose object is dead is replaced by DeadKey. A node that was DEAD already loses
-		// such a key the same way (clearDeadKeys does this for strong tables).
-		hsize := object.TableHSize(c.a, t)
-		cleared := false
-		for i := uint32(0); i < hsize; i++ {
-			k := object.NodeKey(c.a, t, i)
-			v := object.NodeVal(c.a, t, i)
-			keyDead := c.refIsDead(k, dead)
-			clear := keyDead // a DEAD node whose key object died
-			if v != value.Nil {
-				clear = (w.weakKey && keyDead) || (w.weakVal && c.refIsDead(v, dead))
-			}
-			if !clear {
-				continue
-			}
-			if keyDead {
-				object.SetNode(c.a, t, i, object.DeadKey, value.Nil, object.NodeNext(c.a, t, i))
-			} else {
-				// Only the value was dead. The node is marked, so that from the
-				// next collection on it does not keep a string key alive
-				// (scanTable).
-				object.ClearNodeValue(c.a, t, i)
-			}
-			cleared = true
-		}
-		if cleared {
-			// A LIVE node lost its value or a node changed its key: gen-only IC
-			// consumers must be invalidated (the gen contract in crescent's
-			// rawtable.go). One bump per table is enough; consumers only compare
-			// gen for equality.
-			object.BumpGen(c.a, t)
-		}
+	for _, w := range again {
+		c.clearDeadStringKeys(w.t, dead)
 	}
 	c.weakList = c.weakList[:0]
 }
 
-// markWeakStrings marks the strings that scanTable left unmarked on the weak side of w's
-// entries, following 5.1's cleartable, which tests `iscleared(key) || iscleared(value)`
-// for every entry that has a value: the key is marked if it is a string, and the value is
-// looked at only when the key did not die. On the strong side everything is marked
-// already, so the mode needs no test here.
-func (c *Collector) markWeakStrings(w weakTable, dead uint8) {
+// clearWeakTable handles one weak table, following 5.1's cleartable, which tests
+// `iscleared(key) || iscleared(value)` for every entry that has a value: a key that is a
+// string is marked, and the value is looked at, and marked if it is a string, only when
+// the key did not die. It reports whether the table holds a DEAD node whose key is a
+// string that is not marked yet.
+func (c *Collector) clearWeakTable(w weakTable, dead uint8) (unsettled bool) {
 	t := w.t
+	// Array segment.
 	if w.weakVal {
 		asize := object.TableASize(c.a, t)
 		for i := uint32(0); i < asize; i++ {
-			c.markString(object.TableArrayAt(c.a, t, i), dead)
+			if c.deadOnWeakSide(object.TableArrayAt(c.a, t, i), dead) {
+				object.SetTableArrayAt(c.a, t, i, value.Nil)
+			}
 		}
 	}
+	// Hash segment.
+	// A cleared entry becomes a DEAD node, as on the rawSet delete path and in 5.1's
+	// cleartable: the value goes, the chain link stays (the node may sit in the middle
+	// of a collision chain whose later entries must remain reachable), and the key
+	// stays too, so a traversal standing on the entry can continue from it. Only a key
+	// whose object is dead is replaced by DeadKey. A node that was DEAD already loses
+	// such a key the same way (clearDeadKeys does this for strong tables).
 	hsize := object.TableHSize(c.a, t)
+	cleared := false
 	for i := uint32(0); i < hsize; i++ {
+		k := object.NodeKey(c.a, t, i)
 		v := object.NodeVal(c.a, t, i)
 		if v == value.Nil {
+			// FREE or DEAD node.
+			if !c.refIsDead(k, dead) {
+				continue
+			}
+			if value.Tag(k) == value.TagString {
+				// An entry of a table still to come may mark this string.
+				unsettled = true
+				continue
+			}
+			object.SetNode(c.a, t, i, object.DeadKey, value.Nil, object.NodeNext(c.a, t, i))
+			cleared = true
 			continue
 		}
-		k := object.NodeKey(c.a, t, i)
-		c.markString(k, dead)
-		if !c.refIsDead(k, dead) {
-			c.markString(v, dead)
+		// The strong side was marked by scanTable, so only the weak side is read.
+		keyDead := w.weakKey && c.deadOnWeakSide(k, dead)
+		valDead := !keyDead && w.weakVal && c.deadOnWeakSide(v, dead)
+		if !keyDead && !valDead {
+			continue
 		}
+		if keyDead {
+			object.SetNode(c.a, t, i, object.DeadKey, value.Nil, object.NodeNext(c.a, t, i))
+		} else {
+			// Only the value was dead. The node is marked, so that from the
+			// next collection on it does not keep a string key alive
+			// (scanTable).
+			object.ClearNodeValue(c.a, t, i)
+		}
+		cleared = true
+	}
+	if cleared {
+		// A LIVE node lost its value or a node changed its key: gen-only IC
+		// consumers must be invalidated (the gen contract in crescent's
+		// rawtable.go). One bump per table is enough; consumers only compare
+		// gen for equality.
+		object.BumpGen(c.a, t)
+	}
+	return unsettled
+}
+
+// clearDeadStringKeys replaces the string keys of t's DEAD nodes that no weak table
+// marked with DeadKey. It runs when every weak table has been through clearWeakTable.
+func (c *Collector) clearDeadStringKeys(t arena.GCRef, dead uint8) {
+	hsize := object.TableHSize(c.a, t)
+	cleared := false
+	for i := uint32(0); i < hsize; i++ {
+		if object.NodeVal(c.a, t, i) != value.Nil || !c.refIsDead(object.NodeKey(c.a, t, i), dead) {
+			continue
+		}
+		object.SetNode(c.a, t, i, object.DeadKey, value.Nil, object.NodeNext(c.a, t, i))
+		cleared = true
+	}
+	if cleared {
+		// The node no longer holds its key (gen contract, rawtable.go).
+		object.BumpGen(c.a, t)
 	}
 }
 
-// markString blackens v when it is a string that was not reached. A string has no
-// children, so it needs no gray stack.
-func (c *Collector) markString(v value.Value, dead uint8) {
-	if value.Tag(v) != value.TagString {
-		return
+// deadOnWeakSide is 5.1's iscleared for the key or the value of a weak table's entry: it
+// reports whether v refers to an object that was not reached. A string never counts as
+// dead; one that was not reached is blackened here (it has no children, so it needs no
+// gray stack), which is what keeps strings in weak tables.
+func (c *Collector) deadOnWeakSide(v value.Value, dead uint8) bool {
+	if !value.IsCollectable(v) {
+		return false
 	}
 	ref := value.GCRefOf(v)
-	if h := object.HeaderOf(c.a, ref); object.ColorOf(h) == dead {
-		object.SetHeader(c.a, ref, object.SetColor(h, object.ColorBlack))
+	h := object.HeaderOf(c.a, ref)
+	if object.ColorOf(h) != dead {
+		return false
 	}
+	if value.Tag(v) == value.TagString {
+		object.SetHeader(c.a, ref, object.SetColor(h, object.ColorBlack))
+		return false
+	}
+	return true
 }
 
 // clearDeadKeys walks the strong tables that scanTable found holding a DEAD node with a
