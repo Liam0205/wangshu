@@ -921,15 +921,19 @@ end
 - **现象**：一个升层的函数调用另一个升层的函数，调用返回之后接着执行一条要由宿主回调 Lua 的指令（元方法，泛型 for 的迭代器调用），调用方自己还活着的几个局部变量被改掉。
   默认阈值下就出现；默认构建和 P4 构建执行同样的脚本结果正确。[#387](https://github.com/Liam0205/wangshu/issues/387) 里的脚本（调用之后十二个局部变量，再读一个带 `__index` 函数的表）在 P3 默认阈值下报
   `attempt to perform arithmetic on local 'l9' (a table value)`；把 `__index` 换成 `__add`，不报错，第 21 次调用的返回值是 26 而不是 78。是审查 §17 的修复时独立审查者的用例碰到的存量问题。
+  同一个原因还有一种不需要回调的后果：调用返回之后，调用方的下一次调用要扩大值栈时，调用方高处的局部变量丢失。
+  `TestTiered_StackGrowsAfterCompiledCall` 的内核（调用之后三十个局部变量，再调用一个有 150 个局部变量的函数）去掉这次读取时返回 `36 0 840`，应为 `465 4 840`。
 - **原因**：固定个数的返回有一条在 Wasm 里撤销帧的快路径（`emitReturnFast`，§14.4）。它不恢复栈顶，由调用方在调用返回之后把自己的栈顶写回线性内存里的栈顶字（`emitCall`，§14.3）。
   这两步都不回到 Go，Go 一侧的 `th.top` 字段停在建立被调帧时设的值上，也就是「调用所在的寄存器 + 1 + 被调函数的 MaxStack」。
   之后调用方的宿主助手要回调时，`callLuaFromHostNamed` 把函数值和实参放在 `th.top` 起的位置上；这个位置在调用方的寄存器中间，那里的局部变量就被盖掉。
   回调结束时 `setTop(funcIdx)` 又把这个偏低的值写进栈顶字，回收器按栈顶字取栈的上界（`liveTop`），上界以上的寄存器不算根、并且被清成 nil。
-  §14.5 的 `gibCI` / `syncCurFromSeg` 在每个助手入口把帧深度和当前帧从段里同步回来，栈顶不在同步的范围里。
+  值栈要扩大时，`growStack` 只把 `th.top` 以下的槽位复制到新的栈段，`th.top` 偏低，调用方在它以上的寄存器就留在旧的栈段里。
+  §14.5 的 `gibCI` / `syncCurFromSeg` 在助手入口把帧深度和当前帧从段里同步回来，栈顶不在同步的范围里（循环跳回处的检查点助手当时连这次同步也没有做，见 §19）。
 - **修法**：`syncCurFromSeg` 每次都把 `th.top` 从栈顶字读回来，不管帧深度有没有变。不能只在帧深度变了的时候读：被调函数经 `code.Run` 同步执行时（没有分到共享表的槽位），
   `Run` 返回那一刻已经同步过一次帧深度，调用方之后才把自己的栈顶写回去，下一个助手进来时帧深度是一致的，栈顶不一致。也不能只在帧深度没变的时候读：
   被调函数经 `call_indirect` 进入时，下一个助手进来看到的正是帧深度变了。栈顶字只由 `setTop` 和升层代码写，所以它总是最新的值。
-- **没有受影响的**：P4 的原生代码不写栈顶字，P4 构建执行下面测试里的内核，有没有这个修复结果都对；协程的线程没有栈顶字，也不升层。
+  这次读取只在 P3 构建里做（`internal/crescent` 的构建常量 `wasmTier`，只有 `arena_p3.go` 里是 `true`）。
+- **没有受影响的**：P4 的原生代码不写栈顶字（没有任何发射代码用到栈顶字的地址），读回来的值总是等于 `th.top` 已有的值，所以 P4 构建和默认构建不读；协程的线程没有栈顶字，也不升层。
 - **验证**：
   - `internal/crescent`（P3 构建）：`TestPW10ZeroCross_GoTopAfterReturnFast`（`g → f → work`，`f` 和 `work` 升层；`work` 返回之后 `f` 执行一个迭代器是 Lua 函数的泛型 for，再把十六个局部变量加起来；
     断言结果，并断言 `work` 的返回确实走了 Wasm 里撤销帧的路径：经 `call_indirect` 的调用至少一次，`DoReturn` 只执行一次，就是 `f` 返回 `g` 的那一次）；
@@ -939,42 +943,171 @@ end
     每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」四种方式执行，互相比较并与 `lua5.1` 比较。
     P3 上还要求预热后强制升层的那一遍正好进入升层代码 3 次，用来确认内核自己被编译了：内核被编译时它经 `call_indirect` 到达被调函数，不算进入，3 次是第一次调用里的一次（那次调用内核还由解释器执行）加上内核的第二、第三次调用；
     内核没有被编译时是 5 次（把内核改成带可变参数的函数实测）。P4 上这个次数与内核是否被编译无关，不检查；`__eq` 一段在 P4 上跳过，P4 的原生 `==` 不调用 `__eq`（[#388](https://github.com/Liam0205/wangshu/issues/388)）。
-  - 把 `internal/crescent/state.go` 换回修改前的内容（`go test -overlay`）：P3 上两个白盒测试都失败，差分测试十一段全部失败；P4 上十段通过（P4 没有这个问题）。
-  - 试过而没有放进测试的两种写法：`__concat` 的另一个操作数是字符串常量时、回调是 `__call` 元方法时，内核在 P3 上不被编译（进入升层代码 5 次），修改前也通过，测不到这条路径。
+  - `test/difftest` 的 `TestTiered_StackGrowsAfterCompiledCall`（P3、P4 都构建）：上面「现象」里说的值栈扩大的内核，没有回调。那个有 150 个局部变量的函数只在最后一次调用里被调用，这时内核已经升层；P3 上同样要求正好进入升层代码 3 次。
+  - `test/difftest` 的 `TestTiered_CallbackAfterCalleeRunThroughRun`（只在 P3 构建）：被调函数经 `code.Run` 同步执行的情况。脚本先定义 8300 个各不相同的小函数并各调用一次，强制升层下它们占满 8192 个槽位的共享表；
+    之后定义的内核（调用一个带循环的函数，十二个局部变量，再执行 `obj + 1`，`obj` 带 `__add`）和它的被调函数都分不到槽位，内核的调用回到 Go，由 Go 把被调函数的升层代码执行完。
+    内核调用六次，断言结果与解释器、与 `lua5.1` 相同，并断言进入升层代码正好 10 次：内核的第二到第六次调用各一次，被调函数在这五次里各一次。被调函数有槽位时它经 `call_indirect` 到达，次数是 5。
+  - 去掉这次读取（下面变异表的第一行）之后，上面这些测试在 P3 上全部失败。P4 构建不执行这次读取，这些测试在 P4 上通过（`__eq` 一段跳过）。
+  - 试过而没有放进测试的两种写法：`__concat` 的另一个操作数是字符串常量时、回调是 `__call` 元方法（处理函数是 Lua 函数）时，内核在 P3 上不被编译，预热后强制升层的那一遍分别进入升层代码 5 次和 7 次
+    （后一种多出来的两次是解释器执行的内核每次调用进入一次升层的处理函数），修改前结果也正确，测不到这条路径。
   - linux/arm64 上用 `qemu-aarch64` 执行过这三个测试（P3、P4 两种构建）。
-- **变异**（P3 构建，`./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/luasuite/ ./test/conformance/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
+- **变异**（P3 构建，`./internal/crescent/ ./internal/gibbous/wasm/ ./test/difftest/ ./test/regression/ ./test/luasuite/ ./test/conformance/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
 
   | 改法 | 失败的测试 |
   |---|---|
-  | `syncCurFromSeg` 不读栈顶字 | `TestPW10ZeroCross_GoTopAfterReturnFast`、`TestSyncCurFromSeg_TakesTheTopFromItsWord`、`TestTiered_CallbackAfterCompiledCall` 的十一段 |
-  | 只在帧深度变了的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（帧深度没变的那一半） |
-  | 只在帧深度没变的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（另一半）、`TestTiered_CallbackAfterCompiledCall` 的两段（操作数是参数的 `__add`、`__concat`） |
+  | `syncCurFromSeg` 不读栈顶字 | `TestPW10ZeroCross_GoTopAfterReturnFast`、`TestSyncCurFromSeg_TakesTheTopFromItsWord`、`TestTiered_CallbackAfterCompiledCall` 的十一段、`TestTiered_StackGrowsAfterCompiledCall`、`TestTiered_CallbackAfterCalleeRunThroughRun`、`TestSafepoint_FinalizerAfterReturnFast` 的两段（§19） |
+  | 只在帧深度变了的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（帧深度没变的那一半）、`TestTiered_CallbackAfterCalleeRunThroughRun` |
+  | 只在帧深度没变的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（另一半）、`TestTiered_CallbackAfterCompiledCall` 的两段（操作数是参数的 `__add`、`__concat`）、`TestSafepoint_FinalizerAfterReturnFast` 的两段 |
+  | `arena_p3.go` 里的 `wasmTier` 改成 `false` | 第一行的全部，加上 `TestTiered_ValueStackMovesInAMetamethod` 的十二段（§19） |
 
-  第二种改法在端到端的测试里看不出来：出错要求被调函数经 `code.Run` 同步执行，那是共享表满了、函数分不到槽位时才走的路径，测试里造不出来，只有单元测试直接摆出这个状态。
-  第三种改法只有两段失败：其余各段在回调之前先执行了一条 `GETUPVAL`，它的助手已经同步过一次帧深度，回调的助手进来时帧深度没变；这两段的操作数是参数，回调的助手是调用返回之后的第一个助手。
-- **耗时**：没有量到差别。每个宿主助手的入口多读一个字、多写一个字段。量法：amd64，`GOMAXPROCS=1`，修改前后各构建 12 个函数排列不同的 P3 测试程序（`-ldflags=-randlayout=N`），
-  每个程序每种内核量一次（内核连续执行 15 遍取中位数），两个版本交替；表里是 12 个数的最小值、中位数、最大值。六种内核都在升层代码里执行，循环体里的指令要经宿主助手：
+  第二种改法由共享表占满的那个测试发现（第二到第六次调用返回的和是 26 而不是 78）：被调函数经 `code.Run` 执行完时 Go 已经同步过帧深度，调用方之后才在 Wasm 里写回自己的栈顶，加法的助手进来时帧深度没变、栈顶是旧的。
+  第三种改法在 `TestTiered_CallbackAfterCompiledCall` 里只有两段失败：其余各段在回调之前先执行了一条 `GETUPVAL`，它的助手已经同步过一次帧深度，回调的助手进来时帧深度没变；这两段的操作数是参数，回调的助手是调用返回之后的第一个助手。
+- **耗时**：P3 构建里每个宿主助手的入口多读一个字、多写一个字段，P4 构建和默认构建里没有这次读取。与 §19 的三处修改合在一起量，P3、P4 上都没有量到差别，表在 §19.4。
+
+## 19. issue #393、#394、#395 升层代码与 Go 之间另外三处没有跟上的状态（2026-11-30）
+
+三处都是审查 §18 的修复时独立审查者找到的存量问题，与 §18 是同一类：一侧改了状态，另一侧下次用到时还是旧值。前两处在默认阈值下结果错误；默认构建和 P4 构建执行同样的脚本结果正确。
+
+### 19.1 被调函数以尾调用结束之后，调用方的寄存器基址（#393）
+
+- **现象**：一个升层的函数调用另一个升层的函数，被调函数以对 Lua 函数的尾调用结束（`return inner(...)`）。调用返回之后，调用方读写的每个寄存器都错开了位置。
+  [#393](https://github.com/Liam0205/wangshu/issues/393) 里的脚本（被调函数尾调用一个带循环的函数，调用方之后声明十二个局部变量、返回它们的和）在 P3 默认阈值下从第 21 次调用起返回 `11 1274`，应为 `78 404412000`。
+  审查者生成的内核里「被调函数以尾调用结束」的一组共 1680 个，master 上强制升层有 609 个结果错误（§19.4）。
+- **原因**：升层的调用方经 `call_indirect` 进入升层的被调函数，返回之后从传递字读回自己的寄存器基址（`emitCall`），因为被调函数可能让值栈搬了位置。
+  写传递字的只有 `DoReturn` 和 Wasm 里的返回快路径。被调函数执行 `TAILCALL` 时，`TailCall` 助手换掉帧，用解释器把尾调用链执行完，解释器的返回不写传递字。
+  传递字里留着的是进入被调函数时写的被调函数基址，调用方把它当成自己的基址，之后所有寄存器都错开「调用所在的寄存器 + 1」个位置。
+  尾调用的目标是宿主函数时不出错：助手不换帧，函数接着经 `DoReturn` 返回。
+- **修法**：`TailCall` 在尾调用链执行完、返回 0 之前，把这时栈顶那一帧（调用方）的寄存器基址写进传递字。`DoReturn` 和它用同一个函数（`publishRegBase`）。
+- **验证**：`test/difftest` 的 `TestTiered_CalleeEndsInATailCall`（P3、P4 都构建）六个内核。被调函数先执行一个循环，再尾调用：带循环的函数、很短的函数、自己又尾调用的函数、返回三个值的函数、
+  调用方不要结果的写法，以及尾调用宿主函数（`math.floor`）作为对照。内核调用被调函数两次，再声明十二个局部变量，返回它们的和。
+  四种执行方式同 §18；P3 上要求预热后强制升层的那一遍正好进入升层代码 3 次。去掉修复，前五个内核失败，对照的一个通过。
+
+### 19.2 元方法让值栈搬了位置之后，升层代码的寄存器基址（#394）
+
+- **现象**：升层函数里的一条指令经宿主助手调用了元方法，元方法执行期间值栈不够用、搬到了新的栈段。助手返回之后，升层代码仍然按旧的位置读写自己的寄存器。
+  [#394](https://github.com/Liam0205/wangshu/issues/394) 里的脚本（`__add` 的处理函数在第 280 次调用里递归 400 层）在 P3 默认阈值下报 `'for' initial value must be a number`。
+  值栈一开始只有 64 个槽位（`initialStackSlots`），不够用时换一个更大的栈段。
+- **原因**：Wasm 一侧把当前帧的寄存器基址放在局部变量 `$base` 里，它是线性内存里的字节地址。只有 `CALL` 和 `TFORLOOP` 在助手返回之后刷新 `$base`（助手把新的基址放在返回值里）。
+  算术、取负、连接、比较、表读写、全局变量读写、方法查找这些指令的助手只返回一个状态。
+- **修法**：这些助手（`Arith`、`Unm`、`Concat`、`GetTable`、`SetTable`、`DoGetGlobal`、`DoSetGlobal`、`Self`）进来时记下 `th.stackBaseW`，成功返回时比较一次（`okStatus`）：
+  没变返回 0；变了就把新的基址写进传递字，返回 2。`Compare`、`Eq` 的返回值是打包的，用 bit2 表示同一件事。
+  Wasm 一侧把「不是 0」的两种情况放在同一个分支里（`emitHelperStatus`）：1 照旧返回 1，2 从传递字重新读 `$base`。助手返回 0 时，这段代码比原来少一次比较。
+  `Len` 的助手现在不调用元方法，只返回 0 或 1；Wasm 一侧对它也用 `emitHelperStatus`。
+  返回 2 只在 P3 构建里发生（`wasmTier`）：这些助手 P4 也在用，P4 每次从助手回来都重新计算基址（`RefreshJitCtxAddrs`），并且只认识 0 和 1。
+- **验证**：`test/difftest` 的 `TestTiered_ValueStackMovesInAMetamethod`（P3、P4 都构建）十三个内核，每个助手一个：`__add`、`__unm`、`__concat`、`__index`、`__newindex`、
+  方法查找（`o:m(l7, l8)`，`__index` 是函数）、全局表带 `__index` 时读一个没有定义的全局变量、全局表带 `__newindex` 时写一个、`__lt`、`__le`、`__lt` 用作条件、`__eq`，以及迭代器是 Lua 函数的泛型 for 作为对照。
+  处理函数都调用同一个递归函数，深度平时是 1，只在最后一次调用里是 300，这时内核已经升层。内核在那条语句之后再写四个局部变量，返回新旧局部变量的和。
+  处理函数和递归函数都是带可变参数的函数，P3 不编译它们，所以 P3 上要求预热后强制升层的那一遍正好进入升层代码 2 次（内核的第二、第三次调用）。
+  去掉修复，前十二个内核失败，对照的一个通过。P4 上只比较结果，没有一个对所有内核都成立的次数：amd64 上量到四个内核（`__index`、`__newindex`、两个全局变量的）进入升层代码 0 次，方法查找的内核 4 次，其余 2 次；`__eq` 一段在 P4 上跳过，原因同 §18。
+- **P4 为什么不能收到 2**：把 `arena_p4.go` 里的 `wasmTier` 改成 `true`，P4 构建下这个测试的 `__add`、`__unm`、`__concat`、方法查找四段失败。
+
+### 19.3 循环跳回处的检查点助手不先同步（#395）
+
+- **现象**：`Safepoint` 是 P3 的助手里唯一不经过 `gibCI` 的一个，它直接调用 `MaybeCollect`。回收如果要执行一个 Lua 写的终结器，终结器的帧从 `th.top` 建起；
+  升层的被调函数在 Wasm 里返回之后，`th.top` 还停在被调函数的栈顶（§18），这个位置在调用方的寄存器中间。
+  现在脚本和公开 API 都走不到这里：`RegisterFinalizer` 在测试之外没有调用者（[#385](https://github.com/Liam0205/wangshu/issues/385) 是同一个前提）。
+- **修法**：`Safepoint` 在回收之前先做一次同步（`syncCurFromSeg`）；终结器的帧让值栈搬了位置时，它和 §19.2 的助手一样返回 2，Wasm 一侧用 `emitHelperStatus` 处理。
+- **验证**：`internal/crescent`（P3 构建）的 `TestSafepoint_FinalizerAfterReturnFast` 两段。`f` 调用 `work`（两个都升层），声明十六个局部变量，再执行一个 `while` 循环；循环体只有数字加法和比较，到 Go 的唯一途径是循环跳回处的检查点。
+  测试手工登记一个 `__gc` 是 Lua 函数的 userdata，打开「每个安全点都回收」。一段的终结器有六个局部变量；另一段的终结器递归 300 层，让值栈搬位置。
+  两段都断言 `f` 的结果、终结器正好执行一次、`work` 经 `call_indirect` 到达、检查点助手至少被调用一次。
+
+### 19.4 变异、批量内核、耗时
+
+- **变异**（P3 构建，包和办法同 §18）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | `TailCall` 不写传递字 | `TestTiered_CalleeEndsInATailCall` 的前五段 |
+  | `okStatus` 总是返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的前十二段、`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的一段 |
+  | `okStatus` 返回 2 但不写传递字 | 同上 |
+  | `Arith` 成功时返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的 `add` |
+  | `Unm` 成功时返回 0 | 同一个测试的 `unary_minus` |
+  | `Concat` 成功时返回 0 | `concat` |
+  | `GetTable` 成功时返回 0 | `index` |
+  | `SetTable` 成功时返回 0 | `newindex` |
+  | `DoGetGlobal` 成功时返回 0 | `global_read` |
+  | `DoSetGlobal` 成功时返回 0 | `global_write` |
+  | `Self` 成功时返回 0 | `method_lookup` |
+  | `Compare` 不带 bit2 | `lt`、`le`、`lt_as_a_condition` |
+  | `Eq` 不带 bit2 | `eq` |
+  | `Compare` 把这一位放在 bit3 | `lt`、`le`、`lt_as_a_condition` |
+  | `emitHelperStatus` 收到 2 时不重新读 `$base` | `add`、`unary_minus`、`concat`、`index`、`newindex`、`method_lookup`、`global_read`、`global_write`，`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的一段 |
+  | `emitHelperStatus` 把不是 0 的状态都当成出错 | 同上 |
+  | `emitUnpackCompare` 只看 bit1 | `lt`、`le`、`lt_as_a_condition`、`eq` |
+  | `emitUnpackCompare` 看到 bit2 时不重新读 `$base` | 同上 |
+  | `Safepoint` 不同步 | `TestSafepoint_FinalizerAfterReturnFast` 的两段 |
+  | `Safepoint` 成功时返回 0 | 同一个测试值栈搬位置的一段 |
+  | 检查点处的 Wasm 代码只认状态 1 | 同上 |
+
+- **批量内核**：§18 的独立审查生成了 11424 个内核（被调函数 8 种 × 调用点 8 种 × 调用之后的局部变量 1、16、60 个 × 调用之后执行的语句 42 种，另有四种外层写法），参照输出来自 `lua5.1`。
+  在 P3 上按四种方式各执行一遍（一开始就强制升层、预热后强制升层、降低阈值、默认阈值），与参照不同的个数：
+
+  | 版本 | 强制升层（两种） | 降低阈值、默认阈值 |
+  |---|---|---|
+  | master（`ffefb09`） | 各 1292 个（被调函数以尾调用结束的 609 个，其余四种被调函数 683 个） | 各 416 个 |
+  | 这条分支 | 0 | 0 |
+
+  每种方式下进入过升层代码的内核个数两个版本相同（强制升层 8553 个，另外两种 5774 个），没有内核因为这些修改不再升层。
+  另一段脚本来自 #388 的独立审查：调用方在调用前后累加 upvalue、往表里追加记录，被调函数里比较两个带 `__eq` 的对象，另有两层、三层的调用链和五层的递归。
+  P3 一开始就强制升层时，master 上处理函数的执行次数和 upvalue 的累加值都偏少（13 行输出全部与 `lua5.1` 不同），这条分支上全部相同；把 `okStatus` 改成总是返回 0，这 13 行又不同，所以它是 #394 的一例。
+- **耗时**：没有量到差别。量的是这条分支的全部四处修改（§18 的读取和本节三处），修改前是这条分支的基线。amd64，`GOMAXPROCS=1`，修改前后各构建 12 个函数排列不同的测试程序（`-ldflags=-randlayout=N`），
+  每个程序每种内核量一次（内核连续执行 15 遍取中位数），两个版本交替；表里是 12 个数的最小值 / 中位数 / 最大值，单位 ms。十一种内核的循环体都要经宿主助手，每种都确认过在升层代码里执行：
 
   ```lua
-  local up = 0
+  local up, up2, up3 = 0, 0, 0
   local t = {}
   for i = 1, 64 do t[i] = i end
+  local sa, sb = "alpha", "beta"
+  local num = "3"
+  local meta = setmetatable({}, {__index = {z = 1}})
   local function leaf(a) return a + 1 end
   kernels.upvalue = function(n) for i = 1, n do up = up + i end return up end
-  kernels.table_get_set = function(n) local s = 0 for i = 1, n do local k = i % 64 + 1 t[k] = i s = s + t[k] end return s end
+  kernels.upvalue3 = function(n) for i = 1, n do up = up + i up2 = up2 + up up3 = up3 + 1 end return up + up2 + up3 end
   kernels.table_get = function(n) local s = 0 for i = 1, n do s = s + t[i % 64 + 1] end return s end
+  kernels.table_get_set = function(n) local s = 0 for i = 1, n do local k = i % 64 + 1 t[k] = i s = s + t[k] end return s end
   kernels.len = function(n) local s = 0 for i = 1, n do s = s + #t end return s end
+  kernels.strcmp = function(n) local c = 0 for i = 1, n do if sa < sb then c = c + 1 end end return c end
+  kernels.arith_str = function(n) local s = 0 for i = 1, n do s = s + num end return s end
+  kernels.index_meta = function(n) local s = 0 for i = 1, n do s = s + meta.z end return s end
+  kernels.tfor = function(n) local s = 0 for r = 1, n / 64 do for k, v in next, t do s = s + v end end return s end
   kernels.call = function(n) local s = 0 for i = 1, n do s = leaf(s) end return s end
   kernels.call2 = function(n) local s = 0 for i = 1, n do s = leaf(s) + leaf(i) end return s end
   ```
 
+  P3 构建：
+
   | 内核（循环次数） | 修改前（最小 / 中位 / 最大） | 修改后（最小 / 中位 / 最大） | 中位数之比 | 两组的范围 |
   |---|---|---|---|---|
-  | `upvalue`（200 万） | 182.53 / 184.75 / 186.52 ms | 180.87 / 184.71 / 186.87 ms | 1.00 | 重叠 |
-  | `table_get_set`（200 万） | 455.02 / 459.41 / 476.50 ms | 458.28 / 468.08 / 474.42 ms | 1.02 | 重叠 |
-  | `table_get`（200 万） | 223.06 / 227.77 / 230.14 ms | 224.18 / 227.71 / 230.46 ms | 1.00 | 重叠 |
-  | `len`（200 万） | 199.52 / 203.45 / 208.38 ms | 199.70 / 205.66 / 206.97 ms | 1.01 | 重叠 |
-  | `call`（100 万） | 155.91 / 157.20 / 177.00 ms | 156.04 / 158.66 / 173.41 ms | 1.01 | 重叠 |
-  | `call2`（100 万） | 308.01 / 313.20 / 347.00 ms | 311.20 / 314.59 / 345.42 ms | 1.00 | 重叠 |
+  | `upvalue`（200 万） | 181.24 / 185.02 / 187.86 | 180.38 / 184.66 / 236.49 | 0.998 | 重叠 |
+  | `upvalue3`（100 万） | 307.64 / 313.53 / 320.01 | 308.48 / 315.14 / 401.79 | 1.005 | 重叠 |
+  | `table_get`（200 万） | 227.74 / 229.28 / 234.19 | 226.61 / 229.11 / 274.89 | 0.999 | 重叠 |
+  | `table_get_set`（200 万） | 456.83 / 466.55 / 519.96 | 461.46 / 468.54 / 567.20 | 1.004 | 重叠 |
+  | `len`（200 万） | 200.21 / 203.95 / 208.16 | 202.74 / 204.80 / 255.19 | 1.004 | 重叠 |
+  | `strcmp`（200 万） | 288.93 / 291.56 / 298.28 | 288.39 / 295.14 / 368.96 | 1.012 | 重叠 |
+  | `arith_str`（200 万） | 238.57 / 245.15 / 251.15 | 243.21 / 247.05 / 311.19 | 1.008 | 重叠 |
+  | `index_meta`（200 万） | 310.22 / 313.63 / 351.71 | 310.62 / 321.48 / 384.55 | 1.025 | 重叠 |
+  | `tfor`（200 万） | 218.16 / 225.25 / 256.40 | 220.49 / 222.52 / 246.65 | 0.988 | 重叠 |
+  | `call`（100 万） | 155.79 / 157.49 / 181.71 | 157.53 / 161.45 / 184.56 | 1.025 | 重叠 |
+  | `call2`（100 万） | 308.52 / 312.19 / 346.96 | 310.98 / 318.75 / 358.48 | 1.021 | 重叠 |
 
-  `call` 和 `call2` 里被调的 `leaf` 太短，没有升层，这两行量的是升层代码调用解释器执行的函数。
+  P4 构建（同样的内核，量的是 P4 的原生代码经同一批助手）：
+
+  | 内核（循环次数） | 修改前（最小 / 中位 / 最大） | 修改后（最小 / 中位 / 最大） | 中位数之比 | 两组的范围 |
+  |---|---|---|---|---|
+  | `upvalue`（200 万） | 38.11 / 38.54 / 38.71 | 38.15 / 38.61 / 38.75 | 1.002 | 重叠 |
+  | `upvalue3`（100 万） | 57.42 / 58.78 / 60.22 | 57.81 / 58.79 / 59.64 | 1.000 | 重叠 |
+  | `table_get`（200 万） | 46.96 / 47.14 / 47.37 | 46.90 / 47.15 / 47.46 | 1.000 | 重叠 |
+  | `table_get_set`（200 万） | 49.02 / 49.07 / 49.21 | 49.01 / 49.17 / 86.36 | 1.002 | 重叠 |
+  | `len`（200 万） | 54.24 / 54.36 / 59.66 | 54.35 / 54.45 / 54.80 | 1.002 | 重叠 |
+  | `strcmp`（200 万） | 52.15 / 52.70 / 53.52 | 52.04 / 52.49 / 53.34 | 0.996 | 重叠 |
+  | `arith_str`（200 万） | 91.44 / 92.80 / 94.30 | 91.96 / 92.91 / 128.85 | 1.001 | 重叠 |
+  | `index_meta`（200 万） | 219.92 / 224.01 / 230.49 | 219.43 / 225.45 / 244.40 | 1.006 | 重叠 |
+  | `tfor`（200 万） | 153.74 / 154.19 / 158.54 | 153.75 / 153.96 / 156.22 | 0.998 | 重叠 |
+  | `call`（100 万） | 98.78 / 100.93 / 106.09 | 100.71 / 101.44 / 102.86 | 1.005 | 重叠 |
+  | `call2`（100 万） | 211.07 / 213.39 / 224.89 | 210.89 / 213.94 / 242.97 | 1.003 | 重叠 |
+
+  二十二行两组的范围都重叠，中位数之比在 0.988 到 1.025 之间。`call` 和 `call2` 里被调的 `leaf` 太短，没有升层，这两行量的是升层代码调用解释器执行的函数。
+  P3 修改后一组的最大值有九个来自同一个程序（第 5 个排列）：它在十一种内核上比同组另外十一个程序的中位数高 11% 到 28%，其中九种高过另外十一个程序的最大值
+  （例如 `upvalue` 是 236 ms，另外十一个程序是 180 到 186 ms）。挑五种内核隔一段时间再量两遍，数字不变。把这个文件原样复制一份（两份逐字节相同）再量一遍，
+  十种内核与另外十一个程序的中位数相差不到 2%（`upvalue` 185 ms），`index_meta` 高 7%。同一份代码换一个文件就不慢，所以这个程序的偏高不是这次修改带来的；原因没有查。
+  表里用的是原来那个文件量到的数。

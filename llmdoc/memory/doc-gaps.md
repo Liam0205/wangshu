@@ -149,7 +149,19 @@
 
 - **【已完成 2026-11-30，#387】P3 升层调用返回之后，宿主回调把帧建在调用方的寄存器中间** — 升层的被调函数在 Wasm 里撤销自己的帧，调用方把栈顶写回线性内存里的栈顶字，
   Go 一侧的 `th.top` 没有跟着变；之后元方法或者泛型 for 的迭代器调用从 `th.top` 起建帧，盖掉调用方还活着的局部变量，默认阈值下就出现。
-  现在宿主助手入口的同步（`syncCurFromSeg`）每次都把栈顶从栈顶字读回来。记录在 [P3 implementation-progress §18](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+  调用方接下来的调用要扩大值栈时，`th.top` 以上的寄存器也不被复制到新的栈段。
+  现在 P3 构建里宿主助手入口的同步（`syncCurFromSeg`）每次都把栈顶从栈顶字读回来。记录在 [P3 implementation-progress §18](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+
+- **【已完成 2026-11-30，#393】P3 升层的被调函数以 Lua 尾调用结束之后，调用方的寄存器全部错位** — 调用方经 `call_indirect` 进入被调函数，返回之后从传递字读回自己的寄存器基址；
+  尾调用链由解释器执行完，解释器的返回不写传递字，调用方读到的是被调函数的基址，默认阈值下就出现。现在 `TailCall` 助手在链执行完之后写传递字。
+  记录在 [P3 implementation-progress §19.1](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+
+- **【已完成 2026-11-30，#394】P3 升层代码里的元方法让值栈搬了位置之后，升层代码继续按旧位置读写寄存器** — Wasm 一侧把寄存器基址放在局部变量里，只有 `CALL` 和 `TFORLOOP` 在助手返回之后刷新它；
+  算术、取负、连接、比较、表读写、全局变量读写、方法查找的助手调用的元方法让值栈换了栈段之后，升层代码用的还是旧地址，默认阈值下就出现。
+  现在这些助手在值栈搬过位置时返回一个专门的状态，Wasm 一侧据此重新读基址。记录在 [P3 implementation-progress §19.2](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+
+- **【已完成 2026-11-30，#395】P3 循环跳回处的检查点助手不先同步 Go 一侧的帧深度和栈顶** — 它触发的回收如果执行 Lua 写的终结器，终结器的帧会建在调用方的寄存器中间。
+  现在没有入口能登记终结器，脚本走不到；助手已经改成先同步。记录在 [P3 implementation-progress §19.3](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
   登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
