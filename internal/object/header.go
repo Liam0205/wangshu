@@ -96,9 +96,10 @@ func SetColor(h uint64, c uint8) uint64 {
 }
 
 // FlagScratchMask is the part of the flags field that belongs to the collector while a
-// collection runs. Whatever it writes there for an object type (a table's mode bits,
-// TableFlagMode*) the sweep clears on every object it keeps, with ClearScratchFlags, so
-// these bits are zero whenever a script runs. No object type may keep a lasting flag here.
+// collection runs. Whatever it writes there for an object type (a table's mode bits:
+// TableFlagModeKnown, TableFlagWeakKey, TableFlagWeakVal) the sweep clears on every object
+// it keeps, with ClearScratchFlags, so these bits are zero whenever a script runs. No object
+// type may keep a lasting flag here.
 const FlagScratchMask uint8 = 0xE
 
 // ClearScratchFlags returns h with the collector's scratch flags cleared.
