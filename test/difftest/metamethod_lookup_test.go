@@ -89,8 +89,11 @@ GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelBody, false},
 GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelBody, false},
 	{"eq_two_metatables_holding_nan",
 		`GA, GB = setmetatable({}, {__eq = 0/0}), setmetatable({}, {__eq = 0/0})`, eqKernelBody, false},
+	// The minus zero is computed: as a constant, -0 shares the slot of 0 in lua5.1's constant
+	// table and both handlers would be plus zero.
 	{"eq_two_metatables_holding_zero_and_minus_zero",
-		`GA, GB = setmetatable({}, {__eq = 0}), setmetatable({}, {__eq = -0})`, eqKernelBody, false},
+		`local zero = 0
+GA, GB = setmetatable({}, {__eq = zero}), setmetatable({}, {__eq = -zero})`, eqKernelBody, false},
 	{"eq_handler_is_false",
 		`local mt = {__eq = false}
 GA, GB = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelBody, false},
