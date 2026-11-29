@@ -369,7 +369,7 @@ mark 的核心是「从一个对象出发,找出它引用的所有子 arena 对�
 | otype | 要扫的字段(承 [01](./01-value-object-model.md) §5 布局) | 说明 |
 |---|---|---|
 | **String** | **无** | 字符串是叶子,内容是字节,不引用任何对象。标黑即止 |
-| **Table** | ① array 段 `Value[asize]` 每槽(若 `IsCollectable`)② node 段每 Node 的 `key`、`val`(若 `IsCollectable`);已删除的节点(val 为 Nil,[01](./01-value-object-model.md) §5.2)只标记赋 nil 留下的字符串键,其他可回收的键、回收器清掉的条目的键都不标记;有不标记的可回收键时把强表登记进 deadKeyList(§8.4)③ `metaRef`(若非 0)。**弱表例外**:先读元表的 `__mode`(`Collector.weakMode`),弱侧不标记并登记 weakList(§8.4,承 07 §13) | array/node 是附属块(§1.3),由表头顺带遍历;遍历 node 全部 `nsize` 槽(含空槽,空槽 key/val 为 Nil 不可回收,跳过) |
+| **Table** | ① array 段 `Value[asize]` 每槽(若 `IsCollectable`)② node 段每 Node 的 `key`、`val`(若 `IsCollectable`);已删除的节点(val 为 Nil,[01](./01-value-object-model.md) §5.2)只标记赋 nil 留下的字符串键,其他可回收的键、回收器清掉的条目的键都不标记;有不标记的可回收键时把强表登记进 deadKeyList(§8.4)③ `metaRef`(若非 0)。**弱表例外**:先读元表的 `__mode`(`Collector.markMetatable`),弱侧不标记并登记 weakList(§8.4,承 07 §13) | array/node 是附属块(§1.3),由表头顺带遍历;遍历 node 全部 `nsize` 槽(含空槽,空槽 key/val 为 Nil 不可回收,跳过) |
 | **Closure(Lua)** | `upvalRef[nupvals]` 每个(指向 Upvalue 对象) | flags bit0=0;protoID 是整数 ID,**不扫** |
 | **Closure(Host)** | `upval[nupvals]` 每个(是 Value,若 `IsCollectable`) | flags bit0=1;hostFnID 是整数 ID,**不扫**;host upvalue 是直接 Value 非 Upvalue 对象 |
 | **Upvalue** | ① `value`(word2,关闭态存值;若 `IsCollectable`)② 开放态:标记所属线程栈槽 `thread.stack[idx]` 里的值(经 `Roots.OpenUpvalue`;槽在所属线程 top 之上时不标记) | 所属线程可能是没有引用的挂起协程，它的栈不会被扫，而共享这个 upvalue 的闭包还活着，所以在 upvalue 处标记(同 `lgc.c` `reallymarkobject`,#291);该协程回收前先关闭这些 upvalue,见 [08](./08-coroutines.md) §6.1 |
@@ -617,7 +617,7 @@ func (c *Collector) MaybeCollect() {
 P3 的循环在跳回开头时不调 `MaybeCollect`，读的是 gcPending 标志字，这个字要跟着 `stopped` 变；断言它的是 `internal/gc` 的 `TestCollect_EndsAStopInTheGCPendingWord`。
 上面两个升层测试看不到这个字：它们的循环每一圈都建表，建表的助手自己调 `MaybeCollect`，回收是从那里发起的。
 `restart` 之后官方把阈值设成当前总量，下一次分配检查就开始一轮回收；望舒只清标志，按原来的阈值继续。这只是回收时机的差别，谁先谁后取决于 `stop` 之前阈值还剩多少。
-实测，每个进程量一次，脚本是（`live` 是存活数据的个数，第三行的回收按表里第一列做或者不做）：
+实测，每个进程量一次，脚本文件原样执行（官方是 `lua5.1 文件名`），脚本是（`live` 是存活数据的个数，第三行的回收按表里第一列做或者不做）：
 
 ```lua
 local keepLive = {}
@@ -633,16 +633,19 @@ print(w[1] == nil and "gone" or "alive")
 ```
 
 n 取 5、50、500、5000、50000、500000，表里写的是结果变化的那两格。最后一个循环换成 `local t = {}` 或者 `keep[i] = {}`，这 24 格的结果相同；
-分界在哪个 n 取决于 `restart` 时阈值还剩多少，脚本在这之前多分配或少分配一点，分界附近的那一格就可能不同。
+分界在哪个 n 取决于 `restart` 时阈值还剩多少，脚本在这之前多分配或少分配一点（哪怕只是多解析一个参数），分界附近的那一格就可能不同。
 
 | `stop` 之前 | 存活数据 | 官方 | 望舒 |
 |---|---|---|---|
 | 先做一次完整回收 | 没有 | n = 50 还在，n = 500 已回收 | 同官方 |
 | 先做一次完整回收 | 5 万个小表 | n = 5000 还在，n = 50000 已回收 | n = 50000 还在，n = 500000 已回收 |
-| 不做 | 没有 | n = 5 还在，n = 50 已回收 | 同官方 |
+| 不做 | 没有 | n = 50 还在，n = 500 已回收 | n = 5 还在，n = 50 已回收 |
 | 不做 | 5 万个小表 | n = 5000 还在，n = 50000 已回收 | 同官方 |
 
-刚做过完整回收时望舒的阈值是存活量的两倍，要再分配这么多才回收，所以第二行比官方晚；没有刚做过回收时，建存活数据期间攒下的分配量已经接近阈值，两边差不多。
+官方在 `restart` 之后的第一次分配检查就开始一轮增量回收，弱表要等这一轮的标记做完才清，存活数据越多，做完得越晚。望舒要等分配量到阈值，到了就一次做完。
+刚做过完整回收时望舒的阈值是存活量的两倍，要再分配这么多才回收，所以第二行比官方晚。没有做过回收的新 State，初始阈值是 16KB，到脚本调用 `stop` 时已经分配了约 14KB（主要是标准库），
+再分配 2KB 多就回收，所以第三行比官方早：把那个循环一圈一圈看，望舒在第 23 圈清掉弱表里的对象，官方在第 79 圈。
+第一行两边落在同一格里，细看也不在同一圈（官方第 131 圈，望舒第 301 圈）；第四行建存活数据期间望舒已经回收过几次，阈值还剩 1.4MB，与官方做完一轮标记所需的分配量落在同一格（官方第 37776 圈，望舒第 25361 圈）。
 
 ### 8.3 GC pacing / 触发阈值(分配量驱动)
 
