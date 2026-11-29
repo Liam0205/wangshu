@@ -1636,6 +1636,9 @@ func patchBCondArm64(cb *codeBuf, bufOff, targetOff int32) {
 }
 
 // emitTESTSETArm64Inline emits `if Truthy(R(B)) != C then pc++ else R(A) := R(B)`.
+// The store belongs to the branch that goes on to the next instruction
+// (succExec): the truthy one for C != 0 (`or`), the other one for C == 0
+// (`and`).
 //
 // Sequence:
 //
@@ -1646,11 +1649,12 @@ func patchBCondArm64(cb *codeBuf, bufOff, targetOff int32) {
 //	mov X4, #False
 //	cmp X0, X4
 //	b.eq notTruthy
-//	; truthy: R(A) := R(B); pick succ based on C
-//	str X0, [X26 + A*8]
-//	b <succExec if C != 0 else succSkip>
-//	; notTruthy: skip R(A) write
-//	b <succSkip if C != 0 else succExec>
+//	; truthy:
+//	;   C != 0: str X0, [X26 + A*8]; b succExec
+//	;   C == 0: b succSkip
+//	; notTruthy:
+//	;   C != 0: b succSkip
+//	;   C == 0: str X0, [X26 + A*8]; b succExec
 func emitTESTSETArm64Inline(cb *codeBuf, a, b, c uint8, succExec, succSkip int) {
 	nilBits := uint64(value.Nil)
 	falseBits := uint64(value.False)
@@ -1665,21 +1669,25 @@ func emitTESTSETArm64Inline(cb *codeBuf, a, b, c uint8, succExec, succSkip int) 
 	beq2Off := int32(len(cb.bytes))
 	cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondEQ, 0))
 
-	// truthy branch: store R(A) := R(B) then dispatch
-	cb.emit(jitarm64.EmitStrXtToXnDisp(nil, 0, regX26, uint16(a)*8))
-	var truthySucc, notTruthySucc int
-	if c != 0 {
-		truthySucc = succExec
-		notTruthySucc = succSkip
-	} else {
-		truthySucc = succSkip
-		notTruthySucc = succExec
+	storeAndGoOn := func() {
+		cb.emit(jitarm64.EmitStrXtToXnDisp(nil, 0, regX26, uint16(a)*8))
+		emitJMPArm64Fixup(cb, succExec)
 	}
-	emitJMPArm64Fixup(cb, truthySucc)
 
-	// notTruthy branch: no store
+	// truthy branch
+	if c != 0 {
+		storeAndGoOn()
+	} else {
+		emitJMPArm64Fixup(cb, succSkip)
+	}
+
+	// notTruthy branch
 	notTruthyOff := int32(len(cb.bytes))
-	emitJMPArm64Fixup(cb, notTruthySucc)
+	if c != 0 {
+		emitJMPArm64Fixup(cb, succSkip)
+	} else {
+		storeAndGoOn()
+	}
 
 	patchBCondArm64(cb, beq1Off, notTruthyOff)
 	patchBCondArm64(cb, beq2Off, notTruthyOff)
