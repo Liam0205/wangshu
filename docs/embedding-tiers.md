@@ -76,9 +76,9 @@ stats := st.TierStatsSnapshot()
 
 ## 5. Step budget 在分层执行下的语义
 
-`SetStepBudget` 的语义在所有档位一致:超出预算的脚本以 `instruction budget exceeded` 错误终止。它是**工作量预算**,不是纯指令计数——每个 preempt 点(循环回跳、调用/帧入口、TFORLOOP)计一个单位,此外 bulk 字符串操作按搬运的字节数额外计费:**CONCAT 与三个批量构造函数 `string.rep` / `string.format` / `table.concat`** 都按结果字节数计 `len>>6`(1 单位 / 64 字节),使 byte-heavy 的字符串构造无法在小预算内无界运行(见 `internal/crescent` 的 `chargeBulkWork` / `ChargeBulkWork`,issue #166/#167 与 #222)。单次约 1 MiB 的构造计约 16K 单位;小于 64 字节的额外计 0。**`table.concat` 按字节而不是元素个数计**——它的遍历被表的长度界住,而字节数不受界。分层执行下实现方式不同,精度有差别:
+`SetStepBudget` 的语义在所有档位一致:超出预算的脚本以 `instruction budget exceeded` 错误终止。它是**工作量预算**,不是纯指令计数——每个 preempt 点(循环回跳、调用/帧入口)计一个单位,此外 bulk 字符串操作按搬运的字节数额外计费:**CONCAT 与三个批量构造函数 `string.rep` / `string.format` / `table.concat`** 都按结果字节数计 `len>>6`(1 单位 / 64 字节),使 byte-heavy 的字符串构造无法在小预算内无界运行(见 `internal/crescent` 的 `chargeBulkWork` / `ChargeBulkWork`,issue #166/#167 与 #222)。单次约 1 MiB 的构造计约 16K 单位;小于 64 字节的额外计 0。**`table.concat` 按字节而不是元素个数计**——它的遍历被表的长度界住,而字节数不受界。分层执行下实现方式不同,精度有差别:
 
-- P1:在每个 preempt 点(函数/帧入口、负向 `JMP` / `FORLOOP` 循环回跳、`TFORLOOP`)精确计一个单位,并额外计 CONCAT 与三个批量构造函数的字节工作量;普通直线 opcode(`MOVE`/`ADD` 等)不逐条计费。它是各档里 preempt 点计量最精确的,但**不是逐指令计量**——不要据此按指令数计费;若确需逐指令口径,应作为独立能力单独实现和测试;
+- P1:在每个 preempt 点(函数/帧入口、负向 `JMP`、继续循环的 `FORLOOP`;泛型 for 的回跳是 `TFORLOOP` 后面那条负向 `JMP`,`TFORLOOP` 自己不计)精确计一个单位,并额外计 CONCAT 与三个批量构造函数的字节工作量;普通直线 opcode(`MOVE`/`ADD` 等)不逐条计费。它是各档里 preempt 点计量最精确的,但**不是逐指令计量**——不要据此按指令数计费;若确需逐指令口径,应作为独立能力单独实现和测试;
 - P3/P4:升层代码内不逐指令计数,改为在**函数入口、调用点、循环回跳(back edge)**按燃料(fuel)计费——每段进入时预支一段配额,在 back edge/调用处耗尽时结账并检查预算;CONCAT 字节计费经共享 `doConcat`、三个批量构造函数的字节计费经共享 stdlib 实现,对所有档位一致生效;
 - 因此 P4 下预算的触发点有**一段配额的粒度误差**(不会无限超支;纯算术死循环、自尾递归死循环都会被 back edge 燃料按期截停);
 - `context.Context` 取消同理:在 back edge/调用检查点生效,不是逐指令生效。

@@ -2897,7 +2897,7 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
   amd64 上走重放，步数预算用完时的报错和栈回溯与解释器逐字相同；把 `LoopPreempt` 的 pc 改回 FORPREP，垫过的那段失败。arm64 上执行过。
   ⑤ 由 `TestTiered_StepBudgetLineInGenericFor`（P3、P4 都构建）验证：用 `next` 遍历一张 30 万个元素的表，`in nx, u do` 写在一行、循环体在下一行，
   短内核和垫过的各一段；amd64 的 P4 上两段的循环都走重放，把 `LoopPreempt` 的 pc 改回 TFORLOOP，两段都失败（差一行）。arm64 的 P4 上两段由
-  原生翻译编译，执行过。这个测试在 P3 上也执行：循环体是写在一行里的一条语句时，P3 在泛型 for 上报的行与解释器相同（循环体以 if 语句结尾时不同，见 #357 和 [P3 过程记录 §16](../p3-wasm-tier/implementation-progress.md)）。
+  原生翻译编译，执行过。这个测试在 P3 上也执行：循环体是写在一行里的一条语句时，P3 在泛型 for 上报的行与解释器相同（循环体以 if 语句结尾时当时不同，后来在 #357 修了，见 [P3 过程记录 §16](../p3-wasm-tier/implementation-progress.md)）。
 - **为什么长期没被发现**：`p4Corpus` 里出错的用例大多把内核直接放在 `pcall` 下面，升了层也不在升层代码里执行（#333）；比较报错文本的测试
   又常把整段位置前缀去掉，行号错了看不出来；用例的内核都只有几条指令，到不了 pc 256。
 

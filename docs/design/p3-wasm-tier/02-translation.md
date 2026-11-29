@@ -270,6 +270,7 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 (if (i32.lt_s (i32.const sBx) (i32.const 0))   ;; 编译期常量条件,实际不发指令
   (then
     ;; 回边 safepoint:gcPending 检查 + onBackEdge 通知
+    ;; (实际发射的检查还把循环配额字减一,减到 0 也跨层,见 §3.5.2「步数预算和 context 取消」一条)
     (if (i32.load (global.get $gcPending))
       (then (call $h_safepoint (local.get $base) (i32.const PC))))
     ;; (P3 不调 OnBackEdge —— 那是 P1 解释器的 profile 入口,
@@ -282,7 +283,7 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 - 关键设计:**控制流在编译期解决**——sBx 是编译期常量,目标 pc 已知,翻译器为 Proto.Code 每个跳转目标建一个 Wasm 基本块标签 `$L_<pc>`,JMP 翻译为 `br $L_<target>`。运行期没有 pc 算术。
 - back edge safepoint:back edge 是循环回跳,gcPending 检查在此触发(承 [05-safepoint-gc](./05-safepoint-gc.md) §3 三类 safepoint 之一)。FORLOOP 是热 back edge 的主要形式,JMP 向后跳通常用于 while/repeat 循环。
 - 与解释器同构验证(execute.go 201-210 行):`if SBx(i) < 0: preempt + OnBackEdge; ci.pc += SBx(i)`。
-  - `preempt`(异步抢占)→ wazero 自管(roadmap §2 税二「已验证」),P3 不发等价指令([00-overview](./00-overview.md) §8 第二行),编译产物借用 wazero back edge 检查点。
+  - `preempt`(步数预算和 context 取消)→ 在跳回的边的 safepoint 里做:循环配额字减到 0 时跨层调 `h_safepoint`,宿主在那里检查预算和取消(§3.5.2)。Go 运行时的异步抢占是另一回事,由 wazero 生成码自己的检查点负责(roadmap §2 税二「已验证」,[00-overview](./00-overview.md) §8 第二行)。
   - `OnBackEdge`(热度计数)→ gibbous 帧已升层,**不再计热**(详见 §3.5 论证)。
   - `ci.pc += SBx(i)` → 静态 br,运行期不需要写 pc;但 traceback 仍需 pc 物化到 CallInfo.savedPC,见 §4。
 - **边角 case**:`JMP 0`(原地跳)在 codegen 中通常不出现,但若出现,翻译为无操作 + back edge safepoint(因 sBx=0 ≥ 0 实际是「向前跳 0 步」,无 back edge)。
@@ -832,6 +833,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
     (i64.store offset=8*A     (local.get $base) (i64.reinterpret_f64 (local.get $idx)))
     (i64.store offset=8*(A+3) (local.get $base) (i64.reinterpret_f64 (local.get $idx)))
     ;; 回边 safepoint:仅检查标志,一次 i32.load + 几乎恒不跳的分支(05 §3)
+    ;; (实际发射的检查还把循环配额字减一,减到 0 也跨层,见下面「步数预算和 context 取消」一条)
     (if (i32.load (global.get $gcPending))
       (then (call $h_safepoint (local.get $base) (i32.const PC))))
     ;; (P3 不调 OnBackEdge:gibbous 帧已升层,不再热度计数)
@@ -946,7 +948,9 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 - 关键设计:CLOSURE 后随 `nupvals` 条伪指令(MOVE/GETUPVAL,02 §4 CLOSURE 注),这些伪指令**不是独立 opcode**,而是 CLOSURE 的附属数据,描述每个 upvalue 从「父帧栈槽」(MOVE)还是「父 closure 的 upvalue」(GETUPVAL)捕获。
 - 编译期解析:翻译器扫到 CLOSURE 时,读后随 `nupvals` 条伪指令作为 upvalue 捕获描述符,**整体交给 `$h_closure` 助手**(传 pc,助手自取后随伪指令)——助手内 `makeClosure`(execute.go 381-383 行)处理 upvalue 捕获(开放/关闭语义)。翻译器跳过这 `nupvals` 条伪指令不单独翻译(它们已被 CLOSURE 消化)。
-- **伪指令落在基本块末尾**：创建闭包的语句后面紧跟一个跳转目标时（`if` 分支的最后一条语句、循环体的最后一条语句），基本块的最后一个字是伪指令，不是指令。
+- **伪指令落在基本块末尾**：最后一条伪指令后面的那条指令是跳转目标时，基本块的最后一个字是伪指令，不是指令。这样的写法有：闭包是 `if` 分支的最后一条语句，
+  是数值 for 或泛型 for 循环体的最后一条语句（后面是 FORLOOP / TFORLOOP，循环入口跳到那里），是 `or` 的右操作数（`cb = cb or function … end`），
+  或者后面紧跟一个 `while` / `repeat` 循环（循环的第一条指令是跳回的目标）。`while` 和 `repeat` 循环体的最后一条语句不算：伪指令后面是循环自己的 JMP 或 `until` 的条件，在同一个基本块里。
   `emitBlockBody` 把块的最后一条指令当结束指令单独处理，所以前缀循环跳过伪指令之后要看一眼有没有越过最后一个字：越过了，这个块就没有自己的结束指令，
   直接发射到唯一后继的边（`emitFallthrough`）。把那个字当指令发射会执行 `R(0) := R(B)` 或 `R(0) := Upval[B]`（#382）。
 - 为什么全经助手:upvalue 捕获涉及「开放 upvalue 链」管理([../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §8.3),且闭包分配走 arena,内联翻译过于复杂(开放/关闭 upvalue 协议是工程难点,[00-overview](./00-overview.md) §5 PW7 = 0.5-1 人月)。走助手最稳。
