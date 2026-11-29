@@ -214,7 +214,7 @@ func emitGETUPVALInlineArm64(cb *codeBuf, a, b uint8) {
 
 // -----------------------------------------------------------------------
 // emitCallInlineFastPathArm64 — mirror of amd64 emitCallInlineFastPath.
-// Guards R(A) tag + IC protoID + flags/arity, then (when eligible)
+// Guards R(A) tag + not a host closure + IC protoID + flags/arity, then (when eligible)
 // dispatches segment-to-segment; otherwise exit-reasons to
 // HelperExecutePlainCall (fast body) or HelperCall (guard-fail slow
 // path). Returns true if it consumed the CALL.

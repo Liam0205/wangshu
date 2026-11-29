@@ -5383,11 +5383,9 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		//
 		// **Spike 1 simplified shape**: word0/1/2/4 imm are computed at compile
 		// time from quantities known to the caller proto; the real values need
-		// callee.Proto metadata (MaxStack + protoID). Currently
-		// archSupportsFrameInline=false blocks it and info.useFrameInline is not
-		// actually set, so this batch lands 0 placeholders, awaiting the
-		// commit-5 real integration where analyzeSelfCallSpecForm computes and
-		// fills them.
+		// callee.Proto metadata (MaxStack + protoID). They stay 0
+		// placeholders: the host does not read the frame the segment writes
+		// (ExecuteCalleeFromInlineFrame takes it off again and builds its own).
 		var word0, word1, word2, word4 uint64
 		buf = archEmitFrameInlineBuildVoid0ArgSkeleton(buf,
 			ciDepthAddrOff, ciSegBaseAddrOff, info.callA,
