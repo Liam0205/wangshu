@@ -1892,6 +1892,68 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 - **没有在这里做的**：arena 到达上限之后 `State` 该是什么状态（会分配的执行大多失败，要宿主 `Collect()`）是 [#376](https://github.com/Liam0205/wangshu/issues/376)、[#378](https://github.com/Liam0205/wangshu/issues/378) 的范围。
   `State` 没有 `Close`，P3 构建里正常建成的 `State` 的 wazero runtime 和线性内存同样没有人关（`arenaCleanup` 没有调用它的代码），与 P4 的代码页一起记在 [#328](https://github.com/Liam0205/wangshu/issues/328)。
 
+## 2026-11-30：`==` 查找 `__eq`、算术处理器、`#userdata` 三处按官方的规则（#389、#390、#391）
+
+三处都是修 P4 的 [#388](https://github.com/Liam0205/wangshu/issues/388)（原生 `==` 不调用 `__eq`）时对照 `lvm.c` 读解释器发现的，默认构建就出现，P3、P4 经宿主助手走的是同一段代码。
+规则写在 [07](./07-metatables-metamethods.md) §2.4、§7、§9.1。
+
+| issue | 修改前 | 官方 5.1.5 | 改动 |
+|---|---|---|---|
+| [#389](https://github.com/Liam0205/wangshu/issues/389) | `==` 只在两个操作数都是表时查 `__eq`，并且要求处理器是函数、两边的处理器逐位相同 | 两个 userdata 也查；处理器是什么值都调用；两张元表是同一张时直接用它的 `__eq`，否则两个处理器按 rawequal 比较 | `execute.go` 新增 `eqHandler`（照 `get_compTM` 写），`doCompare` 的 EQ 一支取到处理器就交给 `callMetaHandler` |
+| [#390](https://github.com/Liam0205/wangshu/issues/390) | 算术元方法的处理器不是函数时报 `attempt to call a <type> value`，带 `__call` 的表也报 | 处理器经普通的调用执行，带 `__call` 的表被调用 | `meta.go` 的 `arithMeta` 去掉对处理器类型的判断；不能调用的值仍然报同一句话，由 `callMetaHandler` 报 |
+| [#391](https://github.com/Liam0205/wangshu/issues/391) | `#` 对字符串和表以外的值直接报错 | 先查 `__len`，处理器收到操作数和 nil | `execute.go` 的 LEN 一支和 `gibbous_host.go` 的 `Len` 在报错之前查 `__len` |
+
+脚本里拿得到的带元表的 userdata 是 `io` 库的文件句柄（`getmetatable(io.stdout)` 返回它们共用的元表），以及宿主经 `NewUserdata` 创建的。
+数字、nil、布尔值、函数的类型级元表要靠 `debug.setmetatable`，望舒没有这个函数，所以 `#` 对这些类型仍然直接报错，与官方在没有设置类型级元表时相同。
+
+**其他元方法没有这两类问题。** 修之前在文件句柄和表上逐个比较过：`__lt`、`__le`、`__concat`、`__unm`、`__call`、`__newindex` 的处理器是带 `__call` 的表、数字、字符串、布尔值时，望舒与 `lua5.1` 的结果相同；
+文件句柄上的 `__lt`、`__le`（含没有 `__le` 时用 `__lt`）、`__add`、`__concat`、`__unm`、`__call` 也相同。
+
+**验证。** `test/difftest` 的 `TestDiff_MetamethodLookup`（每种构建）四十六个内核与 `lua5.1` 比较：三十四个 `==` / `~=`（十四个是处理器不会被调用的操作数组合，例如两个数字、同一张表、表和别的类型、只有一边有元表；
+二十个是两张带元表的表或者两个 userdata，包括处理器是带 `__call` 的表、数字、`false`，同一张元表里放 NaN，两张元表各放 NaN、各放 `0` 和 `-0`）、四个算术、八个取长度。
+`TestTiered_MetamethodLookup`（P3、P4）用同一批内核按四种升层方式执行。把 `execute.go`、`meta.go`、`gibbous_host.go` 三个文件换回修改前的内容（`go test -overlay`），
+默认构建下十五个内核与官方不同（八个 `==`、两个算术、五个取长度），P3、P4 构建下也是这十五个，各种升层方式都与解释器一样错。
+
+**变异**（默认构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
+
+| 改法 | 失败的测试 |
+|---|---|
+| `eqHandler` 不处理两个 userdata | `TestDiff_MetamethodLookup` 两段（userdata 的 `__eq` 是函数、是数字） |
+| `eqHandler` 不处理两张表 | `TestDiff_MetamethodLookup` 十二段、`TestDiff_FeatureProbes`（`probe_meta_eq`）、`TestDiff_RandomScripts` |
+| 两张元表是同一张时仍然比较两个处理器 | `TestDiff_MetamethodLookup` 一段（同一张元表里放 NaN） |
+| 两个处理器按位比较，不按 rawequal | `TestDiff_MetamethodLookup` 一段（两张元表各放 NaN） |
+| 不比较两个处理器，第二个不是 nil 就用第一个 | `TestDiff_MetamethodLookup` 两段（两个不同的函数、两张元表各放 NaN）、`TestDiff_FeatureProbes`（`probe_meta_eq_different_mt`） |
+| 不看第二个操作数的元表 | `TestDiff_MetamethodLookup` 三段（上一行的两段，加上只有第一张表有元表）、`TestDiff_FeatureProbes`（同上） |
+| 处理器不是函数就当成没有 | `TestDiff_MetamethodLookup` 七段 |
+| 处理器收到的两个实参对调 | `TestDiff_MetamethodLookup` 三段 |
+| 处理器的返回值必须是 `true` 才算相等 | `TestDiff_MetamethodLookup` 一段（返回 `0, false, nil`） |
+| `arithMeta` 恢复对处理器类型的判断 | `TestDiff_MetamethodLookup` 两段 |
+| 解释器的 LEN 不查 `__len` | `TestDiff_MetamethodLookup` 五段 |
+| 解释器的 LEN 把操作数传两次 | `TestDiff_MetamethodLookup` 一段（处理器检查第二个实参是 nil） |
+| 解释器的 LEN 只传一个实参 | `TestDiff_MetamethodLookup` 一段（处理器检查实参个数是 2） |
+
+同样十三行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第五、第六行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败。
+宿主助手 `Len`（升层代码取长度经过它，默认构建里没有调用者）的两种改法只在 P3、P4 构建下有测试失败：不查 `__len` 时 `TestTiered_MetamethodLookup` 五段，只传一个实参时一段。
+解释器的 LEN 调用处理器之后有三行重新取当前帧、原型和指令数组，去掉它们没有测试失败，是等价的改法：`currentCI` 总是返回同一个地址，处理器返回之后当前帧还是原来那个函数的帧；
+留着是为了与旁边 `UNM`、算术的写法一致。
+
+**耗时。** 解释器没有变慢。量法：amd64，`GOMAXPROCS=1`，修改前（`d4eb160`）后各构建 12 个函数排列不同的默认构建测试程序（`go test -c -ldflags=-randlayout=N`），
+每个程序里每段脚本在 9 个新建的 State 上各执行一遍取中位数，两个版本交替；表里是 12 个程序的最小值 / 中位数 / 最大值，单位 ms。前四行的内核是
+`local function K(a, b, n) local c = 0 for i = 1, n do if a == b then c = c + 1 end end return c end`，主块里 `for k = 1, 20 do r = K(A, B, N) end`。
+
+| 脚本 | 修改前 | 修改后 | 两组的范围 |
+|---|---|---|---|
+| 两个数字（`K(1, 2, 1000000)`） | 183.60 / 186.44 / 190.28 | 183.75 / 186.51 / 191.31 | 重叠 |
+| 两张没有元表的表（`K({}, {}, 1000000)`） | 445.22 / 447.01 / 454.03 | 364.46 / 365.14 / 366.46 | 分开，修改后低 18% |
+| 同一个类的两个实例，元表里没有 `__eq`（`N` 是 10 万） | 172.61 / 173.66 / 176.07 | 100.73 / 101.03 / 101.45 | 分开，修改后低 42% |
+| 同上，元表里有 `__eq`（返回 `true`） | 308.71 / 310.85 / 327.19 | 240.94 / 245.24 / 269.11 | 分开，修改后低 21% |
+| 沿 `next` 字段走一圈 1000 张没有元表的表，`while n ~= start`，500 圈，重复 20 遍 | 421.47 / 422.77 / 430.06 | 384.25 / 385.00 / 385.88 | 分开，修改后低 9% |
+| `__add` 是函数的两张表相加 10 万次，重复 20 遍 | 296.47 / 302.52 / 320.68 | 297.39 / 299.59 / 310.22 | 重叠 |
+| 对一张表和一个字符串取长度各 50 万次，重复 20 遍 | 333.69 / 335.19 / 336.15 | 330.84 / 331.28 / 333.35 | 分开，修改后低 1% |
+
+比较两张表的四行变快，是因为 `eqHandler` 直接读两个操作数的元表引用：修改前对每个操作数各调一次按名字查元方法的函数，没有元表时也要进去一趟，有元表时两边各驻留、各查一次 `"__eq"`；
+现在没有元表时读一个字就结束，两个操作数共用一张元表时只查一次。取长度那一行的 1% 没有对应的代码改动（字符串和表两支没有动），没有查原因。
+
 ## 相关
 
 [00-overview](./00-overview.md) · [../engineering](../engineering.md) ·
