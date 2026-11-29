@@ -72,12 +72,10 @@ type Collector struct {
 	// (06 §8.4 / 07 §13).
 	weakList []weakTable
 
-	// The interned "__mode" string for this round (null when there is none), and what
-	// weakMode found in the metatables it has looked at this round: a direct-mapped
-	// cache, slot modeSlot(mt) holds the metatable and its mode bits.
-	modeKey       arena.GCRef
-	modeCacheMeta [modeCacheSize]arena.GCRef
-	modeCacheBits [modeCacheSize]uint8
+	// The interned "__mode" string for this round (null when there is none). What
+	// markMetatable finds in a metatable it writes into that metatable's header flags
+	// (object.TableFlagMode*), which the sweep clears.
+	modeKey arena.GCRef
 
 	// Strong tables seen this round with a DEAD node whose key is collectable
 	// and was not marked (clearDeadKeys).
@@ -99,13 +97,6 @@ type Collector struct {
 	strMask    uint32
 	strCount   uint32
 }
-
-const (
-	modeCacheSize = 256 // a power of two; see modeSlot
-
-	modeWeakKey uint8 = 1 << 0
-	modeWeakVal uint8 = 1 << 1
-)
 
 // weakTable is a weakList entry: a table and the sides its metatable's __mode made weak
 // when the table was marked. clearWeakTables goes by this mode, as 5.1's cleartable goes

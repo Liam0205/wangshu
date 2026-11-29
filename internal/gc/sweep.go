@@ -29,8 +29,9 @@ func (c *Collector) sweep() {
 			c.unlinkSweep(prev, ref, next)
 			c.freeObject(ref, object.OTypeOf(h))
 		} else {
-			// Live object: flip to currentWhite, pending the next round's decision.
-			h = object.SetColor(h, current)
+			// Live object: flip to currentWhite, pending the next round's decision,
+			// and drop what this round wrote into its scratch flags (markMetatable).
+			h = object.ClearScratchFlags(object.SetColor(h, current))
 			object.SetHeader(c.a, ref, h)
 			c.liveBytesAfterSweep += uint64(c.objectBytes(ref, object.OTypeOf(h)))
 			prev = ref
