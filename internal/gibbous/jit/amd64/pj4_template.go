@@ -1394,6 +1394,10 @@ const EncodedFrameInlineBuildVoid0ArgSkeletonLen = 120
 //  6. CIDepthInc (10B)
 //
 // **Total**: 40 + 42 + 20 + 4 + 14 + 10 = 130 bytes (original 120 + 10 because the absolute load adds 10).
+//
+// The sequence does not compare depth with the segment's capacity. The slot
+// CI[depth] exists because crescent's enterLuaFrame keeps one free frame above
+// the running one (issue #384).
 func EmitFrameInlineBuildVoid0ArgSkeletonAbsolute(buf []byte,
 	ciDepthAddrOffset, ciSegBaseAddrOffset, arenaBaseOffset int32,
 	callARecv uint8,
