@@ -237,7 +237,7 @@ back edge safepoint 是 P3 相对 P1 解释器**新增的一类布点**——因
 
 #### 1.3.2 成本:一次 i32.load + 几乎恒不跳的分支
 
-> 上面的伪码和下面三条只画了 gcPending 这一项。实际发射的检查（`translate_control.go` 的 `emitBackEdgeSafepoint`）先把循环配额字读出、减一、写回，配额减到 0 或者 gcPending 置位才跨层调 `$h_safepoint`，步数预算和 context 取消也在那次调用里检查，见 [02 §3.5.2](./02-translation.md)。每次跳回的成本因此是两次 `i32.load`、一次 `i32.store` 和一个几乎恒不跳的分支。
+> 上面的伪码和下面三条只画了 gcPending 这一项。实际发射的检查（`translate_control.go` 的 `emitBackEdgeSafepoint`）先把循环配额字读出、减一、写回，配额减到 0 或者 gcPending 置位才跨层调 `$h_safepoint`，步数预算和 context 取消也在那次调用里检查，见 [02 §3.5.2](./02-translation.md)。每次跳回的成本因此是三次 `i32.load`（配额字读两次：减一之前一次，比较时又一次；gcPending 一次）、一次 `i32.store` 和一个几乎恒不跳的分支。
 
 - **`i32.load (global.get $gcPending)`**:wazero 编译后是一次内存/全局读,纳秒级。
 - **`(if ... (then (call $h_safepoint)))`**:`gcPending` 在「循环体不分配」时**恒为 0**(没产生垃圾就没人置 pending),分支**几乎恒不跳**——对现代 CPU 分支预测器极友好(始终预测「不跳」,几乎零误预测罚)。

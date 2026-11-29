@@ -825,8 +825,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 (local.set $limit (f64.reinterpret_i64 (i64.load offset=8*(A+1) (local.get $base))))
 (local.set $step  (f64.reinterpret_i64 (i64.load offset=8*(A+2) (local.get $base))))
 ;; 方向敏感判界:step > 0 → idx <= limit;否则 idx >= limit
-;; step 是编译期常量时(常见,如 for i=1,n do)可特化为单比较
-(if (if (result i32) (f64.ge (local.get $step) (f64.const 0))
+(if (if (result i32) (f64.gt (local.get $step) (f64.const 0))
       (then (f64.le (local.get $idx) (local.get $limit)))
       (else (f64.ge (local.get $idx) (local.get $limit))))
   (then  ;; continue:写回 idx,刷新 v,回跳
@@ -843,8 +842,8 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 - 关键红利:**三槽已被 FORPREP 保证 number**(execute.go 323-341 行 FORPREP 把三槽都规范化为 number),FORLOOP 快路径直发 f64 算术与比较,**零类型校验**——这是数值 for 编译后的最大常数因子优势。execute.go 299-321 行 FORLOOP 段也是直接 `value.AsNumber`(不校验,因 FORPREP 已保证)。
 - 方向敏感判界:`step > 0 → idx <= limit`,否则 `idx >= limit`,与 execute.go 的 `if step > 0 { cont = idx <= limit } else { cont = idx >= limit }` 一致(step 为 0 走后一支,`emitForContinueTest`)。
-- **step 编译期常量特化**:绝大多数数值 for 是 `for i=1,n do`(step=1)或 `for i=n,1,-1 do`(step=-1),step 是常量。此时 `f64.ge step 0` 是编译期可判定的,翻译器直接发对应方向的单比较(`f64.le` 或 `f64.ge`),不发 step 符号判断分支。这是 §9 文档缺口提到的「locals 缓存槽选择」之外的另一个特化点。
-- back edge safepoint:gcPending 检查覆盖「循环体内经助手分配置了 pending、但 collect 被推迟」的回收时机(承 [05-safepoint-gc](./05-safepoint-gc.md) §3 + 对齐 execute.go 的 opcode 末尾检查)。每次跳回是循环配额字的读、减一、写,加一次比较、一次 gcPending 的 `i32.load` 和一个几乎恒不跳的分支,不跨层。循环体不为空时这项检查在「循环体结束 → FORLOOP 所在的块」那条边上(FORLOOP 所在的块是循环头,FORLOOP 到循环体是向前的边),上面伪码把它画在继续的一支里只是示意;只有空循环体的 for 是 FORLOOP 自己跳回自己。
+- **step 的符号在运行期判断**:`emitForContinueTest` 每次迭代读 step、与 0 比较、再按方向比较 idx 和 limit。step 是编译期常量(`for i=1,n do` 的 1)时只发对应方向的单比较,这项特化没有做。
+- back edge safepoint:gcPending 检查覆盖「循环体内经助手分配置了 pending、但 collect 被推迟」的回收时机(承 [05-safepoint-gc](./05-safepoint-gc.md) §3 + 对齐 execute.go 的 opcode 末尾检查)。每次跳回是循环配额字的读、减一、写,再读一次配额字作比较,加一次 gcPending 的 `i32.load` 和一个几乎恒不跳的分支,不跨层。循环体不为空时这项检查在「循环体结束 → FORLOOP 所在的块」那条边上(FORLOOP 所在的块是循环头,FORLOOP 到循环体是向前的边),上面伪码把它画在继续的一支里只是示意;只有空循环体的 for 是 FORLOOP 自己跳回自己。
 - **safepoint 传给宿主的 `PC`**：步数预算用完或 context 取消时，宿主用它给报错和栈回溯定行号，所以它取解释器在这个循环上检查预算的那条指令（`structurize.go` 的 `backEdgePC`）。
   结构化之后，跳回的边是「循环体结束的地方 → 循环头所在的基本块」，循环头是哪条指令决定取哪个 pc：数值 for 的循环头是 FORLOOP（FORPREP 跳到它），解释器在 FORLOOP 上检查，取 FORLOOP 的 pc；
   泛型 for 的循环头是 TFORLOOP，解释器在它后面那条跳回循环体的 JMP 上检查，取那条 JMP 的 pc；`while`、`repeat` 由向后的 JMP 收尾，这条 JMP 就是跳回的边的源基本块的最后一条指令，解释器也在它上面检查。
@@ -950,12 +949,14 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 - 编译期解析:翻译器扫到 CLOSURE 时,读后随 `nupvals` 条伪指令作为 upvalue 捕获描述符,**整体交给 `$h_closure` 助手**(传 pc,助手自取后随伪指令)——助手内 `makeClosure`(execute.go 381-383 行)处理 upvalue 捕获(开放/关闭语义)。翻译器跳过这 `nupvals` 条伪指令不单独翻译(它们已被 CLOSURE 消化)。
 - **伪指令与基本块边界**（#382）：伪指令是数据，翻译器只能跳过它们；把其中一个字当指令发射，执行的是 `R(0) := R(B)` 或 `R(0) := Upval[B]`。基本块的边界与它们有三种位置关系：
   - **边界正好在最后一条伪指令之后**（合法，前端会生成）：最后一条伪指令后面的那条指令是跳转目标，基本块的最后一个字是伪指令，不是指令。例如把闭包赋给局部变量的语句是
-    `if` 语句最后一个分支的最后一条语句，是数值 for 或泛型 for 循环体的最后一条语句（后面是 FORLOOP / TFORLOOP，循环入口跳到那里），闭包是 `and` / `or` 的右操作数
+    `if` 语句最后一个分支的最后一条语句，是数值 for 或泛型 for 循环体的最后一条语句（后面是 FORLOOP / TFORLOOP，循环入口跳到那里），闭包是 `and` / `or` 表达式的最后一个操作数
     （`cb = cb or function … end`），或者后面紧跟一个 `while` / `repeat` 循环（循环的第一条指令是跳回的目标）。
     `emitBlockBody` 把块的最后一条指令当结束指令单独处理，所以前缀循环跳过伪指令之后要看一眼有没有越过最后一个字：越过了，这个块就没有自己的结束指令，
     直接发射到唯一后继的边（`emitFallthrough`）。
-  - **伪指令后面块还没结束**（合法，照常处理）：`while` / `repeat` 循环体的最后一条语句（后面是循环自己的 JMP 或 `until` 的条件），后面还有 `else` / `elseif` 的分支
-    （后面是跳过其余分支的 JMP），闭包赋给全局变量、表的字段或 upvalue（后面是 SETGLOBAL / SETTABLE / SETUPVAL），闭包捕获了所在块里声明的局部变量（后面是 CLOSE）。
+  - **伪指令后面块还没结束**（合法，照常处理）：`while` / `repeat` 循环体的最后一条语句（后面是循环自己的 JMP 或 `until` 的条件），`while` 循环体以 `if` 语句结尾时那个分支的最后一条语句
+    （跳过分支的 JMP 直接跳回循环开头，分支末尾接的是循环自己的 JMP），后面还有 `else` / `elseif` 的分支（后面是跳过其余分支的 JMP），
+    闭包赋给全局变量、表的字段或 upvalue（后面是 SETGLOBAL / SETTABLE / SETUPVAL），闭包捕获了所在块里声明的局部变量（后面是 CLOSE），
+    `and` / `or` 表达式里不在最后的闭包（后面是 TEST），紧挨着的左操作数是比较式的闭包（`a < b and function … end`，后面是跳过两条 LOADBOOL 的 JMP）。
   - **边界落在伪指令中间或者 CLOSURE 与它的伪指令之间**（前端不会生成这样的跳转；`buildCFG` 自己也不能造出这样的边界）：下一个块会从数据开始。
     `buildCFG` 只对 C 不为 0 的 LOADBOOL（它跳过下一条指令）把后面两个字记成块的开头；C 为 0 的 LOADBOOL 是普通赋值，不结束基本块，
     否则 `local done = false` 后面紧跟一个闭包时，第二个字就是伪指令。另有两处检查挡住其余来源：`SupportsAllOpcodes` 遇到伪指令越过块尾的 CLOSURE 就拒绝整个函数，

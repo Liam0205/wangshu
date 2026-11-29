@@ -91,7 +91,7 @@ P3 wasm `internal/gibbous/wasm/translate.go` 已经实现了「逐 op 翻译」�
 
 | 翻译器组件 | P3 wasm 实现 | P4 PJ10 设计 |
 |---|---|---|
-| **CFG 构造** | `cfg.go::buildCFG` — 扫一遍 leader,切 BB,linkSuccs | **完全复用方法论**;P4 单独实现,但 BB 划分规则与 P3 一致(JMP/FORLOOP/FORPREP/RETURN/EQ/LT/LE/TEST/TESTSET/TFORLOOP/LOADBOOL 切 BB)|
+| **CFG 构造** | `cfg.go::buildCFG` — 扫一遍 leader,切 BB,linkSuccs | **完全复用方法论**;P4 单独实现,BB 划分规则与 P3 相同(JMP/FORLOOP/FORPREP/RETURN/EQ/LT/LE/TEST/TESTSET/TFORLOOP/LOADBOOL 切 BB),只有一处不同:P3 只让 C 不为 0 的 LOADBOOL 切 BB,P4 对每条 LOADBOOL 都切([#383](https://github.com/Liam0205/wangshu/issues/383))|
 | **可达性 + 可约简性** | `reachableBlocks` + `analyzeRelooper.isReducible` | **复用算法**;P4 同样要求 reducible CFG(不可约简则 SupportsAllOpcodes 返 false 拒升)|
 | **结构化控制流** | `relooper.go` — 把 reducible CFG 还原成 if/loop/block 结构,wazero 接 wasm 结构化指令 | **不需要还原结构** — 原生码可以直接发 jmp/jcc(条件跳/无条件跳),无需 if/loop 结构化指令。直接按 BB 顺序 emit,BB 间用 label + jmp 链接,比 P3 简单 |
 | **逐 op emit** | `translate.go::translateOp` switch on `bytecode.Op` | **完全复用 switch 结构**;每个 case 调对应 emit 函数 |

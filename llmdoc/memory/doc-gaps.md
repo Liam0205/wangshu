@@ -83,18 +83,18 @@
 
 - **【已完成 2026-11-29，#357】P3 升层后，循环里步数预算用完或 context 取消时报错的行号不同** — 跳回开头处的检查交给宿主的 pc 改成
   解释器检查预算的那条指令：数值 for 取 FORLOOP，泛型 for 取 TFORLOOP 后面的 JMP，`while` / `repeat` 取向后的 JMP。泛型 for 的循环体以 if 语句
-  结尾时原来也不同，一并修了。修好的是「每次迭代只有一个检查位置」的循环，这种循环上报错与解释器逐字相同；循环里有多个检查位置时
+  结尾时原来也不同，一并修了。修好的是「每次迭代只有一个检查位置」的循环，升层代码在这种循环里停下时报错与解释器逐字相同（循环在预算用完之后不久就结束时，升层代码到下一次检查才停，那时已经离开这个循环）；循环里有多个检查位置时
   （嵌套循环、分支逐次交替的 `while`、循环体里有 Lua 调用、迭代器是 Lua 函数的泛型 for），升层代码每用完一批配额才检查一次，可能与解释器停在不同的检查位置、报不同的行，
   P3、P4 都是这样，属于配额粒度的范围。记录在 [P3 implementation-progress §16](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【已完成 2026-11-29，#382】P3 升层后，闭包的伪指令被当成指令执行，0 号寄存器被改掉** — `CLOSURE` 后面描述捕获的那几个字是数据。
   两种情况下翻译器把其中一个字当成指令发射，执行了 `R(0) := R(B)`：伪指令正好落在基本块末尾（闭包赋给局部变量、是 `if` 最后一个分支或 for 循环体的最后一条语句，
-  闭包是 `and` / `or` 的右操作数，闭包后面紧跟 `while` / `repeat` 循环）；`CLOSURE` 前面紧挨着一条不跳过下一条指令的 `LOADBOOL`（`local done = false` 后面接一个捕获了变量的局部函数）。
+  闭包是 `and` / `or` 表达式的最后一个操作数，闭包后面紧跟 `while` / `repeat` 循环）；`CLOSURE` 前面紧挨着一条不跳过下一条指令的 `LOADBOOL`（`local done = false` 后面接一个捕获了变量的局部函数）。
   翻译器不报错，被改掉的第一个参数后面用到时，结果或者报错与解释器不同；默认阈值下就会出现。现在以伪指令结尾的块直接走到后继，不跳过的 `LOADBOOL` 不再结束基本块，
   基本块边界落在伪指令中间的函数不翻译。记录在 [P3 implementation-progress §17](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【未修】P4 不原生翻译「`LOADBOOL` 后面紧跟捕获了变量的闭包」的函数** — P4 划分基本块时对每条 `LOADBOOL` 都把后面两个字记成块的开头，
-  `local done = false` 后面接闭包时有一个块从伪指令开始，`AnalyzeNative` 拒绝这样的函数。结果正确；arm64 上这类函数留在解释器里，amd64 上经逐指令重放执行。
+  `local done = false` 后面接闭包时有一个块从伪指令开始，`AnalyzeNative` 拒绝这样的函数。结果正确；arm64 上这类函数留在解释器里，amd64 上其中一部分经逐指令重放执行（`local done = false` 这种），其余留在解释器里（`local less = a < b` 这种）。
   见 [#383](https://github.com/Liam0205/wangshu/issues/383)。
 
 - **【未修】`make test-trace` 在 master 上不能通过** — trace 构建（`-tags wangshu_trace`）的全仓测试有两个包共 16 个测试失败：
