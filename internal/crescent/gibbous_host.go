@@ -184,6 +184,22 @@ func (st *State) publishRegBase(th *thread) {
 	st.arena.SetWordAt(st.ciTransferRef, uint64((th.stackBaseW+uint32(th.cur.base))*8))
 }
 
+// okStatus is the success status of a helper that may have run Lua code (a
+// metamethod). stackBaseW is th.stackBaseW as the helper found it. Under the
+// Wasm tier the status is 2 instead of 0 when the value stack has moved since
+// (the metamethod's frames did not fit and growStack moved the segment): the
+// registers of the compiled frame are somewhere else now, and their new address
+// is in the transfer word for the frame to take (issue #394). P4 computes the
+// address anew each time it comes back from a helper (RefreshJitCtxAddrs) and
+// reads the status as 0 or 1, so its build always gets 0.
+func (st *State) okStatus(th *thread, stackBaseW uint32) int32 {
+	if !wasmTier || th.stackBaseW == stackBaseW {
+		return 0
+	}
+	st.publishRegBase(th)
+	return 2
+}
+
 // SetReg writes val directly into the current frame's R(idx) slot (NaN-box u64;
 // dedicated to the gibbous-jit P4 PJ7 simplified form).
 //
@@ -532,12 +548,13 @@ func (st *State) SetSavedPC(base int32, pc int32) {
 func (st *State) Arith(base, pc, op, b, c, a int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1 // materialize pc: when the interpreter executes this op ci.pc has already ++'d, so errWithName's ci.pc-1==pc (R3c-fix)
 	ins := bytecode.EncodeABC(bytecode.OpCode(op), int(a), int(b), int(c))
 	if e := st.doArith(th, ci, ins); e != nil {
 		return st.raiseGibbous(e)
 	}
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // Unm is the UNM slow path (string coercion + __unm). It reconstructs the UNM
@@ -546,6 +563,7 @@ func (st *State) Arith(base, pc, op, b, c, a int32) int32 {
 func (st *State) Unm(base, pc, b, a int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1 // R3c-fix: errWithName's ci.pc-1==pc (the failing op index)
 	bv := reg(th, ci, int(b))
 	if f, ok := st.toNumberCoerce(bv); ok {
@@ -561,7 +579,7 @@ func (st *State) Unm(base, pc, b, a int32) int32 {
 		return st.raiseGibbous(e)
 	}
 	setReg(th, ci, int(a), res)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // Len handles LEN (string length / table border / error on other types; reuses
@@ -591,20 +609,23 @@ func (st *State) Concat(base, pc, a, b, c int32) int32 {
 	ConcatHelperHits.Add(1)
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1 // R3c-fix
 	ins := bytecode.EncodeABC(bytecode.CONCAT, int(a), int(b), int(c))
 	if e := st.doConcat(th, ci, ins); e != nil {
 		return st.raiseGibbous(e)
 	}
 	st.safepoint(th, ci)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // Compare is the LT/LE slow path (string comparison / __lt/__le metamethods;
-// reuses doCompare). Returns packed: bit0=comparison result, bit1=error flag.
+// reuses doCompare). Returns packed: bit0=comparison result, bit1=error flag,
+// bit2=the value stack moved (okStatus).
 func (st *State) Compare(base, pc, op, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1 // R3c-fix
 	ins := bytecode.EncodeABC(bytecode.OpCode(op), 0, int(b), int(c))
 	res, e := st.doCompare(th, ci, ins)
@@ -612,17 +633,20 @@ func (st *State) Compare(base, pc, op, b, c int32) int32 {
 		st.raiseGibbous(e)
 		return 2 // bit1 = error (raiseGibbous has set pendingErr + anchored the line number)
 	}
+	st2 := st.okStatus(th, stack) << 1 // bit2 = the registers moved
 	if res {
-		return 1 // bit0 = true
+		st2 |= 1 // bit0 = true
 	}
-	return 0
+	return st2
 }
 
 // Eq handles EQ's __eq metamethod path (when raw not-equal; reuses the
-// doCompare EQ branch). Returns packed: bit0=result, bit1=error.
+// doCompare EQ branch). Returns packed: bit0=result, bit1=error, bit2=the value
+// stack moved (okStatus).
 func (st *State) Eq(base, pc, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1 // R3c-fix
 	ins := bytecode.EncodeABC(bytecode.EQ, 0, int(b), int(c))
 	res, e := st.doCompare(th, ci, ins)
@@ -630,10 +654,11 @@ func (st *State) Eq(base, pc, b, c int32) int32 {
 		st.raiseGibbous(e)
 		return 2
 	}
+	st2 := st.okStatus(th, stack) << 1 // bit2 = the registers moved
 	if res {
-		return 1
+		st2 |= 1 // bit0 = true
 	}
-	return 0
+	return st2
 }
 
 // ForPrep handles FORPREP three-slot validation + coercion + pre-decrement
@@ -727,6 +752,7 @@ func (st *State) ForLoop(base, pc, a int32) int32 {
 func (st *State) GetTable(base, pc, a, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	proto := st.protoOf(ci)
 	tbl := reg(th, ci, int(b))
@@ -737,7 +763,7 @@ func (st *State) GetTable(base, pc, a, b, c int32) int32 {
 	}
 	ci = st.gibCI(th)
 	setReg(th, ci, int(a), v)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // SetTable handles the SETTABLE A B C slow path (same as execute.go :114-124 +
@@ -745,6 +771,7 @@ func (st *State) GetTable(base, pc, a, b, c int32) int32 {
 func (st *State) SetTable(base, pc, a, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	proto := st.protoOf(ci)
 	tbl := reg(th, ci, int(a))
@@ -755,13 +782,14 @@ func (st *State) SetTable(base, pc, a, b, c int32) int32 {
 	}
 	ci = st.gibCI(th)
 	st.safepoint(th, ci)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // DoGetGlobal handles the GETGLOBAL A Bx slow path (same as execute.go :78-88).
 func (st *State) DoGetGlobal(base, pc, a, bx int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	proto := st.protoOf(ci)
 	key := proto.Consts[bx]
@@ -772,7 +800,7 @@ func (st *State) DoGetGlobal(base, pc, a, bx int32) int32 {
 	}
 	ci = st.gibCI(th)
 	setReg(th, ci, int(a), v)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // DoSetGlobal handles the SETGLOBAL A Bx slow path (same as execute.go :90-99 +
@@ -780,6 +808,7 @@ func (st *State) DoGetGlobal(base, pc, a, bx int32) int32 {
 func (st *State) DoSetGlobal(base, pc, a, bx int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	proto := st.protoOf(ci)
 	key := proto.Consts[bx]
@@ -789,7 +818,7 @@ func (st *State) DoSetGlobal(base, pc, a, bx int32) int32 {
 	}
 	ci = st.gibCI(th)
 	st.safepoint(th, ci)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // Self handles SELF A B C (same as execute.go :134-144). The helper includes
@@ -799,6 +828,7 @@ func (st *State) DoSetGlobal(base, pc, a, bx int32) int32 {
 func (st *State) Self(base, pc, a, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	proto := st.protoOf(ci)
 	tbl := reg(th, ci, int(b))
@@ -810,7 +840,7 @@ func (st *State) Self(base, pc, a, b, c int32) int32 {
 	}
 	ci = st.gibCI(th)
 	setReg(th, ci, int(a), v)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // NewTable handles NEWTABLE A B C (same as execute.go :126-132; allocation + GC

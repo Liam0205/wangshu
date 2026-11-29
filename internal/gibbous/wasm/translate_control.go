@@ -206,14 +206,25 @@ func (c *Compiler) emitEqSlow(em *emitter, b, cc int, pc int32) {
 }
 
 // emitUnpackCompare unpacks the packed return of h_compare/h_eq (i32 on top of
-// stack): bit1=error → return 1; bit0 → localI32.
+// stack): bit1=error → return 1; bit2=the value stack moved while the
+// metamethod ran → take $base anew from the transfer word (issue #394, as
+// emitHelperStatus does for status 2); bit0 → localI32. The two rare bits share
+// one branch.
 func (c *Compiler) emitUnpackCompare(em *emitter) {
 	em.localTee(localI32)
+	em.i32Const(6)
+	em.i32And()
+	em.ifVoid()
+	em.localGet(localI32)
 	em.i32Const(2)
 	em.i32And()
 	em.ifVoid()
 	em.i32Const(1)
 	em.ret()
+	em.end()
+	em.i32Const(0)
+	em.i32Load(c.host.CITransferAddr())
+	em.localSet(localBase)
 	em.end()
 	em.localGet(localI32)
 	em.i32Const(1)
