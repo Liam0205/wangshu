@@ -915,3 +915,66 @@ end
   第三行里条件 2 的八段（出错的七段和只捕获第一个参数的一段）失败在「进入升层代码的次数」上，不是结果上：`SupportsAllOpcodes` 的检查把这些函数挡在了升层之外，结果与解释器相同；
   第四行去掉检查之后它们升了层，出错的七段失败在结果上，只捕获第一个参数的一段通过。
 - **过程记录**：§16、§17 两节的审查经过见 [#357、#382 复盘](../../../llmdoc/memory/reflections/2026-11-29-issue357-382-p3-backedge-pc-closure-pseudo-words.md)。
+
+## 18. issue #387 升层调用返回之后，宿主回调把帧建在调用方的寄存器中间（2026-11-30）
+
+- **现象**：一个升层的函数调用另一个升层的函数，调用返回之后接着执行一条要由宿主回调 Lua 的指令（元方法，泛型 for 的迭代器调用），调用方自己还活着的几个局部变量被改掉。
+  默认阈值下就出现；默认构建和 P4 构建执行同样的脚本结果正确。[#387](https://github.com/Liam0205/wangshu/issues/387) 里的脚本（调用之后十二个局部变量，再读一个带 `__index` 函数的表）在 P3 默认阈值下报
+  `attempt to perform arithmetic on local 'l9' (a table value)`；把 `__index` 换成 `__add`，不报错，第 21 次调用的返回值是 26 而不是 78。是审查 §17 的修复时独立审查者的用例碰到的存量问题。
+- **原因**：固定个数的返回有一条在 Wasm 里撤销帧的快路径（`emitReturnFast`，§14.4）。它不恢复栈顶，由调用方在调用返回之后把自己的栈顶写回线性内存里的栈顶字（`emitCall`，§14.3）。
+  这两步都不回到 Go，Go 一侧的 `th.top` 字段停在建立被调帧时设的值上，也就是「调用所在的寄存器 + 1 + 被调函数的 MaxStack」。
+  之后调用方的宿主助手要回调时，`callLuaFromHostNamed` 把函数值和实参放在 `th.top` 起的位置上；这个位置在调用方的寄存器中间，那里的局部变量就被盖掉。
+  回调结束时 `setTop(funcIdx)` 又把这个偏低的值写进栈顶字，回收器按栈顶字取栈的上界（`liveTop`），上界以上的寄存器不算根、并且被清成 nil。
+  §14.5 的 `gibCI` / `syncCurFromSeg` 在每个助手入口把帧深度和当前帧从段里同步回来，栈顶不在同步的范围里。
+- **修法**：`syncCurFromSeg` 每次都把 `th.top` 从栈顶字读回来，不管帧深度有没有变。不能只在帧深度变了的时候读：被调函数经 `code.Run` 同步执行时（没有分到共享表的槽位），
+  `Run` 返回那一刻已经同步过一次帧深度，调用方之后才把自己的栈顶写回去，下一个助手进来时帧深度是一致的，栈顶不一致。也不能只在帧深度没变的时候读：
+  被调函数经 `call_indirect` 进入时，下一个助手进来看到的正是帧深度变了。栈顶字只由 `setTop` 和升层代码写，所以它总是最新的值。
+- **没有受影响的**：P4 的原生代码不写栈顶字，P4 构建执行下面测试里的内核，有没有这个修复结果都对；协程的线程没有栈顶字，也不升层。
+- **验证**：
+  - `internal/crescent`（P3 构建）：`TestPW10ZeroCross_GoTopAfterReturnFast`（`g → f → work`，`f` 和 `work` 升层；`work` 返回之后 `f` 执行一个迭代器是 Lua 函数的泛型 for，再把十六个局部变量加起来；
+    断言结果，并断言 `work` 的返回确实走了 Wasm 里撤销帧的路径：经 `call_indirect` 的调用至少一次，`DoReturn` 只执行一次，就是 `f` 返回 `g` 的那一次）；
+    `TestSyncCurFromSeg_TakesTheTopFromItsWord`（手工把栈顶字改成与 `th.top` 不同的值，帧深度没变、Go 一侧比深度字多一层两种状态下，同步之后 `th.top` 都等于栈顶字）。
+  - `test/difftest` 的 `TestTiered_CallbackAfterCompiledCall`（P3、P4 都构建）十一个内核：内核先调用两次一个带循环的局部函数，然后声明十六个局部变量，再执行一条会回调的语句，返回这些局部变量的和。
+    回调有 `__index` 函数、`__newindex` 函数、`__add`（操作数是 upvalue 的和是参数的各一个）、`__unm`、`__concat`、`__eq`、`__lt`、`__le`，以及迭代器是 `next` 和是 Lua 函数的泛型 for。
+    每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」四种方式执行，互相比较并与 `lua5.1` 比较。
+    P3 上还要求预热后强制升层的那一遍正好进入升层代码 3 次，用来确认内核自己被编译了：内核被编译时它经 `call_indirect` 到达被调函数，不算进入，3 次是第一次调用里的一次（那次调用内核还由解释器执行）加上内核的第二、第三次调用；
+    内核没有被编译时是 5 次（把内核改成带可变参数的函数实测）。P4 上这个次数与内核是否被编译无关，不检查；`__eq` 一段在 P4 上跳过，P4 的原生 `==` 不调用 `__eq`（[#388](https://github.com/Liam0205/wangshu/issues/388)）。
+  - 把 `internal/crescent/state.go` 换回修改前的内容（`go test -overlay`）：P3 上两个白盒测试都失败，差分测试十一段全部失败；P4 上十段通过（P4 没有这个问题）。
+  - 试过而没有放进测试的两种写法：`__concat` 的另一个操作数是字符串常量时、回调是 `__call` 元方法时，内核在 P3 上不被编译（进入升层代码 5 次），修改前也通过，测不到这条路径。
+  - linux/arm64 上用 `qemu-aarch64` 执行过这三个测试（P3、P4 两种构建）。
+- **变异**（P3 构建，`./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/luasuite/ ./test/conformance/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | `syncCurFromSeg` 不读栈顶字 | `TestPW10ZeroCross_GoTopAfterReturnFast`、`TestSyncCurFromSeg_TakesTheTopFromItsWord`、`TestTiered_CallbackAfterCompiledCall` 的十一段 |
+  | 只在帧深度变了的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（帧深度没变的那一半） |
+  | 只在帧深度没变的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（另一半）、`TestTiered_CallbackAfterCompiledCall` 的两段（操作数是参数的 `__add`、`__concat`） |
+
+  第二种改法在端到端的测试里看不出来：出错要求被调函数经 `code.Run` 同步执行，那是共享表满了、函数分不到槽位时才走的路径，测试里造不出来，只有单元测试直接摆出这个状态。
+  第三种改法只有两段失败：其余各段在回调之前先执行了一条 `GETUPVAL`，它的助手已经同步过一次帧深度，回调的助手进来时帧深度没变；这两段的操作数是参数，回调的助手是调用返回之后的第一个助手。
+- **耗时**：没有量到差别。每个宿主助手的入口多读一个字、多写一个字段。量法：amd64，`GOMAXPROCS=1`，修改前后各构建 12 个函数排列不同的 P3 测试程序（`-ldflags=-randlayout=N`），
+  每个程序每种内核量一次（内核连续执行 15 遍取中位数），两个版本交替；表里是 12 个数的最小值、中位数、最大值。六种内核都在升层代码里执行，循环体里的指令要经宿主助手：
+
+  ```lua
+  local up = 0
+  local t = {}
+  for i = 1, 64 do t[i] = i end
+  local function leaf(a) return a + 1 end
+  kernels.upvalue = function(n) for i = 1, n do up = up + i end return up end
+  kernels.table_get_set = function(n) local s = 0 for i = 1, n do local k = i % 64 + 1 t[k] = i s = s + t[k] end return s end
+  kernels.table_get = function(n) local s = 0 for i = 1, n do s = s + t[i % 64 + 1] end return s end
+  kernels.len = function(n) local s = 0 for i = 1, n do s = s + #t end return s end
+  kernels.call = function(n) local s = 0 for i = 1, n do s = leaf(s) end return s end
+  kernels.call2 = function(n) local s = 0 for i = 1, n do s = leaf(s) + leaf(i) end return s end
+  ```
+
+  | 内核（循环次数） | 修改前（最小 / 中位 / 最大） | 修改后（最小 / 中位 / 最大） | 中位数之比 | 两组的范围 |
+  |---|---|---|---|---|
+  | `upvalue`（200 万） | 182.53 / 184.75 / 186.52 ms | 180.87 / 184.71 / 186.87 ms | 1.00 | 重叠 |
+  | `table_get_set`（200 万） | 455.02 / 459.41 / 476.50 ms | 458.28 / 468.08 / 474.42 ms | 1.02 | 重叠 |
+  | `table_get`（200 万） | 223.06 / 227.77 / 230.14 ms | 224.18 / 227.71 / 230.46 ms | 1.00 | 重叠 |
+  | `len`（200 万） | 199.52 / 203.45 / 208.38 ms | 199.70 / 205.66 / 206.97 ms | 1.01 | 重叠 |
+  | `call`（100 万） | 155.91 / 157.20 / 177.00 ms | 156.04 / 158.66 / 173.41 ms | 1.01 | 重叠 |
+  | `call2`（100 万） | 308.01 / 313.20 / 347.00 ms | 311.20 / 314.59 / 345.42 ms | 1.00 | 重叠 |
+
+  `call` 和 `call2` 里被调的 `leaf` 太短，没有升层，这两行量的是升层代码调用解释器执行的函数。

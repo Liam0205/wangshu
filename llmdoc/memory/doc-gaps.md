@@ -147,6 +147,13 @@
   翻译器不报错，被改掉的 0 号寄存器（第一个参数；没有参数时是第一个局部变量或者数值 for 的内部下标）后面用到时，结果或者报错与解释器不同；默认阈值下就会出现。现在以伪指令结尾的块直接走到后继，不跳过的 `LOADBOOL` 不再结束基本块，
   基本块边界落在伪指令中间的函数不翻译。记录在 [P3 implementation-progress §17](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
+- **【已完成 2026-11-30，#387】P3 升层调用返回之后，宿主回调把帧建在调用方的寄存器中间** — 升层的被调函数在 Wasm 里撤销自己的帧，调用方把栈顶写回线性内存里的栈顶字，
+  Go 一侧的 `th.top` 没有跟着变；之后元方法或者泛型 for 的迭代器调用从 `th.top` 起建帧，盖掉调用方还活着的局部变量，默认阈值下就出现。
+  现在宿主助手入口的同步（`syncCurFromSeg`）每次都把栈顶从栈顶字读回来。记录在 [P3 implementation-progress §18](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+
+- **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
+  登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
+
 - **【未修】P4 不原生翻译「`LOADBOOL` 后面紧跟捕获了变量的闭包」的函数** — P4 划分基本块时对每条 `LOADBOOL` 都把后面两个字记成块的开头，
   `local done = false` 后面接闭包时有一个块从伪指令开始，`AnalyzeNative` 拒绝这样的函数。结果正确；arm64 上这类函数留在解释器里，amd64 上其中一部分经逐指令重放执行（`local done = false` 这种），其余留在解释器里（`local less = a < b` 这种）。
   见 [#383](https://github.com/Liam0205/wangshu/issues/383)。
