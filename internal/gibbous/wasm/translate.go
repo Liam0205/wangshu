@@ -368,9 +368,35 @@ func (c *Compiler) emitArith(em *emitter, proto *bytecode.Proto, ins bytecode.In
 	em.end()
 }
 
+// emitHelperStatus consumes the i32 status a helper left on the Wasm stack
+// (kept in localI32): 0 goes on; 1 returns 1 (the error bubbles up, 04 §4.1);
+// 2 takes the frame's register base anew from the transfer word and goes on.
+// A helper answers 2 when the value stack moved while it ran — a metamethod's
+// frames did not fit — and $base, a byte address, would otherwise keep pointing
+// at the segment that was left behind (issue #394). The non-zero cases share one
+// branch, so a helper that answers 0 costs a single test.
+//
+//	(if (local.tee $st)
+//	  (then (if (i32.eq (local.get $st) (i32.const 1)) (then (return (i32.const 1))))
+//	        (local.set $base (i32.load offset=xfer (i32.const 0)))))
+func (c *Compiler) emitHelperStatus(em *emitter) {
+	em.localTee(localI32)
+	em.ifVoid()
+	em.localGet(localI32)
+	em.i32Const(1)
+	em.i32Eq()
+	em.ifVoid()
+	em.i32Const(1)
+	em.ret()
+	em.end()
+	em.i32Const(0)
+	em.i32Load(c.host.CITransferAddr())
+	em.localSet(localBase)
+	em.end()
+}
+
 // emitArithSlow emits the arithmetic slow-path helper call:
-// h_arith(base,pc,op,b,c,a)→status; status==1 then return 1 (error bubbles up,
-// 04 §4.1).
+// h_arith(base,pc,op,b,c,a)→status, consumed by emitHelperStatus.
 func (c *Compiler) emitArithSlow(em *emitter, op bytecode.OpCode, b, cc int, a uint32, pc int32) {
 	em.localGet(localBase)
 	em.i32Const(pc)
@@ -379,13 +405,7 @@ func (c *Compiler) emitArithSlow(em *emitter, op bytecode.OpCode, b, cc int, a u
 	em.i32Const(int32(cc))
 	em.i32Const(int32(a))
 	em.call(helperArith)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 }
 
 // emitArithFast emits the double-number fast path: f64(vb) op f64(vc) →
@@ -485,13 +505,7 @@ func (c *Compiler) emitUnm(em *emitter, ins bytecode.Instruction, pc int32) {
 	em.i32Const(int32(b))
 	em.i32Const(int32(a))
 	em.call(helperUnm)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 	em.end()
 }
 
@@ -535,13 +549,7 @@ func (c *Compiler) emitLen(em *emitter, ins bytecode.Instruction, pc int32) {
 	em.i32Const(int32(b))
 	em.i32Const(int32(a))
 	em.call(helperLen)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 }
 
 // emitConcat CONCAT A B C —— R(A) := R(B)..…..R(C) (02 §3.2.6). All go through
@@ -556,13 +564,7 @@ func (c *Compiler) emitConcat(em *emitter, ins bytecode.Instruction, pc int32) {
 	em.i32Const(int32(b))
 	em.i32Const(int32(cc))
 	em.call(helperConcat)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 }
 
 // emitMove MOVE A B —— R(A) := R(B) (02 §3.1.1).

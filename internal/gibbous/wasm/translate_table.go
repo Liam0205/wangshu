@@ -72,11 +72,12 @@ func (c *Compiler) emitGenCheck(em *emitter, taddrConst int32, snapGen uint32) {
 	em.i32Eq()
 }
 
-// emitHelperEpilogue5 emits the table IC slow-path helper call + error
-// bubbling:
+// emitHelperEpilogue5 emits the table IC slow-path helper call and consumes its
+// status (emitHelperStatus: an error bubbles up, a moved value stack refreshes
+// $base):
 //
-//	(local.set $st (call helper(base, pc, a, b, c)))
-//	(if (i32.eq $st 1) (then (return 1)))
+//	(call helper(base, pc, a, b, c))
+//	<emitHelperStatus>
 func (c *Compiler) emitHelperEpilogue5(em *emitter, helper uint32, pc, a, b, cc int32) {
 	em.localGet(localBase)
 	em.i32Const(pc)
@@ -84,13 +85,7 @@ func (c *Compiler) emitHelperEpilogue5(em *emitter, helper uint32, pc, a, b, cc 
 	em.i32Const(b)
 	em.i32Const(cc)
 	em.call(helper)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.i32Eq()
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 }
 
 // emitHelperEpilogue4 is the same but with 4 args (getglobal/setglobal:
@@ -101,13 +96,7 @@ func (c *Compiler) emitHelperEpilogue4(em *emitter, helper uint32, pc, a, bx int
 	em.i32Const(a)
 	em.i32Const(bx)
 	em.call(helper)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.i32Eq()
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 }
 
 // emitGetGlobal GETGLOBAL A Bx —— R(A) := Gtable[K(Bx)] (02 §3.4.4).

@@ -29,6 +29,13 @@ import (
 //
 // Method semantics directly reuse the existing interpreter-side implementation (the
 // corresponding execute.go lines), guaranteeing byte-equal behavior.
+//
+// A helper that can run a metamethod (Arith, Unm, Len, Concat, GetTable, SetTable,
+// DoGetGlobal, DoSetGlobal, Self) or a finalizer (Safepoint) has a third status besides
+// 0=OK and 1=ERR: 2 = OK, and the value stack moved while it ran. The new byte address of
+// the frame's registers is then in the transfer word (CITransferAddr) and the compiled
+// frame takes it from there (emitHelperStatus). Compare and Eq say the same with bit2 of
+// their packed result.
 type HostState interface {
 	// GetUpval reads the value of upvalue B of the current closure (execute.go GETUPVAL section).
 	GetUpval(base int32, b int32) uint64
@@ -53,7 +60,7 @@ type HostState interface {
 
 	// Arith handles the arithmetic-opcode slow path (ADD/SUB/MUL/DIV/MOD/POW): coercion +
 	// metamethod chain (reuses execute.go doArithSlow). op is a bytecode.OpCode value.
-	// Returns status (0=OK / 1=ERR).
+	// Returns status (0=OK / 1=ERR / 2=OK, value stack moved).
 	Arith(base, pc, op, b, c, a int32) int32
 	// Unm handles the UNM slow path (string coercion + __unm).
 	Unm(base, pc, b, a int32) int32
@@ -65,10 +72,11 @@ type HostState interface {
 	// --- PW4 control-flow slow-path helpers ---
 
 	// Compare handles the LT/LE slow path (string comparison / __lt/__le metamethods). op is
-	// a bytecode.OpCode. Returns packed: bit0=comparison result (0/1), bit1=error flag.
+	// a bytecode.OpCode. Returns packed: bit0=comparison result (0/1), bit1=error flag,
+	// bit2=value stack moved.
 	Compare(base, pc, op, b, c int32) int32
 	// Eq handles the __eq metamethod path of EQ (when raw values are unequal; reuses rawEqual + __eq).
-	// Returns packed: bit0=result, bit1=error.
+	// Returns packed: bit0=result, bit1=error, bit2=value stack moved.
 	Eq(base, pc, b, c int32) int32
 	// ForPrep handles FORPREP: three-slot validation + coercion + pre-decrement (reuses
 	// execute.go FORPREP section, byte-equal error messages). Returns status (0=OK / 1=ERR).
@@ -77,7 +85,7 @@ type HostState interface {
 	// --- PW5 table IC slow-path helpers (the fast path inlines the hash probe, falling back to Go on miss/complex shapes) ---
 
 	// GetTable handles the GETTABLE A B C slow path (full icGetTable lookup + __index).
-	// Returns status (0=OK / 1=ERR).
+	// Returns status (0=OK / 1=ERR / 2=OK, value stack moved).
 	GetTable(base, pc, a, b, c int32) int32
 	// SetTable handles the SETTABLE A B C slow path (full icSetTable write + __newindex + safepoint).
 	SetTable(base, pc, a, b, c int32) int32
