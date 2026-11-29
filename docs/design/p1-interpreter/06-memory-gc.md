@@ -617,7 +617,23 @@ func (c *Collector) MaybeCollect() {
 P3 的循环在跳回开头时不调 `MaybeCollect`，读的是 gcPending 标志字，这个字要跟着 `stopped` 变；断言它的是 `internal/gc` 的 `TestCollect_EndsAStopInTheGCPendingWord`。
 上面两个升层测试看不到这个字：它们的循环每一圈都建表，建表的助手自己调 `MaybeCollect`，回收是从那里发起的。
 `restart` 之后官方把阈值设成当前总量，下一次分配检查就开始一轮回收；望舒只清标志，按原来的阈值继续。这只是回收时机的差别，谁先谁后取决于 `stop` 之前阈值还剩多少。
-实测（每个进程量一次：先建存活数据，`stop`，放一个只被弱表引用的对象，`restart`，再分配 n 个小表，看这个对象还在不在）：
+实测，每个进程量一次，脚本是（`live` 是存活数据的个数，第三行的回收按表里第一列做或者不做）：
+
+```lua
+local keepLive = {}
+for i = 1, live do keepLive[i] = {i} end
+collectgarbage()                         -- 「先做一次完整回收」的两行才有这一句
+collectgarbage("stop")
+local w = setmetatable({}, {__mode = "v"})
+w[1] = {}
+collectgarbage("restart")
+local keep = {}
+for i = 1, n do keep[i % 50 + 1] = {i} end
+print(w[1] == nil and "gone" or "alive")
+```
+
+n 取 5、50、500、5000、50000、500000，表里写的是结果变化的那两格。最后一个循环换成 `local t = {}` 或者 `keep[i] = {}`，这 24 格的结果相同；
+分界在哪个 n 取决于 `restart` 时阈值还剩多少，脚本在这之前多分配或少分配一点，分界附近的那一格就可能不同。
 
 | `stop` 之前 | 存活数据 | 官方 | 望舒 |
 |---|---|---|---|
@@ -669,14 +685,18 @@ type Collector struct {
 }
 ```
 
-1. **mark 阶段登记**(修改 §5.2 Table 扫描行):`scanObject(Table)` 先经 `Collector.weakMode` 读元表的 `__mode`(值是字符串时解析 `'k'`/`'v'`)判定——非弱表照旧全扫;弱表**弱侧不标记**(weak value 不扫 val、weak key 不扫 key;P1 简化:weak key 表的 val 无条件标活,07 §13.5),并把该表 GCRef 连同读到的模式登记进 `weakList`。metaRef 恒扫(元表自身是强引用)。
+1. **mark 阶段登记**(修改 §5.2 Table 扫描行):`scanObject(Table)` 先经 `Collector.markMetatable` 标记元表并读它的 `__mode`(值是字符串时解析 `'k'`/`'v'`)判定——非弱表照旧全扫;弱表**弱侧不标记**(weak value 不扫 val、weak key 不扫 key;P1 简化:weak key 表的 val 无条件标活,07 §13.5),并把该表 GCRef 连同读到的模式登记进 `weakList`。metaRef 恒扫(元表自身是强引用)。
    模式每轮回收都重新读，不存在表自己身上（07 §13.2）：元表的 `__mode` 在 `setmetatable` 之后才设置、之后改掉或去掉、用 `rawset` 改，都以这一轮标记时元表里的值为准，
    共用这个元表的表一起变；`clearWeakTables` 用登记的模式，不再读一遍。官方的 `traversetable` 也是每次标记时读，把两位存进 `h->marked` 给 `cleartable` 用。
    读的办法：gc 包不能用 crescent 的表查找，`object.TableGetStr` 是放在 object 包里的按字符串键的原始查找（从键的主位置沿冲突链比较键的位模式，不分配）。
    键 `"__mode"` 的字符串对象每轮回收开始时在驻留表里找一次（`findInterned`，不创建）；找不到说明整个 State 里没有这个字符串，也就没有哪个元表有这个字段，
-   所有表直接按强表处理。找得到时，每个元表查过一次之后，结果记在一个按元表地址直接映射的 256 项缓存里（每轮回收清空），
-   因为带元表的对象很多时不同的元表通常很少。不同的元表超过 256 个时缓存会互相顶掉，每张带元表的表多一次查找；
-   量过的三种堆和耗时在 [implementation-progress](./implementation-progress.md) 的 2026-11-29 一节。`TestWeakMode_*`（`internal/crescent`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
+   所有表直接按强表处理，元表只标记、不查。找得到时，每个元表一轮回收里只查一次，结果写在**元表自己的表头**里：GCHeader 的 flags 字段的第 1 到 3 位
+   是回收器在一轮回收期间专用的（`object.FlagScratchMask`，[01](./01-value-object-model.md) §4），表对象上的含义是「这一轮读过 `__mode` 了」
+   （`TableFlagModeKnown`）、键弱（`TableFlagWeakKey`）、值弱（`TableFlagWeakVal`）。标记元表本来就要读它的表头看颜色，这三位在同一个字里，
+   所以元表查过之后，后面每张用它的表不多一次内存访问，不同的元表有多少个都一样。sweep 给每个留下来的对象换颜色时顺手把这三位清零
+   （`object.ClearScratchFlags`，不分对象类型，没有分支）；元表在这里被标记过，一定留下来，所以脚本执行期间这三位恒为 0，下一轮回收重新读。
+   这三位不能给任何对象类型放长期的标志。量过的堆和耗时在 [implementation-progress](./implementation-progress.md) 的 2026-11-29 一节。
+   `TestWeakMode_*`（`internal/crescent`）、`TestMarkMetatable_LooksOncePerCollection`（`internal/gc`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
 2. **clearWeakTables 阶段**(§8.2 主流程,位于 separateFinalizers 之后、sweep 之前):遍历 `weakList`,对每表遍历全部 entry,移除「弱侧对象为本轮死白」的 entry(key 或 val 是 collectable 且 `colorOf == deadWhite()`;字符串不在此列,见本点末尾)。移除即把值置 Nil(数组槽置 Nil;node 只清 val,key 和 next 保留,节点成为已删除状态,并在 word2 的第 32 位记下「值是回收器清掉的」,[01](./01-value-object-model.md) §5.2),**不**触发 rehash(GC 内不分配)。键本身指向本轮死白对象时,把键换成 `object.DeadKey`(这种节点第 32 位不置位:`SetNode` 写键时把高 32 位清掉,`DeadKey` 不可回收,标记时不看这一位;置位的只是键还活着、值被清掉的节点)。该表的哈希部分有条目被清或有键被替换时 `BumpGen` 一次(只清了数组槽时不 bump,与 `rawSet` 在数组部分赋 nil 一样;数组部分的内联消费者各自检查槽位的值)。
    保留键是为了让正停在这个条目上的遍历能继续：`for k, v in pairs(weak) do ... collectgarbage() end` 里，回收清掉了当前条目的值，
    下一步 `next(weak, k)` 仍然要能找到 `k`。官方的 `cleartable` 清值之后用 `removeentry` 把可回收的键改成 `LUA_TDEADKEY`，键指向的对象还活着也一样；

@@ -1029,9 +1029,9 @@ mark 阶段(06 §5)遇到一个 table:
 cleartable 阶段(mark 完成后、sweep 前,原子):
   for each table in weaklist:
     for each entry (k, v) in table:
-      dead_k := isCollectable(k) && !isString(k) && colorOf(k) == deadWhite  // 键所指对象本轮将被回收;字符串从不算已死(§13.1),遇到就标活
-      dead_v := isCollectable(v) && !isString(v) && colorOf(v) == deadWhite
-      if (weak_key && dead_k) || (weak_value && dead_v):
+      dead_k := weak_key && isCollectable(k) && !isString(k) && colorOf(k) == deadWhite  // 键所指对象本轮将被回收;字符串从不算已死(§13.1),遇到就标活
+      dead_v := !dead_k && weak_value && isCollectable(v) && !isString(v) && colorOf(v) == deadWhite  // 键没有死才看值:键已死的条目,它的字符串值不因此标活(06 §8.4)
+      if dead_k || dead_v:
         从 table 移除该 entry:清掉值、保留键(节点成为已删除状态,06 §8.4);键所指对象已死时把键换成占位值
         // 移除可能影响 pairs 序 → 可观察(06 §11)
 
@@ -1144,7 +1144,7 @@ sweep 阶段(06 §8):
 
 1. **`Collector.weakList`** + mark 阶段登记:06 §8.4 第 1 项 + §5.2 Table 行弱表例外。✅
 2. **`clearWeakTables` 阶段**:06 §8.2 主流程已插入,顺序定稿 **mark → separateFinalizers(复活)→ clearWeakTables → sweep → runFinalizers**(06 §8.2 注采纳本文建议)。✅
-3. **mark 期读元表的 `__mode`**:06 §8.4 第 1 点,`Collector.weakMode` 经 object 侧的 `object.TableGetStr` 读(STW 下 mark 期读元表安全)。✅
+3. **mark 期读元表的 `__mode`**:06 §8.4 第 1 点,`Collector.markMetatable` 经 object 侧的 `object.TableGetStr` 读(STW 下 mark 期读元表安全)。✅
 4. **可观察性**:cleartable 已纳入 06 §8.4 第 3 项差分口径。✅
 
 ### 对 01/02 的依赖确认(无新增字段)

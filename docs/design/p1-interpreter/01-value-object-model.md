@@ -158,7 +158,8 @@ word0 = GCHeader:
   bits [9:8]    color   : GC 三色(0=white0,1=white1,2=gray,3=black)
   bits [10]     fixed   : 1=永不回收(如被 intern 固定 / Proto 引用的常量串可标 fixed)
   bits [11]     hasGCNext: 链表标志(sweep 全对象链)
-  bits [15:12]  flags   : 类型私有小标志(如 table 有无 metatable 的快判位)
+  bits [15:12]  flags   : 第 0 位是类型私有小标志(如 table 有无 metatable 的快判位);
+                          第 1 到 3 位归回收器在一轮回收期间使用,sweep 清零,脚本执行期间恒为 0(06 §8.4)
   bits [63:16]  gcnext  : 48-bit 字节偏移,指向 sweep 链下一对象(0=链尾)
 ```
 
@@ -194,7 +195,7 @@ word2..: 内容字节,按 8 字节向上对齐填充;末尾补 1 个 NUL(便于 
 沿用 Lua 5.1 表算法(array part 存连续整数键 `1..n`,hash part 存其余)。
 
 ```
-word0: GCHeader (otype=TABLE; flags bit0 = 有 metatable)
+word0: GCHeader (otype=TABLE; flags bit0 = 有 metatable;bit1..3 = 回收期间记这张表作为元表时的 __mode,06 §8.4)
 word1: [31:0] asize(数组槽数) | [63:32] hmask(哈希槽数-1,哈希槽数恒为 2 的幂)
 word2: arrayRef  (GCRef→ Value[asize] 连续数组;asize=0 时为 0)
 word3: nodeRef   (GCRef→ Node[hmask+1];空表为 0/指向公共 dummynode)
