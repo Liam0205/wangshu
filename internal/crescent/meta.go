@@ -191,9 +191,6 @@ func (st *State) arithMeta(th *thread, name string, b, c value.Value) (value.Val
 		}
 		return value.Nil, errf("attempt to perform arithmetic on a %s value", st.typeNameOf(bad))
 	}
-	if value.Tag(h) != value.TagFunction {
-		return value.Nil, errf("attempt to call a %s value", st.typeNameOf(h))
-	}
 	return st.callMetaHandler(th, h, []value.Value{b, c}, 1)
 }
 
