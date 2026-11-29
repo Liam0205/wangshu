@@ -16,8 +16,9 @@ import (
 // In most kernels the instruction after the last pseudo-instruction is a jump target, so the
 // pseudo-instructions are the last words of a basic block: the closure goes to a local as the
 // last statement of the last branch of an if or of a for body, it is the last operand of an
-// "and" / "or" expression, or a while or repeat loop follows. A translator that takes the last word of a
-// block for its last instruction executes it. In the kernels marked afterLoadBool a block
+// "and" / "or" expression whose short-circuit jumps land right behind it, or a while or repeat
+// loop follows. A translator that takes the last word of a block for its last instruction
+// executes it. In the kernels marked afterLoadBool a block
 // starts with the pseudo-instruction instead; they say how. The rest are controls, in which
 // the block goes on after the pseudo-instructions.
 //
@@ -122,6 +123,14 @@ function K382(a, b)
   up = nil
   return a, 0, f
 end`, `10, 20`, false},
+	// A comparison earlier in the expression does not change that when its jump leads into the
+	// closure: the only jump over the closure is the one after the plain operand's TESTSET.
+	{"the_last_operand_of_or_after_a_comparison_that_leads_into_it", `
+function K382(a, b)
+  local c = nil
+  local f = a > b and c or function() return b end
+  return a, 0, f
+end`, `10, 20`, false},
 	// The loop's first instruction is where its back edge lands.
 	{"the_statement_before_a_while_loop", `
 function K382(a, b)
@@ -209,6 +218,39 @@ end`, `6, 2`, false},
 function K382(a, b)
   local f = a < b and function() return b end
   return a, 0, f
+end`, `10, 20`, false},
+	// An operand whose short-circuit skips the closure is a "not": like a comparison it leaves a
+	// jump that needs a boolean made for it, so the same JMP and LOADBOOLs follow.
+	{"the_right_operand_of_or_after_not", `
+function K382(a, b)
+  local f = not a or function() return b end
+  return a, 0, f
+end`, `10, 20`, false},
+	// The comparison is not the operand next to the closure, but its jump still skips the
+	// closure.
+	{"the_last_operand_of_or_after_an_earlier_comparison", `
+function K382(a, b)
+  local c = nil
+  local f = a > b or c or function() return b end
+  return a, 0, f
+end`, `10, 20`, false},
+	// The left operand is a constant: the compiler knows which operand the result is and emits
+	// no jump at all.
+	{"the_right_operand_of_or_after_a_constant", `
+function K382(a, b)
+  local f = false or function() return b end
+  return a, 0, f
+end`, `10, 20`, false},
+	// The expression is a condition: its value is tested, not stored, and a TEST follows the
+	// pseudo-instruction.
+	{"the_last_operand_of_and_in_a_condition", `
+function K382(a, b)
+  local f = function() return 7 end
+  local r = 0
+  if a and function() return b end then
+    r = b
+  end
+  return a, r, f
 end`, `10, 20`, false},
 	// A LOADBOOL right before the CLOSURE. LOADBOOL can skip the next instruction, so a
 	// translator may start a block at each of the two words after it; when it does that for a
