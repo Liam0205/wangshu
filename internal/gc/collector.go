@@ -163,13 +163,14 @@ type Roots struct {
 	OpenUpvalue func(uv arena.GCRef) value.Value
 
 	// ReleaseThreads runs when the mark phase is over, before weak tables are cleared and
-	// objects swept. Every object but a string has its final color by then: clearing the
-	// weak tables still marks the strings on their weak sides (deadOnWeakSide), so this is
-	// not the place to ask whether a string survives. isDead tells whether a thread object
-	// went unreached; the runtime closes and frees what it keeps for those, as
-	// luaE_freethread closes the thread's upvalues before freeing it. It returns the bytes
-	// it still keeps for the reached ones (their stacks), which the thread objects' own
-	// sizes leave out, so pacing counts them as live.
+	// objects swept. Threads have their final color by then, and that is all the callback
+	// may ask about. Two kinds of object do not: a registered userdata that went unreached
+	// is turned black right afterwards (separateFinalizers), and clearing the weak tables
+	// still marks the strings on their weak sides (deadOnWeakSide). isDead tells whether a
+	// thread object went unreached; the runtime closes and frees what it keeps for those,
+	// as luaE_freethread closes the thread's upvalues before freeing it. It returns the
+	// bytes it still keeps for the reached ones (their stacks), which the thread objects'
+	// own sizes leave out, so pacing counts them as live.
 	ReleaseThreads func(isDead func(arena.GCRef) bool) (liveBytes uint64)
 
 	// R7 shadow stack is held by the Collector itself; R8 temporary roots fall under
