@@ -858,8 +858,9 @@ func (st *State) AllowFileLoad() bool { return st.allowFileLoad }
 //   - ctx injected and ctx.Err() non-nil → "context canceled: <err>"
 //
 // Caller contract: must be called at an instruction boundary (between
-// opcodes/frames), not mid-opcode. The three preempt points (execute.go JMP back
-// edge / execute.go TFORLOOP continuation / frame.go enterLuaFrame frame entry)
+// opcodes/frames), not mid-opcode. The three preempt points (execute.go backward
+// JMP, which is also how a generic for goes around: the JMP after its TFORLOOP /
+// execute.go FORLOOP when the loop continues / frame.go enterLuaFrame frame entry)
 // share this single entry — the same preempt point in P3+ JIT-generated code
 // also goes through this logic (can be copied directly or inlined as machine code).
 //
