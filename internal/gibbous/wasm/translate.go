@@ -153,8 +153,8 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 	if pc > lastPC {
 		// The block ends in the pseudo-instructions of a CLOSURE: the
 		// instruction after them is a jump target (the closure is made at the
-		// end of an if branch, right before a FORLOOP, as the right operand of
-		// "or"). Those words are data that the CLOSURE's helper has read; the
+		// end of an if branch, right before a FORLOOP, as the last operand of
+		// an "or" whose test jumps over it). Those words are data that the CLOSURE's helper has read; the
 		// word at lastPC is a MOVE or GETUPVAL with A = 0 and must not be
 		// emitted as one (issue #382). The block has no terminator of its own
 		// and falls through.
@@ -193,9 +193,11 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 		// An ordinary op splits the BB because "the next instruction is a
 		// leader" (single-successor fallthrough). Emit that op first, then
 		// emit the fallthrough edge. A CLOSURE that is the last word of a
-		// block captures nothing: with pseudo-instructions after it the block
-		// would end inside them, which buildCFG never does and
-		// SupportsAllOpcodes turns away.
+		// block captures nothing: with pseudo-instructions after it the next
+		// block would start with one of them. The front end emits no jump
+		// that makes buildCFG put a leader there, and SupportsAllOpcodes
+		// turns such a function away; the check below is for a caller that
+		// translates without asking it.
 		skip, err := c.emitOpcode(em, proto, lastPC)
 		if err != nil {
 			return err
