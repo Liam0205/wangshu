@@ -17,7 +17,8 @@ import (
 // SIX381 passes six arguments: with the default thresholds a function shorter than ten
 // instructions is not compiled, and the six argument loads make it long enough. ZERO381 is the
 // shortest form; force-all compiles it. TWO381 asks the call for two results, which go to
-// locals nothing reads: the template takes that form too.
+// locals nothing reads: the template takes that form too. GET381 returns the call's one
+// result, so a method that returns nothing has to come out as nil.
 const tieredMethodCalleeWarm = `
 N381 = 0
 LOG381 = {}
@@ -26,11 +27,15 @@ function ZERO381(t) t:m() end
 function SIX381(t) t:m(1, 2, 3, 4, 5, 6) end
 function REG381(t, a, b) t:m(a, b) end
 function TWO381(t) local a, b = t:m(5) end
-for i = 1, 40 do ZERO381(O381) SIX381(O381) REG381(O381, i, i) TWO381(O381) end`
+function GET381(t) local r = t:m() return r end
+for i = 1, 40 do ZERO381(O381) SIX381(O381) REG381(O381, i, i) TWO381(O381) GET381(O381) end`
 
-// tieredMethodCalleeRun installs the second value and calls the four callers through pcall
+// tieredMethodCalleeRun installs the second value and calls the five callers through pcall
 // wrappers (a Lua function called by pcall stays in the interpreter, the caller it calls does
-// not). Only the line number of an error's position is kept: the chunk names differ.
+// not, unless it is a tail call). What pcall returns after the status is logged: the error, of
+// whose position only the line number is kept because the chunk names differ, or the
+// wrapper's result, which is nil except for GET381; there its type is logged, an address
+// would differ from run to run.
 const tieredMethodCalleeRun = `
 O381.m = %s
 local function try(f, ...)
@@ -41,13 +46,16 @@ local function zero() ZERO381(O381) end
 local function six() SIX381(O381) end
 local function reg() REG381(O381, 7, 8) end
 local function two() TWO381(O381) end
-for i = 1, 3 do try(zero) try(six) try(reg) try(two) end
+local function get() local r = GET381(O381) return type(r) end
+for i = 1, 3 do try(zero) try(six) try(reg) try(two) try(get) end
 return N381, table.concat(LOG381, " | ")`
 
 var tieredMethodCalleeKinds = []struct{ name, first, second string }{
 	{"lua_function_then_host_function", `function(self) N381 = N381 + 1 end`, `type`},
 	{"lua_function_then_host_function_that_raises", `function(self) N381 = N381 + 1 end`, `string.rep`},
 	{"host_function_from_the_start", `tostring`, `tostring`},
+	// table.sort returns nothing.
+	{"lua_function_then_host_function_without_results", `function(self) N381 = N381 + 1 end`, `table.sort`},
 	{"host_function_then_lua_function", `type`, `function(self, a) N381 = N381 + (a or 100) end`},
 	{"lua_function_then_callable_table", `function(self) N381 = N381 + 1 end`,
 		`setmetatable({}, {__call = function(self, recv, a) N381 = N381 + (a or 100) end})`},
