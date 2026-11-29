@@ -2538,7 +2538,7 @@ guard 序列:被调身份(`R(A) == 烤进 IC 的 IntrinsicCalleeVal`,一次 64 �
 一个 math intrinsic 被调方是 **host closure**。普通快路径的检查在比较 protoID 之前先看闭包头里的宿主标志位,host closure 一律不命中,直接落到 guard-miss 慢路径(它在 protoID 的位置上放的是 hostFnID,两种编号各自从 0 开始分配,会相等,所以不能靠比较编号把它挡住,见 §31)。intrinsic 检查就挂在那里:
 
 - **热的 Lua 调用**(如 fib 的自递归)过 protoID guard → 走 seg2seg → **完全不碰任何 intrinsic guard,零开销**。
-- **math intrinsic 被调方**:protoID guard miss → 落到慢路径 → intrinsic guard 命中 → 段内发射。
+- **math intrinsic 被调方**:宿主标志位那一步不命中(到不了 protoID 的比较) → 落到慢路径 → intrinsic guard 命中 → 段内发射。
 - **其他 host / shape 变化**:落到慢路径 → intrinsic guard miss → HelperCall。
 
 这个放置是「效率提升 + 不回归」的关键:实测 fib / spectral / fannkuch 无回归。
@@ -2990,7 +2990,7 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
 慢路径上的宿主一侧本来就是对的：`host.CallBaseline` 走解释器的 `doCall`。出错的是快路径检查通过之后的两条路：调用缓存里有被调函数的原生代码地址时直接 `call` 进去
 （崩溃），否则请宿主的 `ExecutePlainCallInlineFrame` 按 Lua 函数建帧（内部错误）。
 
-相撞的条件是宿主函数编号等于调用点预热时那个 Lua 函数的原型编号。标准库的函数占了前面一百多个编号，脚本里函数不多时原型编号正好落在这一段里；
+相撞的条件是宿主函数编号等于调用点预热时那个 Lua 函数的原型编号。标准库的函数占了前面 98 个编号（0 到 97，`wangshu.NewState(Options{})` 之后第一次 `RegisterHostFn` 得到 98），脚本里函数不多时原型编号正好落在这一段里；
 State 池化复用、不断加载新代码块时原型编号一直增长，也会扫过宿主注册的函数。
 
 ### 31.2 #372：闭包被回收时，调用点忘掉它
@@ -3026,8 +3026,10 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 
 出错时不加回去：帧留在原地，下一次运行开始时复位，与别的出错路径一样。
 
-默认阈值下指令数不到 10 条的函数不升层，所以不带实参的 `function(t) t:m() end` 只在强制升层时走这个模板；实参多到函数够长
-（实测 6 个常量实参）时默认阈值下就走。
+走这个模板有两个前提：函数被升层，并且编译时 SELF 的内联缓存已经填好（`analyzeSelfCallSpecForm` 要看到它命中过、反馈是单态），也就是函数先在解释器里执行过。
+默认阈值下指令数不到 10 条的函数不升层，所以不带实参的 `function(t) t:m() end` 在默认阈值和降低阈值（3 / 8）下都不走；从一开始就强制升层也不走
+（第一次调用就编译了，那时内联缓存是空的；实测进入升层代码几百次、走模板 0 次）；先在解释器里执行过、再打开强制升层才走（实测之后 5 次调用里 4 次）。
+实参多到函数够长（实测 6 个常量实参）时默认阈值下就走。
 
 ### 31.4 测试
 
@@ -3044,7 +3046,8 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
   要两个返回值、返回方法的一个返回值），按四种升层方式执行并与 `lua5.1` 比较。
 - linux/arm64 上用 `qemu-aarch64` 执行过上面全部测试（P4 构建）。
 
-把改动的文件换回修改前的内容（`go test -overlay`）之后的结果：
+把改动的文件换回修改前的内容（`go test -overlay`）之后的结果，amd64 上量的。linux/arm64（模拟器）上重做了其中三处：`TestP4_CallSiteWarmed…` 同样失败，
+`TestP4_SegmentCallSite…` 的进程崩溃报的是 `fatal error: runtime: split stack overflow`，差分测试里直接调用的一段（`tonumber`）同样是 `SIGSEGV`。
 
 | 测试 | 修改前 |
 |---|---|
@@ -3073,10 +3076,9 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 | `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段） |
 | 同一处，不是函数的值仍按 Lua 函数处理 | 同上两个（数字、字符串、表、带 `__call` 的表等各段），`internal/crescent` 的测试进程 panic |
 | 通用调用成功之后不把帧深度加回去 | 同上两个 |
-| 通用调用少传一个实参 | 同上两个 |
+| 通用调用少传一个实参 | 同上两个（白盒测试报宿主函数收到的实参个数不对） |
 | 通用调用要全部返回值，不按调用点要的个数 | `TestTiered_MethodCalleeKinds`（带 `__call` 的表两段、不返回值的宿主函数一段） |
 | 进来时不把升层代码加的那层帧深度减回去 | 27 个：上面两个，加上 `TestPJ5_FrameInline_E2E_*` 和 `TestPJ5_SelfCall_E2E_SpecTemplate_*` 里原有的 25 个 |
 
 单独「不置 Stuck」或者单独「不清记下的值」时两个端到端测试照常通过：只做其中一样，调用点也不会再把新闭包认成内建函数
 （置了 Stuck 检查就不通过；清了值，值对不上）。两样都做是为了让槽位的状态和别的 Stuck 槽位一样，不留一个指向已释放地址的值。
-
