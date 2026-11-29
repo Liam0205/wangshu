@@ -28,6 +28,7 @@ var metamethodLookupCases = []struct {
 }{
 	// == / ~=: operands for which __eq is not consulted.
 	{"eq_two_numbers", `GA, GB = 1, 2`, eqKernelBody, false},
+	{"eq_two_numbers_one_ulp_apart", `GA, GB = 1.03125, 1.03125 + 2^-52`, eqKernelBody, false},
 	{"eq_one_table_twice", `GA = setmetatable({}, {__eq = function() return false end}) GB = GA`, eqKernelBody, false},
 	{"eq_two_plain_tables", `GA, GB = {}, {}`, eqKernelBody, false},
 	{"eq_a_table_and_nil", `GA, GB = setmetatable({}, {__eq = function() return true end}), nil`, eqKernelBody, false},

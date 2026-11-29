@@ -29,6 +29,10 @@ var eqOperandCases = []struct {
 	leaves      bool
 }{
 	{"two_numbers", `A, B = 1, 2`, 0, false},
+	// Two doubles one ulp apart: the same high 16 bits, an even "tag", and low
+	// 48 bits that are no address inside the arena. Past the first check they
+	// would be taken for two objects of one type and the first one's header read.
+	{"two_numbers_that_share_their_high_bits", `A, B = 1.03125, 1.03125 + 2^-52`, 0, false},
 	{"one_table_twice", `A = {} B = A`, eqKernelRounds, false},
 	{"two_plain_tables", `A, B = {}, {}`, 0, false},
 	{"a_table_and_nil", `A, B = {}, nil`, 0, false},
