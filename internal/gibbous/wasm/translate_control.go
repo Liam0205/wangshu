@@ -427,8 +427,8 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 //	i32.store loopBudget
 //	(if (i32.or (i32.le_s loopBudget 0) (i32.load gcPending))
 //	  (then
-//	    (if (i32.eq (call h_safepoint base pc) 1)
-//	      (then (return 1)))))                          ;; budget exceeded → bubble
+//	    (call h_safepoint base pc)
+//	    <emitHelperStatus>))                            ;; budget exceeded → bubble
 //
 // In a hot loop, loopBudget counts down from a refill amount (about 1 billion
 // when no budget is set) and almost never reaches zero ⟹ each iteration pays
@@ -464,15 +464,11 @@ func (c *Compiler) emitBackEdgeSafepoint(em *emitter, pc int32) {
 	em.i32Load(c.host.GCPendingAddr())
 	em.raw(0x72) // i32.or
 	em.ifVoid()
-	// status = h_safepoint(base, pc); status==1 → return 1 (bubble).
+	// status = h_safepoint(base, pc); 1 → return 1 (bubble), 2 → refresh $base
+	// (a finalizer's frames moved the value stack).
 	em.localGet(localBase)
 	em.i32Const(pc)
 	em.call(helperSafepoint)
-	em.i32Const(1)
-	em.i32Eq()
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitHelperStatus(em)
 	em.end()
 }

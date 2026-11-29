@@ -487,6 +487,13 @@ const loopFuelUnlimited = 1 << 30
 // tier-up to P3.
 func (st *State) Safepoint(base int32, pc int32) int32 {
 	st.safepointCalls++
+	// A collection can run a finalizer, and a finalizer written in Lua gets its
+	// frame at th.top: take the depth and the top over from Wasm first, as every
+	// other helper does (issue #395). If its frames moved the value stack the
+	// status says so.
+	th := st.runningThread
+	th.syncCurFromSeg()
+	stack := th.stackBaseW
 	st.gc.MaybeCollect()
 	// Refill loop fuel + charge. When a budget/ctx is armed, use a small quantum
 	// (periodically returning here to check); otherwise use a large amount
@@ -510,11 +517,11 @@ func (st *State) Safepoint(base int32, pc int32) int32 {
 				return st.raiseGibbousAtPC(pc, errf("context canceled: %s", err.Error()))
 			}
 		}
-		return 0
+		return st.okStatus(th, stack)
 	}
 	st.loopFuelRefill = loopFuelUnlimited
 	st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(loopFuelUnlimited)))
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // raiseGibbousAtPC anchors the error line number (pc), then stashes via
