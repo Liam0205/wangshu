@@ -180,7 +180,7 @@ norestore:
 	// implementation** (commit-5a fixing commit-3c): switched to a Go
 	// function on the Run side as the dispatcher; after the trampoline asm
 	// section returns it goes straight through the normal stack pop. Run
-	// checks r0==ExitInlineHelper → calls dispatchInlineHelper → a second
+	// checks r0==ExitInlineHelper → calls runFrameInlineDispatcher → a second
 	// callJITSpec jumps to the resume entry (all on the Go side, same
 	// technique as amd64). The original commit-3c CMP + BRK section is
 	// removed (to avoid actually triggering SIGTRAP once commit-5 really

@@ -2,7 +2,7 @@
 
 // Placeholder stub for arm64 codepage on non-linux/arm64 and non-darwin/arm64-cgo targets.
 //
-// Path distribution (per tmp/wangshu-p4-todo.md §3 darwin/arm64 W^X real implementation):
+// Path distribution:
 //   - linux/arm64               → codepage_linux.go  (mprotect + hand-written icache flush)
 //   - darwin/arm64 && cgo       → codepage_darwin.go (MAP_JIT + pthread_jit_write_protect_np + sys_icache_invalidate)
 //   - darwin/arm64 && !cgo      → this stub (cross-build from linux/amd64 with default CGO_ENABLED=0)

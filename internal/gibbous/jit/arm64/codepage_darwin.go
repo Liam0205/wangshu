@@ -11,7 +11,7 @@
 //
 // Per docs/design/p4-method-jit/05-system-pipeline.md §2.1 exec mmap protocol +
 // §2.3 arm64 icache flush protocol + 06-backends.md §4.2 arm64 register
-// conventions + tmp/wangshu-p4-todo.md §3 darwin/arm64 W^X real implementation.
+// conventions.
 //
 // **macOS-specific constraints** (linux path see codepage_linux.go):
 //  1. mmap must carry the MAP_JIT (0x800) flag — the macOS Hardened Runtime

@@ -324,7 +324,7 @@ type shapeInfo struct {
 	//     enterLuaFrame inline (BuildVoid0ArgSkeleton + ExitHelperRequest +
 	//     PopVoid0ArgSkeleton), replacing the host.CallBaseline round-trip.
 	//   - **guards** (per §9.20.4 + commit-5p Spike 2 expansion):
-	//     - archSupportsFrameInline()=true (amd64)
+	//     - archSupportsFrameInline()=true (amd64, arm64)
 	//     - callArgCount <= 7 (Spike 2 N-arg fixed-args expansion, original Spike 1 limited to 0)
 	//     - isCallVoid (preludeOp=CALL covers the setter/getter/multi-ret shapes)
 	//     - !isTailCall (avoids complicating the frame-stack semantics)

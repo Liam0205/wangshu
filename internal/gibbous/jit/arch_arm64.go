@@ -381,7 +381,7 @@ func archEmitSpecArgLoadReg(buf []byte, dstReg uint8, srcReg uint8) []byte {
 //
 // Status distribution:
 //   - amd64: goes through arch_amd64.go (not in this file)
-//   - linux/arm64: ✅ flips to true (following C7 + tmp/wangshu-p4-todo.md §two)
+//   - linux/arm64: ✅ flips to true (following C7)
 //   - darwin/arm64: ✅ flips to true (after the F3-#3b trampoline_arm64.s STP/LDP
 //     offset +8 fix for the LR-slot overwrite bug, physical M1 validation fully
 //     passes; see the trampoline_arm64.s header comment + commit message)
@@ -478,10 +478,8 @@ func archEmitFrameInlinePopVoid0ArgSkeleton(buf []byte, ciDepthAddrOff int32) []
 //   - movz w0, #3 (4B, set the return value; the trampoline checks X0)
 //   - ret (4B)
 //
-// **Enabled once archSupportsFrameInline flips to true** (C7); this commit
-// replaces the original 0-byte placeholder with the real implementation, with the
-// Compile/Run hookup + physical runner end-to-end validation left to C7 + the
-// subsequent PJ8 macos-latest CI run.
+// Emitted for the call sites compiled with useFrameInline
+// (archSupportsFrameInline below is true).
 func archEmitFrameInlineExitHelperRequest(buf []byte,
 	exitReasonOff, exitArg0Off int32, helperCode uint64) []byte {
 	return jitarm64.EmitFrameInlineExitHelperRequestArm64(buf,
