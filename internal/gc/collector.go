@@ -74,13 +74,15 @@ type Collector struct {
 
 	// DEAD nodes of this round's weak tables whose string key was not marked when
 	// clearWeakTable passed them; clearDeadStringKeys settles them once every weak
-	// table has been walked. Empty between collections; the backing array is kept until
-	// a collection uses less than a quarter of it.
+	// table has been walked. Empty between collections; the backing array is given back
+	// when it is larger than minKeptUnsettledKeys and a collection used less than a
+	// quarter of it, and kept otherwise.
 	unsettledKeys []deadNode
 
 	// The interned "__mode" string for this round (null when there is none). What
 	// markMetatable finds in a metatable it writes into that metatable's header flags
-	// (object.TableFlagMode*), which the sweep clears.
+	// (object.TableFlagModeKnown, TableFlagWeakKey, TableFlagWeakVal), which the sweep
+	// clears.
 	modeKey arena.GCRef
 
 	// Strong tables seen this round with a DEAD node whose key is collectable
@@ -160,11 +162,14 @@ type Roots struct {
 	// does, because the owner may be a coroutine nothing else reaches.
 	OpenUpvalue func(uv arena.GCRef) value.Value
 
-	// ReleaseThreads runs once marking is final, before weak tables are cleared and objects
-	// swept. isDead tells whether a thread object went unreached; the runtime closes and
-	// frees what it keeps for those, as luaE_freethread closes the thread's upvalues before
-	// freeing it. It returns the bytes it still keeps for the reached ones (their stacks),
-	// which the thread objects' own sizes leave out, so pacing counts them as live.
+	// ReleaseThreads runs when the mark phase is over, before weak tables are cleared and
+	// objects swept. Every object but a string has its final color by then: clearing the
+	// weak tables still marks the strings on their weak sides (deadOnWeakSide), so this is
+	// not the place to ask whether a string survives. isDead tells whether a thread object
+	// went unreached; the runtime closes and frees what it keeps for those, as
+	// luaE_freethread closes the thread's upvalues before freeing it. It returns the bytes
+	// it still keeps for the reached ones (their stacks), which the thread objects' own
+	// sizes leave out, so pacing counts them as live.
 	ReleaseThreads func(isDead func(arena.GCRef) bool) (liveBytes uint64)
 
 	// R7 shadow stack is held by the Collector itself; R8 temporary roots fall under
