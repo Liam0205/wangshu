@@ -822,6 +822,18 @@ func (b *Bridge) PromotionCount() int {
 	return len(b.gibbousCodes)
 }
 
+// ForgetHostCallee tells every installed GibbousCode that the host closure
+// callee (its NaN-boxed value) is being collected (HostCalleeForgetter). It
+// reaches the code of a switched-off tier as well: that code stays installed
+// and runs again when the tier is switched back on.
+func (b *Bridge) ForgetHostCallee(callee uint64) {
+	for _, code := range b.gibbousCodes {
+		if f, ok := code.(HostCalleeForgetter); ok {
+			f.ForgetHostCallee(callee)
+		}
+	}
+}
+
 // GibbousCodeOf checks whether a Proto has been promoted and gets its
 // GibbousCode (the VS0-d trampoline entry).
 //

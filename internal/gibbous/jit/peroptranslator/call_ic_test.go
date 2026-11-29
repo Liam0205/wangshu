@@ -8,6 +8,7 @@ import (
 
 	"github.com/Liam0205/wangshu/internal/arena"
 	"github.com/Liam0205/wangshu/internal/object"
+	"github.com/Liam0205/wangshu/internal/value"
 )
 
 // TestCallICLayout guards the byte offsets the segment-to-segment
@@ -61,4 +62,82 @@ func TestClosureHostHeaderBit(t *testing.T) {
 	if object.IsHostClosure(a, lua) || !object.IsHostClosure(a, host) {
 		t.Errorf("object.IsHostClosure: Lua closure %v, host closure %v", object.IsHostClosure(a, lua), object.IsHostClosure(a, host))
 	}
+}
+
+// TestCallIC_ForgetIntrinsicCallee covers the slot states a collected host
+// closure can meet (issue #372). Only a slot that caches exactly that closure
+// changes: it goes Stuck, which is the state the segment's intrinsic guard
+// rejects, and a later observation of any callee leaves it Stuck.
+func TestCallIC_ForgetIntrinsicCallee(t *testing.T) {
+	callee := uint64(value.TagFunction)<<48 | 0x1230
+	other := uint64(value.TagFunction)<<48 | 0x4560
+	// onFastPath is the segment's flags gate: (Flags & (IsIntrinsic|Stuck)) == IsIntrinsic.
+	onFastPath := func(ic *CallIC) bool {
+		return ic.Flags&(CallICFlagIsIntrinsic|CallICFlagStuck) == CallICFlagIsIntrinsic
+	}
+
+	t.Run("the cached closure", func(t *testing.T) {
+		var ic CallIC
+		ic.PopulateHostIntrinsic(1, callee)
+		if !onFastPath(&ic) || ic.IntrinsicCalleeVal != callee {
+			t.Fatalf("after the first observation: flags %#x, callee %#x", ic.Flags, ic.IntrinsicCalleeVal)
+		}
+		if !ic.ForgetIntrinsicCallee(callee) {
+			t.Errorf("ForgetIntrinsicCallee reported that the slot did not hold the closure")
+		}
+		if onFastPath(&ic) {
+			t.Errorf("the slot is still on the intrinsic fast path: flags %#x", ic.Flags)
+		}
+		if ic.IntrinsicCalleeVal == callee {
+			t.Errorf("the slot still holds the closure's value")
+		}
+		// A closure allocated in the freed block is observed next, as an
+		// intrinsic or as a Lua function. Neither may bring the slot back.
+		ic.PopulateHostIntrinsic(1, callee)
+		if onFastPath(&ic) {
+			t.Errorf("observing an intrinsic at the same address put the slot back on the fast path: flags %#x", ic.Flags)
+		}
+		ic.Populate(5, 1, 4, 0)
+		if _, ok := ic.CalleeProtoIDValue(); ok {
+			t.Errorf("observing a Lua callee populated a slot that had gone Stuck")
+		}
+		if ic.ForgetIntrinsicCallee(callee) {
+			t.Errorf("a second ForgetIntrinsicCallee reported that the slot held the closure")
+		}
+	})
+
+	t.Run("another closure", func(t *testing.T) {
+		var ic CallIC
+		ic.PopulateHostIntrinsic(1, other)
+		if ic.ForgetIntrinsicCallee(callee) {
+			t.Errorf("ForgetIntrinsicCallee reported a slot that caches another closure")
+		}
+		if !onFastPath(&ic) || ic.IntrinsicCalleeVal != other {
+			t.Errorf("the slot changed: flags %#x, callee %#x", ic.Flags, ic.IntrinsicCalleeVal)
+		}
+	})
+
+	t.Run("an empty slot", func(t *testing.T) {
+		// IntrinsicCalleeVal is 0 in a slot that never saw an intrinsic; the
+		// value 0 is not a function, and the flag decides anyway.
+		var ic CallIC
+		if ic.ForgetIntrinsicCallee(0) || ic.ForgetIntrinsicCallee(callee) {
+			t.Errorf("ForgetIntrinsicCallee reported an empty slot")
+		}
+		if ic != (CallIC{}) {
+			t.Errorf("the empty slot changed: %+v", ic)
+		}
+	})
+
+	t.Run("a Lua callee", func(t *testing.T) {
+		var ic CallIC
+		ic.Populate(5, 1, 4, 0)
+		before := ic
+		if ic.ForgetIntrinsicCallee(callee) {
+			t.Errorf("ForgetIntrinsicCallee reported a slot that caches a Lua callee")
+		}
+		if ic != before {
+			t.Errorf("the slot changed: %+v, was %+v", ic, before)
+		}
+	})
 }

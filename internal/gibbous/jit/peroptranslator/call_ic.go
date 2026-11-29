@@ -86,11 +86,12 @@ type CallIC struct {
 	// `R(A) == IntrinsicCalleeVal` — one 64-bit compare that pins the
 	// exact host closure (tag + GCRef). A different callee (Lua fn, other
 	// host fn, shape change) misses and falls to the exit-reason CALL path.
-	// Stable for the State's lifetime: the stdlib math closure is rooted
-	// via the globals table and the arena is non-moving (same invariant as
-	// the EQ-K / NodeHit / LOADK baked-GCRef fast paths; #12 copy-compact
-	// GC would need to revisit all of them). Only meaningful when
-	// CallICFlagIsIntrinsic is set.
+	// The value names that closure only while the closure is alive: the
+	// arena does not move objects, but a script can drop every reference
+	// to a math function, and once it is collected its block may hold any
+	// new closure. The runtime calls ForgetIntrinsicCallee when it frees
+	// the closure, which takes the slot off the fast path (issue #372).
+	// Only meaningful when CallICFlagIsIntrinsic is set.
 	IntrinsicCalleeVal uint64
 }
 
@@ -577,6 +578,21 @@ func (ic *CallIC) PopulateHostIntrinsic(kind uint8, calleeVal uint64) {
 	ic.IntrinsicID = kind
 	ic.IntrinsicCalleeVal = calleeVal
 	storeByte(&ic.Flags, CallICFlagIsIntrinsic|CallICFlagIsHost)
+}
+
+// ForgetIntrinsicCallee takes the slot off the intrinsic fast path if it
+// caches callee: the closure is being collected, so its value no longer
+// identifies it. The slot goes Stuck, like any site whose callee changed,
+// and every later call takes the exit-reason path. Reports whether the slot
+// held callee.
+func (ic *CallIC) ForgetIntrinsicCallee(callee uint64) bool {
+	flags := loadByte(&ic.Flags)
+	if flags&CallICFlagIsIntrinsic == 0 || ic.IntrinsicCalleeVal != callee {
+		return false
+	}
+	storeByte(&ic.Flags, flags|CallICFlagStuck)
+	ic.IntrinsicCalleeVal = 0
+	return true
 }
 
 // CalleeProtoIDValue returns the raw protoID (0-based), or (0, false)
