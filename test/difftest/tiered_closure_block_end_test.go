@@ -10,20 +10,21 @@ import (
 // tieredClosureBlockEndCases are kernels around the two ways a translator can take a CLOSURE's
 // pseudo-instructions for instructions (issue #382). A CLOSURE is followed by one word per
 // captured variable (MOVE 0 B for a local, GETUPVAL 0 B for an upvalue). Those words are data;
-// executed, the last of them assigns the captured variable to register 0, the kernel's first
-// parameter.
+// executed, each assigns its captured variable to register 0, the kernel's first parameter
+// (unless that variable is register 0 itself).
 //
 // In most kernels the instruction after the last pseudo-instruction is a jump target, so the
 // pseudo-instructions are the last words of a basic block: the closure goes to a local as the
 // last statement of the last branch of an if or of a for body, it is the last operand of an
 // "and" / "or" expression whose short-circuit jumps land right behind it, or a while or repeat
-// loop follows. Whether a jump lands there is the frontend's doing: a pending jump is chained
-// on to a JMP the next statement emits, and lands where it is when anything else is emitted or
-// a loop takes its label. A translator that takes the last word of a block for its last
+// loop follows, whose back edge lands there. Whether a forward jump lands there is the
+// frontend's doing: a pending jump is chained on to a JMP the next statement emits, and lands
+// where it is when anything else is emitted or a loop takes its label. A translator that takes the last word of a block for its last
 // instruction executes it. In the kernels marked afterLoadBool a block
 // starts with the pseudo-instruction instead; they say how. The rest are controls: in most of
 // them the block goes on after the pseudo-instructions, one has a closure with no
-// pseudo-instructions at all, and in two the block that ends in them never runs.
+// pseudo-instructions at all, in two the block that ends in them never runs, and in three the
+// executed word copies register 0 to itself.
 //
 // Every kernel returns its first parameter, read after the closure was made, and the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
@@ -183,9 +184,8 @@ function K382(a, b)
   end
   return a, i, f
 end`, `10, 20`, false},
-	// The loop's first instruction is an unconditional jump (the break). A loop takes a label at
-	// its start, which makes the jump that skips the if branch land there instead of being
-	// chained on to the jump's target.
+	// The loop's first instruction is an unconditional jump (the break), and the loop's own
+	// back edge lands on it.
 	{"an_if_followed_by_a_loop_that_starts_with_a_jump", `
 function K382(a, b)
   local f
@@ -193,6 +193,18 @@ function K382(a, b)
     f = function() return b end
   end
   while true do break end
+  return a, 0, f
+end`, `10, 20`, false},
+	// Here nothing jumps back: "until true" emits no back edge, so the break's JMP is a jump
+	// target only because the loop took a label at its start, which made the jump that skips
+	// the if branch land there. luac5.1 chains that jump on to the JMP's target instead.
+	{"an_if_followed_by_a_repeat_that_only_breaks", `
+function K382(a, b)
+  local f
+  if b > 0 then
+    f = function() return b end
+  end
+  repeat break until true
   return a, 0, f
 end`, `10, 20`, false},
 	{"the_statement_before_a_repeat_loop", `
@@ -390,6 +402,41 @@ function K382(n, x)
   end
   return n, c, f
 end`, `5, 100`, true},
+	// The word that gets executed copies register 0 to itself: the block ends in the
+	// pseudo-instruction and the first parameter still comes out right. The first kernel
+	// captures only the first parameter; in the second it is the last one captured, and a block
+	// that ends in the pseudo-instructions has only its last word executed.
+	{"the_first_parameter_at_the_end_of_an_if_branch", `
+function K382(a, b)
+  local f
+  if b > 0 then
+    f = function() return a end
+  end
+  return a, 0, f
+end`, `10, 20`, false},
+	{"two_locals_at_the_end_of_an_if_branch_the_first_parameter_last", `
+function K382(a, b)
+  local f
+  if b > 0 then
+    f = function() return b + a end
+  end
+  return a, 0, f
+end`, `10, 20`, false},
+	// After a LOADBOOL the block starts with the pseudo-instructions and every one of them is
+	// executed in turn, so a first parameter captured last does not save it: register 0 ends up
+	// with the other captured variable. Capturing the first parameter alone is harmless again.
+	{"after_a_local_set_to_false_the_first_parameter_last", `
+function K382(a, b)
+  local done = false
+  local function f() return b + a end
+  return a, done, f
+end`, `10, 20`, true},
+	{"after_a_local_set_to_false_only_the_first_parameter", `
+function K382(a, b)
+  local done = false
+  local function f() return a end
+  return a, done, f
+end`, `10, 20`, true},
 	// Nothing is captured, so the block ends in the CLOSURE itself, an instruction like any
 	// other.
 	{"a_closure_that_captures_nothing", `
