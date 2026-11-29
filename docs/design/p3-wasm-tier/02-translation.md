@@ -946,6 +946,9 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 - 关键设计:CLOSURE 后随 `nupvals` 条伪指令(MOVE/GETUPVAL,02 §4 CLOSURE 注),这些伪指令**不是独立 opcode**,而是 CLOSURE 的附属数据,描述每个 upvalue 从「父帧栈槽」(MOVE)还是「父 closure 的 upvalue」(GETUPVAL)捕获。
 - 编译期解析:翻译器扫到 CLOSURE 时,读后随 `nupvals` 条伪指令作为 upvalue 捕获描述符,**整体交给 `$h_closure` 助手**(传 pc,助手自取后随伪指令)——助手内 `makeClosure`(execute.go 381-383 行)处理 upvalue 捕获(开放/关闭语义)。翻译器跳过这 `nupvals` 条伪指令不单独翻译(它们已被 CLOSURE 消化)。
+- **伪指令落在基本块末尾**：创建闭包的语句后面紧跟一个跳转目标时（`if` 分支的最后一条语句、循环体的最后一条语句），基本块的最后一个字是伪指令，不是指令。
+  `emitBlockBody` 把块的最后一条指令当结束指令单独处理，所以前缀循环跳过伪指令之后要看一眼有没有越过最后一个字：越过了，这个块就没有自己的结束指令，
+  直接发射到唯一后继的边（`emitFallthrough`）。把那个字当指令发射会执行 `R(0) := R(B)` 或 `R(0) := Upval[B]`（#382）。
 - 为什么全经助手:upvalue 捕获涉及「开放 upvalue 链」管理([../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §8.3),且闭包分配走 arena,内联翻译过于复杂(开放/关闭 upvalue 协议是工程难点,[00-overview](./00-overview.md) §5 PW7 = 0.5-1 人月)。走助手最稳。
 - 与解释器同构(execute.go 381-384 行):助手内复用 `makeClosure`,同构天然。
 - **upvalue 编译协议的具体形式待定**:开放/关闭 upvalue 在 wazero linear memory 形式下的具体存储(upvalue cell 在 arena 哪里、开放 upvalue 如何指向栈槽)留 PW7 实测后定标,记入 §9 文档缺口。

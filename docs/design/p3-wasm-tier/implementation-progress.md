@@ -781,3 +781,27 @@ end
   | TFORLOOP 一支返回 `head`（TFORLOOP 自己）而不是 `head + 1` | `TestTiered_StepBudgetLineInGenericFor`、`…InGenericForBranches`、`TestTiered_ContextCancelLineInLoops` |
   | 最后一行返回 `head`（所有循环都取循环头） | `TestTiered_StepBudgetLineInWhileAndRepeat`、`TestTiered_ContextCancelLineInLoops` |
 - linux/arm64 上用 `qemu-aarch64` 执行过这六个测试，P3、P4 两种构建都通过。
+
+## 17. issue #382 创建闭包的语句在基本块末尾时，0 号寄存器被改掉（2026-11-29）
+
+- **现象**：函数里创建闭包的那条语句后面紧跟一个跳转目标（`if` 分支的最后一条语句，循环体的最后一条语句），而且闭包至少捕获一个变量。
+  这个函数升层之后，0 号寄存器（第一个参数）被改成被捕获的那个变量的值，函数照常执行、不报错。`if b > 0 then f = function() return b end end return a`
+  返回的是 `b`。循环体以这种语句结尾时，被改掉的可能是循环条件要读的变量，循环提前结束。默认阈值下就会出现（函数里有热循环时），是审查 #357 的修复时发现的存量问题。
+- **原因**：`CLOSURE` 后面每个被捕获的变量跟一个字（`MOVE 0 B` 或 `GETUPVAL 0 B`），它们是数据。`translate.go` 的 `emitBlockBody` 先用一个循环发射
+  「最后一条指令之前」的指令，循环里按 `emitOpcode` 返回的个数跳过这些字；然后把块的最后一个字当结束指令发射。最后一个字正好是伪指令时，
+  循环已经跳过了它，后面又把它当普通的 `MOVE` / `GETUPVAL` 发射了一遍。
+- **修法**：前缀循环结束时如果已经越过了最后一个字，这个块以伪指令结尾，没有结束指令，直接发射到后继的边。规则写在 [02-translation](./02-translation.md) §3.7.1。
+  只有一个可达基本块的函数走另一个循环（`translate` 里的直线路径），它一直按个数跳到块尾，没有这个问题。
+- **验证**：`test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）八个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
+  四种方式执行，互相比较并与 `lua5.1` 比较；预热后强制升层的那一遍还要求正好进入升层代码两次（内核的第二、第三次调用），内核被拒绝升层时这一条失败。
+  把 `translate.go` 换回修改前的内容（`go test -overlay`），P3 上八段里七段失败：捕获一个局部变量、两个局部变量、一个 upvalue 的 `if` 分支，
+  数值 for 和泛型 for 的循环体末尾，`while` 和 `repeat` 里的 `if` 分支。通过的一段是不捕获变量的闭包，它后面没有伪指令，用来确认这种块照旧处理。
+  P4 不编译这个文件，修改前后八段都通过。
+- **变异**（P3 构建，`./test/difftest/ ./internal/gibbous/wasm/ ./internal/crescent/ ./test/regression/ ./test/luasuite/ ./test/conformance/`）：
+
+  | `emitBlockBody` 的改法 | 失败的测试 |
+  |---|---|
+  | 不做「越过最后一个字」的判断（等于修改前） | `TestTiered_ClosureAtTheEndOfABlock` 的七段（同上） |
+  | 判断成立时直接返回，不发射到后继的边 | `TestTiered_ClosureAtTheEndOfABlock` 的两段：数值 for、泛型 for 的循环体末尾 |
+
+  第二种改法在 `if` 分支的五段上看不出来：那些块的后继就是紧接着发射的下一个块，不发射边也会顺着执行下去；循环体末尾的块要跳回循环头，少了这条边就不对。
