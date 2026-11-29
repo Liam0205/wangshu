@@ -1681,10 +1681,19 @@ func (th *thread) readCISegInto(depth int, out *callInfo) {
 // writes this takes effect automatically. th.cur's pc/top live in a Wasm local
 // (not th.cur) during gibbous frame execution, so reloading th.cur does not lose
 // information "newer than the segment" — a gibbous frame never continues from th.cur.
+//
+// The stack top is taken over from its word the same way, whether or not the depth
+// changed: after a callee tears its frame down in Wasm (emitReturnFast) the caller
+// writes its own top back to the word (emitCall) and th.top is left at the callee's.
+// The depth can be back in step by then (a callee run through code.Run was synced
+// when Run returned, before the caller's write), so the top is read every time. Go
+// code builds frames at th.top (callLuaFromHostNamed); with the callee's top that
+// lands inside the caller's registers (issue #387).
 func (th *thread) syncCurFromSeg() {
 	if th.ciDepthWordRef == 0 {
 		return // not mainTh (coroutines do not lift, no word mirror)
 	}
+	th.top = int(uint32(th.arena.WordAt(th.topWordRef)))
 	wd := int(uint32(th.arena.WordAt(th.ciDepthWordRef)))
 	if wd == th.ciDepth {
 		return // the word matches Go (Stage 1b always takes this path; Stage 2/3 also takes it when Wasm has not changed the depth)
@@ -1796,10 +1805,9 @@ func (th *thread) setCIDepth(n int) {
 // setTop sets the stack top + mirrors it to the linear-memory word (PW10
 // zero-cross ①). All writes of th.top are closed off through here (call / return /
 // meta / host paths), keeping topWordRef (mainTh) in sync with Go th.top.
-// ① only writes the shadow (GC reads liveTop, Wasm does not yet write the word);
-// starting from ④ Wasm frame build / ③ caller self-restore of top, the Wasm side
-// writes this word and the Go boundary reads it back adjacently via
-// syncCurFromSeg. **Stores the slot index** (grow-safe).
+// A compiled caller also writes this word, restoring its own top after a call
+// (③a), and the Go boundary reads it back in syncCurFromSeg.
+// **Stores the slot index** (grow-safe).
 func (th *thread) setTop(n int) {
 	th.top = n
 	if th.topWordRef != 0 {
@@ -1813,15 +1821,13 @@ func (th *thread) setTop(n int) {
 }
 
 // liveTop returns the stack top (slot index) the GC stack-root scan should use.
-// Starting from Stage ④ the Wasm-side frame build/teardown writes the top word
-// during Wasm execution (setting the frame top when building a callee frame /
-// caller self-restore), all without going back to Go, so th.top (the Go field)
-// lags the real value; a safepoint in a gibbous frame body triggering GC must scan
-// the [0,top) stack roots by the **word** top + nil-clear [top,size), otherwise a
-// Wasm-newly-pushed active slot is missed / wrongly cleared = UAF.
+// A compiled caller writes the top word during Wasm execution (restoring its own
+// top after a call) without going back to Go, so th.top (the Go field) lags the
+// real value until the next syncCurFromSeg; a collection that scans the stack must
+// take the [0,top) stack roots by the **word** top + nil-clear [top,size), otherwise
+// a live slot is missed / wrongly cleared = UAF.
 // mainTh reads the word (topWordRef≠0); coroutine th has no word mirror (does not
-// lift), falling back to th.top. When ① lands, Wasm has not yet written the word,
-// so liveTop always equals th.top and the flip is a zero behavior change.
+// lift), falling back to th.top.
 func (th *thread) liveTop() int {
 	if th.topWordRef != 0 {
 		return int(uint32(th.arena.WordAt(th.topWordRef)))
