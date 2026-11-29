@@ -166,33 +166,29 @@ func (c *Collector) separateFinalizers() {
 // keeps the entry ("strings are `values', so are never weak"). clearWeakTable marks them
 // as it goes, so whether a string is alive is only settled once every weak table has been
 // through it. One decision needs that final color: a DEAD node whose key is a string, left
-// by an entry the collector cleared in an earlier round. The tables that hold such a node
-// with a string not marked so far are looked at again afterwards (clearDeadStringKeys), so
-// that the outcome does not depend on the order of the tables.
+// by an entry the collector cleared in an earlier round. clearWeakTable records each such
+// node whose string is not marked so far, and clearDeadStringKeys goes back to the recorded
+// nodes afterwards, so that the outcome does not depend on the order of the tables. Only
+// those nodes are read again, not their tables: a large cache in which a few entries died
+// last round costs a few nodes.
 func (c *Collector) clearWeakTables() {
 	if len(c.weakList) == 0 {
 		return
 	}
 	dead := c.deadWhite()
-	// Filtered in place: the write position never passes the read position.
-	again := c.weakList[:0]
 	for _, w := range c.weakList {
-		if c.clearWeakTable(w, dead) {
-			again = append(again, w)
-		}
+		c.clearWeakTable(w, dead)
 	}
-	for _, w := range again {
-		c.clearDeadStringKeys(w.t, dead)
-	}
+	c.clearDeadStringKeys(dead)
 	c.weakList = c.weakList[:0]
 }
 
 // clearWeakTable handles one weak table, following 5.1's cleartable, which tests
 // `iscleared(key) || iscleared(value)` for every entry that has a value: a key that is a
 // string is marked, and the value is looked at, and marked if it is a string, only when
-// the key did not die. It reports whether the table holds a DEAD node whose key is a
-// string that is not marked yet.
-func (c *Collector) clearWeakTable(w weakTable, dead uint8) (unsettled bool) {
+// the key did not die. A DEAD node whose key is a string that is not marked yet goes to
+// unsettledKeys.
+func (c *Collector) clearWeakTable(w weakTable, dead uint8) {
 	t := w.t
 	// Array segment.
 	if w.weakVal {
@@ -222,7 +218,7 @@ func (c *Collector) clearWeakTable(w weakTable, dead uint8) (unsettled bool) {
 			}
 			if value.Tag(k) == value.TagString {
 				// An entry of a table still to come may mark this string.
-				unsettled = true
+				c.unsettledKeys = append(c.unsettledKeys, deadNode{t: t, i: i})
 				continue
 			}
 			object.SetNode(c.a, t, i, object.DeadKey, value.Nil, object.NodeNext(c.a, t, i))
@@ -252,24 +248,31 @@ func (c *Collector) clearWeakTable(w weakTable, dead uint8) (unsettled bool) {
 		// gen for equality.
 		object.BumpGen(c.a, t)
 	}
-	return unsettled
 }
 
-// clearDeadStringKeys replaces the string keys of t's DEAD nodes that no weak table
-// marked with DeadKey. It runs when every weak table has been through clearWeakTable.
-func (c *Collector) clearDeadStringKeys(t arena.GCRef, dead uint8) {
-	hsize := object.TableHSize(c.a, t)
-	cleared := false
-	for i := uint32(0); i < hsize; i++ {
-		if object.NodeVal(c.a, t, i) != value.Nil || !c.refIsDead(object.NodeKey(c.a, t, i), dead) {
+// clearDeadStringKeys goes back to the DEAD nodes clearWeakTable left alone, now that every
+// weak table has marked the strings it holds, and replaces the keys that are still dead
+// with DeadKey. It leaves unsettledKeys empty.
+func (c *Collector) clearDeadStringKeys(dead uint8) {
+	var bumped arena.GCRef
+	for _, n := range c.unsettledKeys {
+		if !c.refIsDead(object.NodeKey(c.a, n.t, n.i), dead) {
 			continue
 		}
-		object.SetNode(c.a, t, i, object.DeadKey, value.Nil, object.NodeNext(c.a, t, i))
-		cleared = true
+		object.SetNode(c.a, n.t, n.i, object.DeadKey, value.Nil, object.NodeNext(c.a, n.t, n.i))
+		if n.t != bumped {
+			// The node no longer holds its key (gen contract, rawtable.go). The nodes
+			// of one table are adjacent in the list, so this is once per table.
+			object.BumpGen(c.a, n.t)
+			bumped = n.t
+		}
 	}
-	if cleared {
-		// The node no longer holds its key (gen contract, rawtable.go).
-		object.BumpGen(c.a, t)
+	// The backing array is kept for the next collection, which in a steady state records
+	// about as many nodes, unless this one used less than a quarter of it.
+	if n := len(c.unsettledKeys); cap(c.unsettledKeys) > minKeptUnsettledKeys && n < cap(c.unsettledKeys)/4 {
+		c.unsettledKeys = nil
+	} else {
+		c.unsettledKeys = c.unsettledKeys[:0]
 	}
 }
 
