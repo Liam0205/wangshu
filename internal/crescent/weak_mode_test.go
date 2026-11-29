@@ -195,8 +195,7 @@ func TestWeakMode_NothingLeftInTheHeaders(t *testing.T) {
 	}
 }
 
-// Each table goes by its own metatable, however many metatables there are: what a metatable
-// says is kept in the metatable, not in a table of bounded size.
+// Each table goes by its own metatable, however many metatables there are.
 func TestWeakMode_ManyMetatables(t *testing.T) {
 	st, th := gcTestState(t)
 	const n = 3000
