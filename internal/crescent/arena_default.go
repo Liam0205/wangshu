@@ -4,6 +4,9 @@ package crescent
 
 import "github.com/Liam0205/wangshu/internal/arena"
 
+// wasmTier is true only in the P3 build; see arena_p3.go.
+const wasmTier = false
+
 // newStateArena builds the State's main arena.
 //
 // Default / wangshu_profile build: uses arena.DefaultBacking (Go heap make),

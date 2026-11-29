@@ -469,8 +469,8 @@ type P4HostState interface {
 	// word (per §9.20).
 	//
 	// **Reuses the P3 PW10 Stage 1a mirror word** (crescent.State.topRef):
-	// top is a stack-slot index, written by the mmap segment when
-	// enterLuaFrame sets the callee frame top (top = base + MaxStack).
+	// top is a stack-slot index. No native code reads or writes the word
+	// today; Go keeps it equal to thread.top.
 	TopHostAddr() uintptr
 
 	// ExecuteCalleeFromInlineFrame makes the call of a `t:m(...)` whose segment

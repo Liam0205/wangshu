@@ -165,9 +165,11 @@ func (st *State) gibbousStack() []uint64 {
 // Go's th.cur/th.ciDepth are frozen while the segment is live. All HostState
 // helper entries get ci through here, ensuring that after Wasm modifies the
 // segment the Go side reads the latest frame (not a stale dead frame ->
-// register-addressing misalignment corruption, Option A risk #1). syncCurFromSeg
-// is idempotent and cheap (a no-op when word==Go), and the slow-path helper has
-// already crossed the tier boundary anyway, so the cost is negligible.
+// register-addressing misalignment corruption, Option A risk #1). The same sync
+// takes th.top from the top word under the Wasm tier, where a compiled caller
+// writes that word after a call (issue #387). syncCurFromSeg is idempotent and
+// cheap (one or two word reads and a compare when nothing changed), and the
+// slow-path helper has already crossed the tier boundary anyway.
 func (st *State) gibCI(th *thread) *callInfo {
 	th.syncCurFromSeg()
 	return &th.cur
@@ -289,8 +291,8 @@ func (st *State) CISegBaseHostAddr() uintptr {
 // §9.20 Option B Spike 1).
 //
 // **Reuses the P3 PW10 Stage 1a mirror word** (st.topRef): top is a stack slot
-// index, written by the P4 mmap segment when enterLuaFrame sets the callee
-// frame top (top = base + MaxStack).
+// index. No native code reads or writes the word today; Go keeps it equal to
+// th.top (setTop).
 func (st *State) TopHostAddr() uintptr {
 	words := st.arena.Words()
 	if len(words) == 0 {
@@ -888,10 +890,12 @@ func (st *State) OpenGuardAddr() uint32 {
 }
 
 // TopAddr returns the linear-memory byte address of the top mirror word (P3
-// PW10 zero-cross (1)). Word value = th.top (slot index); the Wasm frame build
-// writes it when setting the callee frame top / the caller restores top itself,
-// and the GC stack-root scan reads it to bound [0,top). A slot-index coordinate
-// (grow-safe). The address is constant during the State's lifetime.
+// PW10 zero-cross (1)). Word value = th.top (slot index). Go writes it with
+// every change of th.top (setTop); compiled Wasm code reads it at function entry
+// and writes it only to restore the caller's own top after a call. The GC
+// stack-root scan reads it to bound [0,top), and the Go boundary takes th.top
+// from it (syncCurFromSeg). A slot-index coordinate (grow-safe). The address is
+// constant during the State's lifetime.
 func (st *State) TopAddr() uint32 {
 	return uint32(st.topRef)
 }

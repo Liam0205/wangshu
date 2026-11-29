@@ -438,8 +438,7 @@ type JITContext struct {
 	// **Reuses the P3 PW10 Stage 1a mirror word** (crescent.State.topRef):
 	// thread.top is a stack-slot index (a grow-safe coordinate); enterLuaFrame
 	// writes this word when setting the callee frame top (top = base +
-	// MaxStack). The mmap segment emits `mov rax, [r15+topAddr]; mov qword
-	// ptr [rax], topVal` for a byte-level top set.
+	// MaxStack). No emitted code reads or writes through this address today.
 	topAddr uintptr
 
 	// exitArg0 is the helper request code the mmap segment carries when
