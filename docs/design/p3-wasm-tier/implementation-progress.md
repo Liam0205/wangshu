@@ -754,7 +754,9 @@ end
   只要升层代码是在这个循环里停下的，停下的位置只可能是那一个，报错逐字相同，下面的测试都是这种循环（循环跑不完，一定停在里面）。
   循环在解释器本该停下之后不久就结束时，升层代码到下一次检查才发现预算用完，那时已经离开这个循环：它停在后面的检查位置上，后面没有检查位置就不报错。
   实测（预算 200000，内核是 `for i = 1, n do s = s + i end`）：P3 上 n 为 199999 时解释器报错、升层代码正常返回，后面再接一个跑不完的循环时升层代码报的是第二个循环的行，
-  n 不超过 199998 或者不小于 200000 时两边相同；P4（amd64）上这个范围更宽，n 为 199999 到 200200 时都是这样，n 为 201000 时两边相同。循环里有多个检查位置时（嵌套循环、分支逐次交替的 `while`、
+  n 不超过 199998 或者不小于 200000 时两边相同；P4（amd64）上这个范围更宽，n 为 199999 到 200200 时都是这样，n 为 201000 时两边相同
+  （P4 的一批配额是 4096 次跳回）。context 取消也一样：context 在被询问 40 次之后取消、循环体是 `s = s + 1` 时（数值 for、用 `next` 的泛型 for、`while` 三种都量了），
+  解释器在循环不少于 39 次时报取消；强制升层后 P3 上循环不超过 2495 次、P4（amd64）上不超过 159743 次时循环照常跑完，再多一次就报取消（39 批配额，分别是 39 × 64 和 39 × 4096 次跳回）。循环里有多个检查位置时（嵌套循环、分支逐次交替的 `while`、
   循环体里有 Lua 调用、迭代器是 Lua 函数的泛型 for）两边可能停在不同的位置、报不同的行。这件事修改前就有，P4 也有；
   这次改动不改变升层代码停在哪里，只改变停在数值 for、泛型 for 的跳回处时报哪一行，所以这类循环上「与解释器不同的次数」会变，往哪边变取决于脚本。
   实测（强制升层；方法与下面的测试相同，只是预算取一串相邻的值，数的是其中几个值上报错全文与解释器不同）：
@@ -808,7 +810,8 @@ end
 - **现象**：升层之后，函数的 0 号寄存器（第一个参数）被改成闭包最后一个被捕获的变量的值。翻译器自己不报错；被改掉的值后面用到时，结果或者报错都可能与解释器不同：
   `if b > 0 then f = function() return b end end return a` 返回的是 `b`；末尾换成 `return a.x`，传一张表进去会报 `attempt to index local 'a' (a number value)`；
   末尾换成 `return a + 1`，传一个字符串进去本该报错，却返回 21。默认阈值下就会出现（函数里有热循环时），是审查 #357 的修复时发现的存量问题。
-  闭包至少捕获一个变量，并且符合下面两个条件之一时出错（各用 `luac5.1 -l` 看过指令，并在修改前的 P3 上执行过）：
+  闭包至少捕获一个变量、符合下面两个条件之一，并且创建闭包的那段代码执行到了，0 号寄存器就被改掉（各用 `luac5.1 -l` 看过指令，并在修改前的 P3 上执行过；
+  测试里的内核另外按望舒前端生成的指令逐个核对过这两个条件。望舒的前端对 `true or …`、`false and …` 生成的指令与 `luac5.1` 不同，是一条无条件 JMP 加两条 LOADBOOL，这两种写法以望舒的为准）：
   1. `CLOSURE` 的最后一条伪指令后面那条指令是跳转目标。例如把闭包赋给局部变量的语句是 `if` 语句最后一个分支的最后一条语句，
      是数值 for 或泛型 for 循环体的最后一条语句；闭包是 `and` / `or` 表达式的最后一个操作数、并且跳过它的短路跳转直接落在伪指令后面，
      例如给回调取默认值的 `cb = cb or function() return b end`（结果存进表字段或 upvalue、作函数的实参、作表构造式的元素时也一样）；闭包后面紧跟一个 `while` 或 `repeat` 循环。
@@ -816,11 +819,15 @@ end
      `x = true` 后面接 `f = function() … end`，表构造式 `{true, function() return b end}`。
   伪指令后面还有同一个基本块里的指令时不出错，修改前结果就是对的：`while` 和 `repeat` 循环体的最后一条语句（后面是循环自己的 JMP 或 `until` 的条件），
   后面还有 `else` / `elseif` 的分支（后面是跳过其余分支的 JMP），闭包赋给全局变量、表的字段或 upvalue 而不是 `and` / `or` 的操作数（后面是存储指令），
-  闭包捕获了所在块里声明的局部变量、包括循环变量（后面是 CLOSE），`and` / `or` 表达式里不在最后的闭包（`c and function … end or function … end` 里的前一个，后面是 TEST），
+  闭包捕获了所在块里声明的局部变量、包括循环变量（后面是 CLOSE），`and` / `or` 表达式里不在最后的闭包（`c and function … end or function … end` 里的前一个，后面是 TEST；
+  表达式的值要放进另一个寄存器时是 TESTSET，例如 `f = function … end or x`），
   整个 `and` / `or` 表达式用作 `if` / `while` / `until` 的条件时最后的闭包（值要拿去判断，后面也是 TEST）。
   闭包是最后一个操作数、表达式的值也要存下来时，看跳过闭包的那些短路跳转：其中有一个来自比较式或 `not`，结果就要补成布尔值，伪指令后面是跳过两条 LOADBOOL 的 JMP，不出错
   （`a < b and function … end`、`not a or function … end`、`a > b or c or function … end`）；都来自普通操作数的 `TEST` / `TESTSET` 时出错，
-  前面有比较式但它的跳转是通向闭包的也一样（`a > b and c or function … end`）。左操作数是常量时（`false or function … end`）编译器不生成跳转，不出错。
+  前面有比较式但它的跳转是通向闭包的也一样（`a > b and c or function … end`）。
+  左操作数是常量时分两种。常量使结果是右操作数的（`false or`、`nil or`、`true and`、`1 and`），编译器不生成跳转，不出错。
+  常量自己就是结果的（`1 or`、`"s" or`、`nil and`），编译器仍然生成 TEST 和一条落在伪指令后面的 JMP，闭包所在的块以伪指令结尾，指令上符合条件 1；
+  但那条 JMP 每次都跳，创建闭包的块执行不到，所以也不出错（`true or`、`false and` 在望舒的前端里伪指令后面是 JMP，不符合条件 1）。
   `while` 和 `repeat` 里出错的是循环体中 `if` 分支末尾的闭包，被改掉的可能是循环条件要读的变量，循环提前结束；
   `while` 里还要求这条 `if` 语句不是循环体的最后一条语句（是最后一条时，跳过分支的 JMP 直接跳回循环开头，分支末尾接的是循环自己的 JMP，不出错）。
 - **原因**：`CLOSURE` 后面每个被捕获的变量跟一个字（`MOVE 0 B` 或 `GETUPVAL 0 B`），它们是数据。两个条件对应两处：
@@ -838,17 +845,18 @@ end
 - **P4**：P4 的 `buildCFG`（`internal/gibbous/jit/peroptranslator/cfg.go`）对 `LOADBOOL` 是同一条规则，但 `AnalyzeNative` 拒绝「基本块边界落在伪指令中间」的函数，
   所以结果是对的，只是这类函数不被原生翻译：amd64 上其中一部分经逐指令重放执行，arm64 上留在解释器里。没有在这里改，见 [#383](https://github.com/Liam0205/wangshu/issues/383)。
 - **验证**：
-  - `test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）三十个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
+  - `test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）三十二个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
     四种方式执行，互相比较并与 `lua5.1` 比较；预热后强制升层的那一遍还要求正好进入升层代码两次（内核的第二、第三次调用），内核被拒绝升层时这一条失败。
     条件 2 的五个内核在 P4 上只比较结果，不要求进入升层代码（`closureAfterLoadBoolRunsCompiled`，按构建分两个文件）。
   - `internal/gibbous/wasm` 的三个单元测试：`TestCFG_LoadBoolThatSkipsNothingEndsNoBlock`、`TestCFG_LoadBoolThatSkips`（各自的块边界和后继），
     `TestCompiler_BlockBoundaryInsidePseudoInstructions`（手工构造跳进伪指令的字节码，两种位置；`SupportsAllOpcodes` 拒绝，`translate` 报错；边界正好在伪指令之后的照常接受）。
-  - 把 `internal/gibbous/wasm` 的 `translate.go`、`cfg.go`、`compiler.go` 换回修改前的内容（`go test -overlay`），P3 上三十段里十八段失败：
+  - 把 `internal/gibbous/wasm` 的 `translate.go`、`cfg.go`、`compiler.go` 换回修改前的内容（`go test -overlay`），P3 上三十二段里十八段失败：
     条件 1 的十三段（捕获一个局部变量、两个局部变量、一个 upvalue 的 `if` 分支，数值 for 和泛型 for 的循环体末尾，`while` 和 `repeat` 里的 `if` 分支，
     `or` 的右操作数、`and` 的右操作数、`or` 的结果存进 upvalue、前面有一个通向闭包的比较式的 `or`，紧跟 `while` 和紧跟 `repeat` 的闭包）和条件 2 的五段。
-    通过的十二段是不符合条件的对照：不捕获变量的闭包，`while` 和 `repeat` 循环体的最后一条语句，`while` 循环体末尾的 `if` 分支，后面还有 `else` 的分支，赋给全局变量的闭包，
-    捕获循环变量的闭包，左操作数是比较式的 `and`、左操作数是 `not` 的 `or`、隔着一个普通操作数的比较式的 `or`、左操作数是常量的 `or`，用作 `if` 条件的 `and`。
-    P4 不编译这三个文件，修改前后三十段都通过。
+    通过的十四段是对照，其中十二段不符合条件：不捕获变量的闭包，`while` 和 `repeat` 循环体的最后一条语句，`while` 循环体末尾的 `if` 分支，后面还有 `else` 的分支，赋给全局变量的闭包，
+    捕获循环变量的闭包，左操作数是比较式的 `and`、左操作数是 `not` 的 `or`、隔着一个普通操作数的比较式的 `or`、左操作数是 `false` 的 `or`，用作 `if` 条件的 `and`；
+    另外两段指令上符合条件 1、但创建闭包的块执行不到：左操作数是 `1` 的 `or`、左操作数是 `nil` 的 `and`。
+    P4 不编译这三个文件，修改前后三十二段都通过。
   - linux/arm64 上用 `qemu-aarch64` 执行过 `TestTiered_ClosureAtTheEndOfABlock`，P3、P4 两种构建都通过。
 - **变异**（P3 构建，`./test/difftest/ ./internal/gibbous/wasm/ ./internal/crescent/ ./test/regression/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
 
