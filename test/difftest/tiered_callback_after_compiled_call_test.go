@@ -18,7 +18,8 @@ import (
 // setup declares what the kernel uses, as locals of the warm chunk: they are closed upvalues by
 // the time the kernel runs, and an open upvalue anywhere would keep the callee's return out of
 // the Wasm path. stmt computes z from a callback. The kernel has sixteen locals between the
-// call and stmt, far more than the callee's frame is high, and returns their sum.
+// call and stmt, far more than the callee's frame is high, and returns their sum. Its second
+// parameter o is the global ARG387, for the kernels that set it.
 var tieredCallbackAfterCallCases = []struct {
 	name, setup, stmt string
 	eq                bool // the callback is __eq, see eqMetamethodRunsCompiled
@@ -34,6 +35,11 @@ local obj = setmetatable({}, {__newindex = function(t, k, v) seen = v + 1 end})`
 	{"add",
 		`local obj = setmetatable({}, {__add = function(x, y) return 7 end})`,
 		`local z = obj + 1`, false},
+	// The operand is a parameter, so the helper of the addition is the first one the kernel
+	// reaches after the call: no GETUPVAL in between has been through the Go boundary.
+	{"add_as_the_first_helper_after_the_call",
+		`ARG387 = setmetatable({}, {__add = function(x, y) return 7 end})`,
+		`local z = o + 1`, false},
 	{"unary_minus",
 		`local obj = setmetatable({}, {__unm = function(x) return 7 end})`,
 		`local z = -obj`, false},
@@ -82,17 +88,17 @@ local function work(x)
   for i = 1, 20 do s = s + i * x end
   return s
 end
-function K387(b)
+function K387(b, o)
   local p = work(b)
   local l1, l2, l3, l4, l5, l6, l7, l8 = 1, 2, 3, 4, 5, 6, 7, 8
   local l9, l10, l11, l12, l13, l14, l15, l16 = 9, 10, 11, 12, 13, 14, 15, 16
   %s
   return l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10 + l11 + l12 + l13 + l14 + l15 + l16, z, p
 end
-for i = 1, 4 do K387(2) end`, c.setup, c.stmt)
+for i = 1, 4 do K387(2, ARG387) end`, c.setup, c.stmt)
 			run := `
 local s, z, p
-for i = 1, 3 do s, z, p = K387(2) end
+for i = 1, 3 do s, z, p = K387(2, ARG387) end
 return s, tostring(z), p`
 			checkWarmThenForced(t, oracle, warm, run)
 		})
