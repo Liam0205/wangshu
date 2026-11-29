@@ -39,8 +39,7 @@ collectgarbage() collectgarbage()
 local count = 0
 for _ in pairs(w) do count = count + 1 end
 return count, w.k3, w[1], w.o3`, "2\tv3\ts3\tnil"},
-	// What the difference meant for a script: a weak-valued cache of computed strings was empty
-	// after every collection.
+	// A weak-valued cache of computed strings keeps what was put into it.
 	{"a_cache_of_computed_strings_survives_collections", `
 local cache = setmetatable({}, {__mode = "v"})
 for i = 1, 200 do cache[i] = ("text"):rep(3) .. i end

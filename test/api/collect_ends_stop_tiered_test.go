@@ -9,8 +9,9 @@ import (
 )
 
 // TestCollect_EndsAScriptsStopCompiled is TestCollect_EndsAScriptsStop with the allocating loop
-// running as compiled code, which decides at its back edge whether to collect: P3 reads the
-// collector's pending word there instead of asking the collector.
+// running as compiled code. The collections it observes start in the helper that allocates the
+// loop's table; the pending word P3 reads at a back edge is checked by internal/gc's
+// TestCollect_EndsAStopInTheGCPendingWord.
 func TestCollect_EndsAScriptsStopCompiled(t *testing.T) {
 	st := wangshu.NewState(wangshu.Options{})
 	st.SetForceAllPromote(true)

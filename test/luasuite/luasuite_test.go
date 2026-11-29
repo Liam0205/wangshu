@@ -89,7 +89,7 @@ var resumeAt = map[string][][2]int{
 	"closure.lua": {{178, 407}},
 	// After the dosteps section: stop and restart, collecting keys while a table is cleared, and the
 	// weak tables section, which asserts among other things that a weak table keeps its strings
-	// ("strings are *values*", gc.lua:167). It ends before "testing userdata" (gc.lua:203), which uses
+	// ("strings are *values*", gc.lua:166). It ends before "testing userdata" (gc.lua:203), which uses
 	// newproxy.
 	"gc.lua": {{118, 200}},
 }

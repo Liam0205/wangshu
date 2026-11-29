@@ -250,13 +250,16 @@ func TestDiff_NextFromCollectedStringKey(t *testing.T) {
 	}
 }
 
-// nextFromKeysOfClearedEntries fills a weak-valued table with 50 entries whose keys are strings
-// built at run time, lets the values die, collects three times and counts how often next accepts
-// a rebuilt key. An entry the collector cleared does not keep its string key alive (06 §8.4): the
-// key survives the collection that clears the entry and goes with the next one, after which the
-// node holds a key that matches nothing.
-const nextFromKeysOfClearedEntries = `
-local w = setmetatable({}, {__mode = "v"})
+// nextFromKeysOfClearedEntries fills a table whose values are weak with 50 entries whose keys
+// are strings built at run time, lets the values die, collects three times and counts how often
+// next accepts a rebuilt key. An entry the collector cleared does not keep its string key alive
+// (06 §8.4): the key survives the collection that clears the entry and goes with the next one,
+// after which the node holds a key that matches nothing. That holds in both modes that make the
+// values weak; with "kv" the key survives the first collection because the collector marks a
+// string it finds on the weak side, with "v" because the key side is strong.
+func nextFromKeysOfClearedEntries(mode string) string {
+	return `
+local w = setmetatable({}, {__mode = "` + mode + `"})
 local hold = {}
 for i = 1, 50 do local o = {} hold[i] = o w["wk" .. i] = o end
 hold = nil
@@ -264,19 +267,25 @@ collectgarbage() collectgarbage() collectgarbage()
 local ok = 0
 for i = 1, 50 do if pcall(next, w, "wk" .. i) then ok = ok + 1 end end
 return ok`
+}
 
 // TestDiff_NextFromKeysOfClearedEntries pins wangshu's side: no call succeeds, with the collector
 // in its normal mode and collecting at every safepoint. lua5.1 lets these strings die too and
 // then matches a dead key by address, so there a call succeeds when the rebuilt string happens to
 // be allocated where the old one was; its count is logged and not asserted.
 func TestDiff_NextFromKeysOfClearedEntries(t *testing.T) {
-	for _, stress := range []bool{false, true} {
-		if got := runClearCase(t, nextFromKeysOfClearedEntries, stress); got != "0" {
-			t.Errorf("wangshu (collecting at every safepoint: %v):\n  got:  %q\n  want: %q", stress, got, "0")
-		}
-	}
-	if oracle := findOracle(); oracle != "" {
-		t.Logf("lua5.1 here: %s", strings.TrimSuffix(runOracle(t, oracle, wrapForOracle(nextFromKeysOfClearedEntries)), "\n"))
+	for _, mode := range []string{"v", "kv"} {
+		t.Run(mode, func(t *testing.T) {
+			src := nextFromKeysOfClearedEntries(mode)
+			for _, stress := range []bool{false, true} {
+				if got := runClearCase(t, src, stress); got != "0" {
+					t.Errorf("wangshu (collecting at every safepoint: %v):\n  got:  %q\n  want: %q", stress, got, "0")
+				}
+			}
+			if oracle := findOracle(); oracle != "" {
+				t.Logf("lua5.1 here: %s", strings.TrimSuffix(runOracle(t, oracle, wrapForOracle(src)), "\n"))
+			}
+		})
 	}
 }
 
