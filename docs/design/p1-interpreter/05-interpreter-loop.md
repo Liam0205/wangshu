@@ -1046,7 +1046,7 @@ case bytecode.FORLOOP:
     idx += step                                  // 加 step
     // 判界:step>0 用 idx<=limit;step<0 用 idx>=limit(方向敏感)
     cont := false
-    if step >= 0 { cont = idx <= limit } else { cont = idx >= limit }
+    if step > 0 { cont = idx <= limit } else { cont = idx >= limit }
     if cont {
         f.stk[f.base+a]   = value.NumberValue(idx)   // 更新内部索引
         f.stk[f.base+a+3] = value.NumberValue(idx)   // 刷新外部循环变量 v = R(A+3)
@@ -1057,7 +1057,7 @@ case bytecode.FORLOOP:
 
 要点:
 
-- **方向敏感判界**:step≥0 用 `idx <= limit`,step<0 用 `idx >= limit`。这与 Lua 5.1 一致(`for i=10,1,-1`)。`step==0` 是 Lua 5.1 未定义/死循环,我们按 `step>=0` 分支处理(`idx<=limit` 恒可能真 → 死循环,与官方一致,不特判报错——除非选择更友好,见 doc-gap)。
+- **方向敏感判界**:step>0 用 `idx <= limit`,否则用 `idx >= limit`。这与 Lua 5.1 一致(`for i=10,1,-1`)。`step==0` 走后一支(官方 `lvm.c` 判的是 `0 < step`):`for i = 1, 10, 0` 一次都不执行,`for i = 10, 1, 0` 不结束,与官方相同,不特判报错。
 - **back edge 零额外开销**:三个 `AsNumber` 是 `math.Float64frombits`(无分支),加法、一次比较、两次写栈、一次 pc 加——**没有分配、没有类型断言、没有元方法检查**。这是 roadmap §1「Horner 循环」类负载的最热路径,直接决定循环档 ≥2x([02](./02-bytecode-isa.md) §8 示例就是这形状)。对比 gopher-lua:它的 for 循环变量是 interface,每次迭代要拆箱/装箱。
 - **FORLOOP 不是 safepoint**(§5.2):它不分配。循环体若不分配,整个循环一路跑不进 GC——这是好事(热循环不被 GC 打断)。
 - **NaN limit**:若 limit 是 NaN,`idx <= NaN` 恒 false → 循环一次不执行就退出(IEEE 语义,与 Lua 一致)。
