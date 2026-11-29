@@ -125,9 +125,8 @@ return left("k"), left("v"), left("kv"), left("vk"), left("xkx"), left("x"), lef
 		"1\t1\t0\t0\t1\t2\t2\t2\t2\t2\t2"},
 }
 
-// runWeakCase runs src on a fresh State. stress collects at every safepoint; force asks for
-// every function to be promoted at its first call, which changes nothing in the default build.
-func runWeakCase(t *testing.T, src string, stress, force bool) string {
+// runWeakCase runs src on a fresh State. stress collects at every safepoint.
+func runWeakCase(t *testing.T, src string, stress bool) string {
 	t.Helper()
 	prog, err := wangshu.Compile([]byte(src), "weak")
 	if err != nil {
@@ -135,10 +134,9 @@ func runWeakCase(t *testing.T, src string, stress, force bool) string {
 	}
 	st := wangshu.NewState(wangshu.Options{})
 	st.SetGCStressMode(stress)
-	st.SetForceAllPromote(force)
 	results, err := prog.Run(st)
 	if err != nil {
-		t.Fatalf("run (stress=%v, force=%v): %v", stress, force, err)
+		t.Fatalf("run (stress=%v): %v", stress, err)
 	}
 	parts := make([]string, len(results))
 	for i, r := range results {
@@ -148,9 +146,10 @@ func runWeakCase(t *testing.T, src string, stress, force bool) string {
 }
 
 // TestDiff_WeakTables compares each case with the recorded lua5.1 output and, where lua5.1 is
-// installed, the recorded output with lua5.1 itself. wangshu runs each case four ways: with the
-// collector in its normal mode and collecting at every safepoint, each with and without
-// force-all promotion requested.
+// installed, the recorded output with lua5.1 itself. wangshu runs each case twice: with the
+// collector in its normal mode and collecting at every safepoint. The cases are main chunks,
+// which no tier compiles, so they run in the interpreter on every build; TestTiered_WeakTables
+// has compiled code work on weak tables.
 func TestDiff_WeakTables(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range weakTableCases {
@@ -160,12 +159,9 @@ func TestDiff_WeakTables(t *testing.T) {
 					t.Errorf("the recorded result is not lua5.1's:\n  recorded: %q\n  lua5.1:   %q", c.want, got)
 				}
 			}
-			for _, force := range []bool{false, true} {
-				for _, stress := range []bool{false, true} {
-					if got := runWeakCase(t, c.src, stress, force); got != c.want {
-						t.Errorf("wangshu (collecting at every safepoint: %v, force-all: %v):\n  got:  %q\n  want: %q",
-							stress, force, got, c.want)
-					}
+			for _, stress := range []bool{false, true} {
+				if got := runWeakCase(t, c.src, stress); got != c.want {
+					t.Errorf("wangshu (collecting at every safepoint: %v):\n  got:  %q\n  want: %q", stress, got, c.want)
 				}
 			}
 		})
