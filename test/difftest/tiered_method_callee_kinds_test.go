@@ -1,0 +1,73 @@
+//go:build (wangshu_p3 || wangshu_p4) && wangshu_profile
+
+package difftest
+
+import (
+	"fmt"
+	"testing"
+)
+
+// The cases here are about a function whose whole body is one method call without results,
+// `t:m(...)`. P4 compiles such a function through a template that fetches the method with an
+// inline check and then builds the callee's frame itself, and the method is whatever the
+// receiver's field holds at that call: a Lua function, a host function, a table with a __call
+// metamethod, or something that cannot be called (issue #381). Each case warms the caller up on
+// one value of the field and then calls it with another.
+//
+// SIX381 passes six arguments: with the default thresholds a function shorter than ten
+// instructions is not compiled, and the six argument loads make it long enough. ZERO381 is the
+// shortest form; force-all compiles it.
+const tieredMethodCalleeWarm = `
+N381 = 0
+LOG381 = {}
+O381 = { m = %s }
+function ZERO381(t) t:m() end
+function SIX381(t) t:m(1, 2, 3, 4, 5, 6) end
+function REG381(t, a, b) t:m(a, b) end
+for i = 1, 40 do ZERO381(O381) SIX381(O381) REG381(O381, i, i) end`
+
+// tieredMethodCalleeRun installs the second value and calls the three callers through pcall
+// wrappers (a Lua function called by pcall stays in the interpreter, the caller it calls does
+// not). Only the line number of an error's position is kept: the chunk names differ.
+const tieredMethodCalleeRun = `
+O381.m = %s
+local function try(f, ...)
+  local ok, msg = pcall(f, ...)
+  LOG381[#LOG381 + 1] = tostring(ok) .. " " .. tostring(msg):gsub("^.-:(%%d+: )", "%%1")
+end
+local function zero() ZERO381(O381) end
+local function six() SIX381(O381) end
+local function reg() REG381(O381, 7, 8) end
+for i = 1, 3 do try(zero) try(six) try(reg) end
+return N381, table.concat(LOG381, " | ")`
+
+var tieredMethodCalleeKinds = []struct{ name, first, second string }{
+	{"lua_function_then_host_function", `function(self) N381 = N381 + 1 end`, `type`},
+	{"lua_function_then_host_function_that_raises", `function(self) N381 = N381 + 1 end`, `string.rep`},
+	{"host_function_from_the_start", `tostring`, `tostring`},
+	{"host_function_then_lua_function", `type`, `function(self, a) N381 = N381 + (a or 100) end`},
+	{"lua_function_then_callable_table", `function(self) N381 = N381 + 1 end`,
+		`setmetatable({}, {__call = function(self, recv, a) N381 = N381 + (a or 100) end})`},
+	{"callable_table_from_the_start", `setmetatable({}, {__call = function(self, recv, a) N381 = N381 + (a or 100) end})`,
+		`setmetatable({}, {__call = function(self, recv, a) N381 = N381 + (a or 1000) end})`},
+	{"lua_function_then_number", `function(self) N381 = N381 + 1 end`, `0.1`},
+	// A number whose low 48 bits are a multiple of 8 far beyond any arena.
+	{"lua_function_then_number_with_a_large_payload", `function(self) N381 = N381 + 1 end`, `1 + 140737488355320 / 4503599627370496`},
+	{"lua_function_then_string", `function(self) N381 = N381 + 1 end`, `"text"`},
+	{"lua_function_then_boolean", `function(self) N381 = N381 + 1 end`, `true`},
+	{"lua_function_then_plain_table", `function(self) N381 = N381 + 1 end`, `{}`},
+	{"lua_function_then_coroutine", `function(self) N381 = N381 + 1 end`, `coroutine.create(function() end)`},
+	{"lua_function_then_vararg_lua_function", `function(self) N381 = N381 + 1 end`, `function(...) N381 = N381 + select("#", ...) end`},
+	{"lua_function_then_another_lua_function", `function(self) N381 = N381 + 1 end`, `function(self, a) N381 = N381 + (a or 100) end`},
+}
+
+// TestTiered_MethodCalleeKinds runs each case the four ways TestTiered_ClearWhileTraversing does
+// and requires them to agree with each other and with lua5.1.
+func TestTiered_MethodCalleeKinds(t *testing.T) {
+	oracle := findOracle()
+	for _, c := range tieredMethodCalleeKinds {
+		t.Run(c.name, func(t *testing.T) {
+			checkWarmThenForced(t, oracle, fmt.Sprintf(tieredMethodCalleeWarm, c.first), fmt.Sprintf(tieredMethodCalleeRun, c.second))
+		})
+	}
+}

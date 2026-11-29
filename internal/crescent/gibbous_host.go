@@ -1463,84 +1463,64 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 	return 0
 }
 
-// ExecuteCalleeFromInlineFrame is the Spike 1 Step C-1 helper (per
-// `docs/design/p4-method-jit/implementation-progress.md` §9.20.9 trampoline
-// exit-resume protocol commit-2 interface + commit-5d real implementation +
-// commit-5f real-integration strategy redirect: from the data written by the
-// mmap segment's BuildVoid0Arg, look up the closure GCRef -> callee Proto ->
-// call enterLuaFrame + executeFrom to fully redo the frame build).
+// ExecuteCalleeFromInlineFrame runs the callee of a `t:m(...)` call for a
+// segment compiled with frame inlining (the PJ5 SELF + CALL spec template,
+// `docs/design/p4-method-jit/implementation-progress.md` §9.20.9).
 //
-// **Design clarification** (per commit-5e integration verification + §9.20.5
-// P3 PW10 same-source reference implementation differences): the original P3
-// PW10 §14.8 (4)-i design expected the mmap segment to fully emit the frame
-// build (arena proto cache segment + 5-word real computation), with the helper
-// only running executeFrom; the P4 Spike 1 real integration takes a more
-// conservative "frame-build-data lookup + in-helper enterLuaFrame redo"
-// strategy, giving up zero-cross but guaranteeing correctness + engineering
-// feasibility.
+// What the segment did before asking: it fetched the method into R(callA)
+// through the SELF inline cache, loaded the arguments, wrote a CallInfo at
+// CI[ciDepth] and incremented the ciDepth mirror word. That CallInfo is not
+// used: of its five words only word3 is filled, with the low 48 bits of
+// R(callA), and the segment does not look at what R(callA) holds. The method
+// is whatever the receiver's field contains at this call: a Lua function, a
+// host function, a value with a __call metamethod, or something that cannot be
+// called (issue #381).
 //
-// **Flow** (per §9.20.9 (1) protocol + commit-5f redirect + commit-5j
-// self-check fix):
-//  1. the mmap segment's BuildVoid0Arg has already ciDepth++'d + written
-//     CallInfo[ciDepth-1]'s 5 words (of which word3 = closure GCRef payload, the
-//     only trustworthy field in Spike 1)
-//  2. look up the callee Proto: read word3 -> closure GCRef ->
-//     object.ClosureProtoID -> st.protos[pid]
-//  3. ciDepth-- to cancel out the BuildVoid0Arg side effect (enterLuaFrame will
-//     ciDepth++ again)
-//  4. funcIdx = calleeCI.funcIdx (written by the mmap segment's BuildVoid0Arg
-//     word0; at the current commit-4b emit it is a 0 placeholder — Spike 1
-//     commit-5k engineering needs the P2 Bridge analyzer to pass the callee
-//     FuncExpr -> bytecode.Proto lookup + compile-time hardcode
-//     word0=base|funcIdx<<32)
-//  5. nargs = 0 (Spike 1 simplified 0-arg form; callee.NumParams=0 guards)
-//  6. nresults = 0 (Spike 1 0-return setter form; per L976 `const nresults=0`
-//     below)
-//  7. enterLuaFrame + executeFrom + popCallInfo (automatically by callee RETURN)
-//  8. **exit ciDepth++ balance**: lets the mmap segment's subsequent
-//     PopVoid0Arg dec to the correct caller depth
+// So the helper takes the segment's frame off again and makes the call itself,
+// from the value in R(callA):
 //
-// **Current Spike 1 real integration not yet complete** (commit-5j self-check):
-// analyzeSelfCallSpecForm revokes the useFrameInline guard -> info.useFrameInline
-// is not really set -> the Compile-side useFrameInline branch is dead code ->
-// this helper is not reached during Run. Remaining commit-5k engineering: callee
-// Proto metadata integration + word0/1/2/4 real computation + guard re-enable.
+//  1. ciDepth--, cancelling the segment's increment; th.cur is the caller's
+//     frame throughout, and gets the pc just past the CALL.
+//  2. A Lua function is entered here: enterGibbous when it is compiled and the
+//     re-entry depth allows, enterLuaFrame + executeFrom otherwise.
+//  3. Anything else goes through CallBaseline, which is the interpreter's
+//     doCall: it calls a host function, resolves __call, and raises the
+//     interpreter's error for a value that cannot be called.
+//  4. ciDepth++ on success: the segment resumes with its own decrement
+//     (PopVoid0Arg), which must land on the caller's depth.
+//
+// nargs is 1 + callArgCount (self and the arguments); nresults is the caller's
+// CALL.C - 1.
 //
 //   - 0=OK (callee complete + returns landed in R(callA..callA+nresults-1))
 //   - 1=ERR (state.pendingErr set, the Run-side dispatcher returns 1 and the
 //     error bubbles up)
 func (st *State) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nresults int32) int32 {
-	_ = base // the base arg is the R0 byte offset computed by jitContext.valueStackBase, unread by the Spike 1 helper
 	th := st.runningThread
-	// **commit-5m fixes the ciDepth Go-vs-mirror desync bug**
+	// The segment changed the mirror word, not th.ciDepth.
 	if th.ciDepthWordRef != 0 {
 		th.ciDepth = int(uint32(th.arena.WordAt(th.ciDepthWordRef)))
 	}
-	// 1. Look up the callee Proto: read CI[ciDepth-1].word3 -> closure GCRef
-	depth := th.ciDepth - 1
-	var calleeCI callInfo
-	th.readCISegInto(depth, &calleeCI)
-	cl := calleeCI.cl
-	if cl == 0 {
-		return st.raiseGibbous(errf("ExecuteCalleeFromInlineFrame: nil closure GCRef in CI[%d]", depth))
+	th.setCIDepth(th.ciDepth - 1)
+	// th.cur is the caller: record its pc as DoCall / CallBaseline do, so a traceback taken
+	// while the callee runs names the callee and gives the caller's line (CALL at ci.pc-1).
+	th.cur.pc = pc + 1
+	funcIdx := th.cur.base + int(callA)
+	callee := th.slot(funcIdx)
+	if value.Tag(callee) != value.TagFunction || object.IsHostClosure(st.arena, value.GCRefOf(callee)) {
+		// CALL A B C with B = self + arguments + 1 and C = nresults + 1.
+		if st.CallBaseline(base, pc, callA, callArgCount+2, nresults+1) != 0 {
+			return 1
+		}
+		th.setCIDepth(th.ciDepth + 1)
+		return 0
 	}
-	calleePID := object.ClosureProtoID(st.arena, cl)
+	calleePID := object.ClosureProtoID(st.arena, value.GCRefOf(callee))
 	if int(calleePID) >= len(st.protos) || st.protos[calleePID] == nil {
 		return st.raiseGibbous(errf("ExecuteCalleeFromInlineFrame: invalid callee protoID %d", calleePID))
 	}
-	// 2. ciDepth-- to cancel out the BuildVoid0Arg side effect
-	th.setCIDepth(th.ciDepth - 1)
-	// th.cur is the caller again: record its pc as DoCall / CallBaseline do, so a traceback taken
-	// while the callee runs names the callee and gives the caller's line (CALL at ci.pc-1).
-	th.cur.pc = pc + 1
-	// 3. funcIdx = th.cur.base + callA (under the SELF + CALL form the method is in R(callA))
-	funcIdx := th.cur.base + int(callA)
-	// 4. nargs = 1 + callArgCount (self + N user args, Spike 2); nresults is
-	//    computed from the caller's CALL.C (Spike 4 multi-return multi-form):
-	//    callC=1=0 returns / 2=1 return / 3..16=N=2..15 returns, dropping
-	//    multi-ret.
 	nargs := 1 + int(callArgCount)
-	// 5. Re-entry depth check + luaReentry++ (not nCcalls: see State.luaReentry)
+	// Re-entry depth check + luaReentry++ (not nCcalls: see State.luaReentry)
 	if e := st.reentryCheck(); e != nil {
 		return st.raiseGibbous(e)
 	}
@@ -1551,14 +1531,9 @@ func (st *State) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nre
 	// switch at the same depth (PR #86 review).
 	underWatermark := st.goDepth() < gibbousReentryCCallCap
 	st.luaReentry++
-	// 6. **commit-5u real zero-cross optimization** (per §9.20.12 remaining
-	//    zero-cross engineering): if the callee Proto is also P4-promoted
-	//    (GibbousCodeOf non-nil and main thread), call enterGibbous directly
-	//    (which internally does enterLuaFrame + code.Run + DoReturn frame pop),
-	//    skipping the executeFrom interpreter main loop + entering the P4 mmap
-	//    segment directly, achieving the zero-cross path. When the callee is not
-	//    P4-promoted, fall back to enterLuaFrame + executeFrom (the existing
-	//    Spike 1-4 path).
+	// A callee that is compiled too (§9.20.12) is entered through enterGibbous
+	// (enterLuaFrame + code.Run + DoReturn frame pop), without a pass through
+	// the interpreter loop. Otherwise enterLuaFrame + executeFrom below.
 	if profileEnabled && th == st.mainTh && underWatermark {
 		calleeCode := st.bridge.GibbousCodeOf(st.protos[calleePID])
 		if calleeCode != nil {
@@ -1568,31 +1543,27 @@ func (st *State) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nre
 				return st.raiseGibbous(err)
 			}
 			st.frameInlineZeroCrossHits++ // zero-cross path hit (State-level, read by tests)
-			// exit ciDepth++ balances PopVoid0Arg (per Spike 1 commit-5d/5m)
+			// ciDepth++ balances the segment's PopVoid0Arg
 			th.setCIDepth(th.ciDepth + 1)
 			return 0
 		}
 	}
-	// 6.b enterLuaFrame + executeFrom (the existing Spike 1-4 non-zero-cross fallback path)
 	if e := st.enterLuaFrame(th, funcIdx, nargs, int(nresults), false); e != nil {
 		st.luaReentry--
 		return st.raiseGibbous(e)
 	}
-	// 7. Drive the callee Lua body to RETURN synchronously (with an embedded popCallInfo to pop the callee frame)
+	// Drive the callee to its RETURN, which pops the callee frame.
 	entryDepth := th.ciDepth - 1
 	err := st.executeFrom(th, entryDepth)
 	st.luaReentry--
 	if err != nil {
 		return st.raiseGibbous(err)
 	}
-	// 8. exit ciDepth++ balances the mmap segment's PopVoid0Arg: after
-	//    executeFrom pops the callee frame ciDepth = caller_depth; the mmap
-	//    segment's PopVoid0Arg (EmitFrameInlineCIDepthDec) will dec again -> the
-	//    exit manual ciDepth++ cancels it out, letting PopVoid0Arg dec to the
-	//    correct caller_depth. No writeCISeg(&th.cur) needed: PopVoid0Arg only
-	//    dec's the mirror word + rets, without readCISegInto reload, so the
-	//    transient ciDepth <-> th.cur inconsistency is restored by p4Code.Run's
-	//    exit + syncCurFromSeg at the next Go control-flow point.
+	// ciDepth++ balances the segment's PopVoid0Arg: ciDepth is the caller's
+	// depth again, and the segment decrements the mirror word once more when
+	// it resumes. No writeCISeg(&th.cur) is needed: PopVoid0Arg only
+	// decrements the word and returns, and p4Code.Run's exit + syncCurFromSeg
+	// bring ciDepth and th.cur back together at the next Go control-flow point.
 	th.setCIDepth(th.ciDepth + 1)
 	return 0
 }
