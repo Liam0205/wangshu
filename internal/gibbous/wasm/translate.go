@@ -330,7 +330,7 @@ func (c *Compiler) loadRK(em *emitter, proto *bytecode.Proto, rk int) {
 //	if IsNumber(vb) && IsNumber(vc):
 //	  r := f64(vb) op f64(vc); canonicalizeNaN(r); R(A) := r
 //	else:
-//	  status := h_arith(base,pc,op,b,c,a); if status==1 return 1
+//	  status := h_arith(base,pc,op,b,c,a); <emitHelperStatus>
 func (c *Compiler) emitArith(em *emitter, proto *bytecode.Proto, ins bytecode.Instruction, pc int32) {
 	a := uint32(bytecode.A(ins))
 	b := bytecode.B(ins)

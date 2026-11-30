@@ -403,6 +403,11 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 	em.i64Eq()
 	em.ifVoid()
 	*stack = append(*stack, scope{kind: scIf, target: -1})
+	// The iterator's last call may have moved the value stack as well; the helper
+	// left the base in the transfer word.
+	em.i32Const(0)
+	em.i32Load(c.host.CITransferAddr())
+	em.localSet(localBase)
 	if e := c.emitEdge(em, cfg, plan, *stack, bb, succSkip); e != nil {
 		return e
 	}

@@ -30,12 +30,14 @@ import (
 // Method semantics directly reuse the existing interpreter-side implementation (the
 // corresponding execute.go lines), guaranteeing byte-equal behavior.
 //
-// A helper that can run a metamethod (Arith, Unm, Len, Concat, GetTable, SetTable,
-// DoGetGlobal, DoSetGlobal, Self) or a finalizer (Safepoint) has a third status besides
-// 0=OK and 1=ERR: 2 = OK, and the value stack moved while it ran. The new byte address of
-// the frame's registers is then in the transfer word (CITransferAddr) and the compiled
-// frame takes it from there (emitHelperStatus). Compare and Eq say the same with bit2 of
-// their packed result.
+// A helper that can run a metamethod (Arith, Unm, Concat, GetTable, SetTable,
+// DoGetGlobal, DoSetGlobal, Self) or that collects, and so can run a finalizer (Safepoint,
+// NewTable, SetList, Closure, and Concat, SetTable, DoSetGlobal again), has a third status
+// besides 0=OK and 1=ERR: 2 = OK, and the value stack moved while it ran. The new byte
+// address of the frame's registers is then in the transfer word (CITransferAddr) and the
+// compiled frame takes it from there (emitHelperStatus). Compare and Eq say the same with
+// bit2 of their packed result. TForLoop returns the address when the loop goes on and
+// leaves it in the transfer word when the loop ends.
 type HostState interface {
 	// GetUpval reads the value of upvalue B of the current closure (execute.go GETUPVAL section).
 	GetUpval(base int32, b int32) uint64
