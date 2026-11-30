@@ -120,13 +120,15 @@ type HostState interface {
 	TailCall(base, pc, a, b, c int32) int32
 
 	// Closure handles CLOSURE A Bx (makeClosure + setReg + safepoint, allocation inside the helper).
-	// The trailing pseudo-instructions are consumed by makeClosure reading ci.pc (the emit side already skipped their translation). Returns status (0/1).
+	// The trailing pseudo-instructions are consumed by makeClosure reading ci.pc (the emit side already skipped their translation).
+	// Returns status (0=OK / 1=ERR / 2=OK, value stack moved).
 	Closure(base, pc, a, bx int32) int32
 	// Close handles CLOSE A (closes the open upvalues ≥ base+A, a pure state operation). Returns status (always 0).
 	Close(base, pc, a int32) int32
 	// TForLoop handles TFORLOOP A C (calls the iterator R(A)(R(A+1),R(A+2)), results land in R(A+3..)).
 	// The iterator call goes through callLuaFromHost and may relocate the segment via growStack → returns this frame's refreshed base:
-	//   ≥0 = new base byte offset (first value non-nil, keep looping); -1 = ERR; -2 = exit (first value nil).
+	//   ≥0 = new base byte offset (first value non-nil, keep looping); -1 = ERR;
+	//   -2 = exit (first value nil; the refreshed base is in the transfer word then).
 	TForLoop(base, pc, a, c int32) int64
 
 	// GlobalsRaw returns the NaN-boxed u64 of the globals table (baked as an immediate at
@@ -142,10 +144,12 @@ type HostState interface {
 	GCPendingAddr() uint32
 
 	// CITransferAddr returns the linear-memory byte address of the ci-transfer relay word (arena GCRef,
-	// P3 PW10 R3). A gibbous→gibbous call_indirect direct call passes the callee frame's base through
-	// this word (DoCall writes it, the caller wasm reads it as the call_indirect argument) and the
-	// refreshed caller base (DoReturn writes it, the caller reads it after call_indirect returns to
-	// continue). Constant over the State's lifetime.
+	// P3 PW10 R3). Go hands a compiled frame a register base through this word. DoCall writes the
+	// callee frame's base, which the caller wasm passes as the call_indirect argument. The base of the
+	// frame that goes on running is written by DoReturn and TailCall (the caller reads it after
+	// call_indirect returns), by a helper that reports a moved value stack (status 2, or bit2 of
+	// Compare and Eq; read by emitHelperStatus and emitUnpackCompare) and by TForLoop when the loop
+	// ends (read by the exit branch of TFORLOOP). The address is constant over the State's lifetime.
 	CITransferAddr() uint32
 
 	// CIDepthAddr returns the linear-memory byte address of the ci-depth cursor word (arena GCRef,

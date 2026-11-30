@@ -539,8 +539,9 @@ func (c *Compiler) emitSelf(em *emitter, proto *bytecode.Proto, ins bytecode.Ins
 //
 // gibbous code itself never allocates (00-overview §8); allocation + GC +
 // bulk write + possible rehash all complete synchronously inside the imported
-// helper, GC is done by the time the helper returns, and the Wasm side is
-// unaware. Inline translation is complex and low-yield (table construction is
+// helper, and GC is done by the time the helper returns. What the Wasm side
+// sees of it is the status: 2 when a finalizer the collection ran moved the
+// value stack (emitHelperStatus). Inline translation is complex and low-yield (table construction is
 // not the body of a hot loop) → the helper is simplest (02 §3.4.6/§3.4.7).
 
 // emitNewTable NEWTABLE A B C —— R(A) := {} (via h_newtable; allocation +

@@ -324,15 +324,17 @@ type State struct {
 	// non-p3 builds, so the offset logic is unified).
 	loopBudgetRef arena.GCRef
 
-	// ciTransferRef is the base transfer word for the gibbous→gibbous
-	// call_indirect direct call (PW10 R3). When DoCall finds the callee already
-	// lifted to gibbous, it writes the callee's frame base byte offset into this
-	// word + returns an indirect sentinel; the caller wasm reads it as the
-	// call_indirect argument. After call_indirect returns, DoReturn has already
-	// written the refreshed caller base back into this word, and the caller reads
-	// it to continue addressing. LIFO-safe (each write is immediately followed by
-	// the sole reader, no interleaving). 0 = not allocated (also allocated in
-	// non-p3 builds, so the offset logic is unified).
+	// ciTransferRef is the word through which Go hands a compiled Wasm frame a
+	// register base (PW10 R3). When DoCall finds the callee already lifted to
+	// gibbous, it writes the callee's frame base byte offset into this word +
+	// returns an indirect sentinel; the caller wasm reads it as the
+	// call_indirect argument. The base of the frame that goes on running is
+	// written by publishRegBase: from DoReturn and TailCall, for the caller to
+	// read after call_indirect returns; from okStatus, when a helper found the
+	// value stack moved; from TForLoop when the loop ends. Every reader reads
+	// the word before it calls anything else, so a value is never read after a
+	// later write. 0 = not allocated (also allocated in non-p3 builds, so the
+	// offset logic is unified).
 	ciTransferRef arena.GCRef
 
 	// ciDepthRef is the linear-memory mirror word of the main thread's frame depth
