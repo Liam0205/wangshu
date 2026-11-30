@@ -79,9 +79,8 @@ func TestNumericForBodyAtTheJumpLimit(t *testing.T) {
 // TestJumpListMembersTooFarApart is about the links of a jump list (#402). Pending jumps to one
 // target are chained through their own sBx fields, each holding the offset to the next member,
 // so two members more than 131071 instructions apart cannot be linked and the function is too
-// long, as it is for luaK_concat. A list of just those two members is turned away when it is
-// patched; a list that gets a third member is walked to its end first, across the link that
-// does not fit.
+// long, as it is for luaK_concat. The link is refused where it would be written, whatever the
+// list goes on to: more members, a patch to a target near its first member, or one far from it.
 func TestJumpListMembersTooFarApart(t *testing.T) {
 	far := strings.Repeat("x = 1\n", 131080)
 	for _, tc := range []struct{ name, src string }{
@@ -108,6 +107,16 @@ func TestJumpListMembersTooFarApart(t *testing.T) {
 			"local a, b, x\nlocal r = a and {" + strings.Repeat("x,", 131080) + "} and b\n"},
 		{"three operands of and in a condition",
 			"local a, c, x\nif a and {" + strings.Repeat("x,", 131080) + "} and c then x = 1 end\n"},
+		{"an if statement before the break of a repeat",
+			"local x, c\nrepeat\nif c then\n" + far + "end\nbreak\nuntil true\n"},
+		{"an if statement at the end of an else branch",
+			"local x, a, b\nif a then x = 1 else\n" + far + "if b then x = 2 end\nend\n"},
+		{"and with an operand in parentheses",
+			"local a, b, x\nlocal r = a and ({" + strings.Repeat("x,", 131080) + "} and b)\n"},
+		{"or with an operand in parentheses",
+			"local a, b, x\nlocal r = a or ({" + strings.Repeat("x,", 131080) + "} or b)\n"},
+		{"or with a comparison",
+			"local a, b, x\nlocal r = a or {" + strings.Repeat("x,", 131080) + "} == b\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, msg := compileOrMessage(t, tc.src); msg != "control structure too long" {
@@ -126,6 +135,41 @@ func TestJumpListMembersTooFarApart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, msg := compileOrMessage(t, tc.src); msg != "" {
 				t.Fatalf("compile error %q", msg)
+			}
+		})
+	}
+}
+
+// TestIfWithoutElseAtTheJumpLimit is about the list an if statement without an else patches to
+// its end: the escapes of the clauses and, behind them, the false exits of the last condition
+// (ifstat's luaK_concat(&escapelist, flist)). Which member is linked to which decides how long
+// a clause may be before a link does not fit, so each source is taken at the largest size luac
+// compiles and at one more.
+func TestIfWithoutElseAtTheJumpLimit(t *testing.T) {
+	ones := func(n int) string { return strings.Repeat("x = 1\n", n) }
+	for _, tc := range []struct {
+		name string
+		gen  func(n int) string
+		last int
+	}{
+		{"an empty last clause", func(n int) string {
+			return "local x, a, b, c\nif a then x = 5 elseif b then\n" + ones(n) + "elseif c then end\n"
+		}, 131066},
+		{"two long clauses", func(n int) string {
+			return "local x, a, b, c, d\nif a then x = 5 elseif b then\n" + ones(65000) +
+				"elseif c then\n" + ones(n-65000) + "elseif d then end\n"
+		}, 131063},
+		{"a last clause that ends in an if statement", func(n int) string {
+			return "local x, a, b, c, d\nif a then x = 5 elseif b then\n" + ones(n) +
+				"elseif c then if d then end end\n"
+		}, 131063},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, msg := compileOrMessage(t, tc.gen(tc.last)); msg != "" {
+				t.Errorf("%d: compile error %q", tc.last, msg)
+			}
+			if _, msg := compileOrMessage(t, tc.gen(tc.last+1)); msg != "control structure too long" {
+				t.Errorf("%d: message %q, want \"control structure too long\"", tc.last+1, msg)
 			}
 		})
 	}
