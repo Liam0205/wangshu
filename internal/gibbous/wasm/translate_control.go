@@ -364,12 +364,13 @@ func boolToI32(v int) int32 {
 // the loop's back edge is the one from the end of the body to this block.
 //
 // h_tforloop returns i64: ≥0 = refreshed base (continue; the iterator call may
-// growStack and relocate the segment) / -1 = ERR / -2 = exit. Structure:
+// growStack and relocate the segment) / -1 = ERR / -2 = exit, with the
+// refreshed base in the transfer word. Structure:
 //
 //	(local.set $i64c (call h_tforloop(base,pc,a,c)))
 //	(if (i64.eq $i64c -1) (then (return 1)))            ;; ERR bubbles
 //	(if (i64.eq $i64c -2)
-//	  (then <emitEdge succSkip exit>)
+//	  (then (local.set $base (i32.load xfer)) <emitEdge succSkip exit>)
 //	  (else (local.set $base (i32.wrap $i64c)) <emitEdge succExec continue>))
 //
 // succExec = lastPC+1 (the block of the bytecode's backward JMP), succSkip =

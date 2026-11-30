@@ -578,10 +578,11 @@ func (c *Compiler) emitSetList(em *emitter, ins bytecode.Instruction, pc int32) 
 //     double cross-layer re-entry of code.Run, the core PW10 R3 gain). The
 //     callee run returns status: ≠0 ⟹ call h_callerr to pop leftover frames +
 //     return 1; =0 ⟹ read this frame's refreshed base from the transfer word
-//     (DoReturn has written it) and continue.
+//     (the callee's return wrote it: its return fast path, DoReturn, or
+//     TailCall when it ended in a Lua tail call) and continue.
 //
-// **base refresh**: the callee (fallback synchronous path / the R3 direct-call
-// path's DoReturn) may growStack, relocating the value-stack segment within the
+// **base refresh**: the callee (on the fallback synchronous path as on the R3
+// direct-call path) may growStack, relocating the value-stack segment within the
 // arena, invalidating this frame's $base. Both paths refresh base before
 // continuing, avoiding a stale-base UAF.
 func (c *Compiler) emitCall(em *emitter, proto *bytecode.Proto, ins bytecode.Instruction, pc int32) {
@@ -646,7 +647,7 @@ func (c *Compiler) emitCall(em *emitter, proto *bytecode.Proto, ins bytecode.Ins
 	em.i32Const(1)
 	em.ret()
 	em.end()
-	// OK: refresh this frame's base = i32.load(xfer) (DoReturn wrote the refreshed caller base)
+	// OK: refresh this frame's base = i32.load(xfer) (the callee's return wrote the refreshed caller base)
 	em.i32Const(0)
 	em.i32Load(xfer)
 	em.localSet(localBase)
