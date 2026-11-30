@@ -69,6 +69,48 @@ var methodNameRegisterErrorCases = []struct{ name, body, want, wantFits string }
 		"boom table", ""},
 }
 
+// constantOperandCases are the other instructions that take a constant as an RK operand, with
+// constants beyond the range of one: each loads its operand to a register instead, and none of
+// them writes a register before it has read its operands, so the register the frontend picks
+// is free in every case. They show that method calls were the only instruction with an order
+// to respect; lua5.1 and wangshu agreed on these before the fix as well.
+var constantOperandCases = []struct{ name, src, want string }{
+	{"arithmetic", `
+local a = 7
+return a + 5000.5, 6000.5 - a, a * 7000.5, 8000.5 / a, a % 9000.5, a ^ 1.0625`, "5007.5\t5993.5\t49003.5\t1142.9285714286\t7\t7.9052692703073"},
+	{"comparison", `
+local a, s = 7, "m"
+return a < 5100.5, 5200.5 < a, a <= 5300.5, a == 5400.5, a ~= 5500.5, s < "n9", "a9" < s, s == "m", s ~= "zq"`, "true\tfalse\ttrue\tfalse\ttrue\ttrue\ttrue\ttrue\ttrue"},
+	{"fields", `
+local o = {}
+o.newkey1 = 9100.5
+o["newkey2"] = "val2"
+o[9200.5] = "val3"
+return o.newkey1, o.newkey2, o[9200.5], o.missing77`, "9100.5\tval2\tval3\tnil"},
+	{"a_constructor", `
+local a = 5
+local o = {f1 = "g1", f2 = a, [3300.5] = "g3", ["f4"] = 4400.5, "p1", "p2", a}
+return o.f1, o.f2, o[3300.5], o.f4, o[1], o[2], o[3]`, "g1\t5\tg3\t4400.5\tp1\tp2\t5"},
+	{"globals", `
+GNAME400A = "gv1"
+GNAME400B = GNAME400A .. "gv2"
+return GNAME400A, GNAME400B, GNAME400C`, "gv1\tgv1gv2\tnil"},
+	{"concatenation_and_logic", `
+local a = "x"
+return a .. "c1" .. 7700.5 .. "c2", a and "and1" or "or1", nil or "or2", false and "and2"`, "xc17700.5c2\tand1\tor2\tfalse"},
+	{"a_numeric_for", `
+local s = 0
+for i = 1.5, 3300.5, 1100.25 do s = s + i end
+return s`, "3305.25"},
+	{"a_multiple_assignment", `
+local o, k = {}, "dyn"
+o[k], o.ck1, o.ck2 = "cv1", k, "cv2"
+return o.dyn, o.ck1, o.ck2`, "cv1\tdyn\tcv2"},
+	{"a_call_with_constant_arguments", `
+local function f(...) return select("#", ...), ... end
+return f("a1", 2200.5, "a3", nil, true)`, "5\ta1\t2200.5\ta3\tnil\ttrue"},
+}
+
 // numberPad is a table constructor with n distinct numbers.
 func numberPad(n int) string {
 	var sb strings.Builder
@@ -83,6 +125,7 @@ func numberPad(n int) string {
 // TestDiff_MethodNameBeyondRKRange runs each case behind 200, 255, 256 and 300 numbers. With
 // 200 every constant of the case still fits an RK operand; with 256 and 300 none does; 255
 // leaves room for exactly one, so the first constant a case uses fits and the next does not.
+// The cases of constantOperandCases run the same way.
 func TestDiff_MethodNameBeyondRKRange(t *testing.T) {
 	oracle := findOracle()
 	check := func(t *testing.T, src, want string) {
@@ -99,6 +142,11 @@ func TestDiff_MethodNameBeyondRKRange(t *testing.T) {
 	for _, n := range []int{200, 255, 256, 300} {
 		for _, c := range methodNameRegisterCases {
 			t.Run(fmt.Sprintf("%s/%d", c.name, n), func(t *testing.T) {
+				check(t, numberPad(n)+c.src, c.want)
+			})
+		}
+		for _, c := range constantOperandCases {
+			t.Run(fmt.Sprintf("other/%s/%d", c.name, n), func(t *testing.T) {
 				check(t, numberPad(n)+c.src, c.want)
 			})
 		}
