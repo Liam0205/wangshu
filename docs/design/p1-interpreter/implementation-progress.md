@@ -1911,20 +1911,28 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 
 **下标报错说的是处理器时不带变量名。** 对照时还找到一处报错文字的差别：`__index` 或 `__newindex` 的链走到一个不能再取下标的处理器时，官方报 `attempt to index a userdata value`，
 不带变量名（`luaG_typeerror` 拿到的是处理器，它不在寄存器里）；望舒在处理器与操作数类型相同时会按操作数补上变量名，报成 `attempt to index local 'a' (a userdata value)`。
-类型相同又不能取下标，只有「操作数是 userdata，处理器是一个没有元表的 userdata」这一种，脚本造不出没有元表的 userdata，只有宿主创建的才走得到。
+类型相同又不能取下标，只有「操作数是 userdata，处理器是另一个不能取下标的 userdata」这一种：处理器没有元表，或者有元表而元表里没有 `__index`（写入时是 `__newindex`）。
+脚本造不出来：脚本拿得到的 userdata 是 `io` 库的文件句柄，它们共用一张元表，拿一个句柄作另一个的处理器时查到的还是同一个 `__index`，结果是 `loop in gettable`（官方相同）；只有宿主创建的 userdata 走得到。
 现在 `indexWithMeta` / `setIndexWithMeta` 报这个错时记下它说的是不是处理器（`indexTypeErr`），`enhanceIndexErr` 对处理器不补名字。
-`internal/crescent` 的 `TestIndexErrorAboutAHandlerHasNoVariableName` 五段：读、写、方法查找三段的处理器是没有元表的 userdata，另外两段是操作数自己不能取下标（照旧带变量名）；
-去掉 `enhanceIndexErr` 里的判断，前三段失败。
+`internal/crescent` 的 `TestIndexErrorAboutAHandlerHasNoVariableName` 八段：读、写、方法查找各两段，处理器分别是没有元表的 userdata 和元表是空表的 userdata，另外两段是操作数自己不能取下标（照旧带变量名）；
+去掉 `enhanceIndexErr` 里的判断，前六段失败。
+
+**字符串的元表没有 `__index` 时取下标报错（[#410](https://github.com/Liam0205/wangshu/issues/410)）。** 同一次对照里找到的另一处：`getmetatable("").__index = nil` 之后，`s.y` 返回 nil，
+`s:upper()` 报 `attempt to call method 'upper' (a nil value)`；官方两处都报 `attempt to index local 's' (a string value)`。`indexWithMeta` 字符串那一支查不到 `__index` 时返回 nil，
+而官方的 `luaV_gettable` 只对表这样做，别的类型查不到处理器就是类型错误。现在与 userdata 那一支一样报错：字符串是指令的操作数时带变量名，是链上走到的处理器时
+（例如 `setmetatable({}, {__index = "s"})`）不带。写入一侧原来就报错。master 上就有，三种构建相同。
 
 **P3 上多出来的三个入口。** `#userdata`、两个 userdata 的 `==`、处理器是带 `__call` 的表的算术，修改前不调用处理器，现在调用。
 P3 的升层代码里，处理器让值栈搬了位置之后调用方按旧地址读写寄存器（[#394](https://github.com/Liam0205/wangshu/issues/394)，修复在另一条分支上），这三种写法现在也能走到那里。
 
-**验证。** `test/difftest` 的 `TestDiff_MetamethodLookup`（每种构建）四十六个内核与 `lua5.1` 比较：三十四个 `==` / `~=`（十四个是处理器不会被调用的操作数组合，例如两个数字、同一张表、表和别的类型、只有一边有元表；
-二十个是两张带元表的表或者两个 userdata，包括处理器是带 `__call` 的表、数字、`false`，同一张元表里放 NaN，两张元表各放 NaN、一张放 `0` 一张放运行时算出来的 `-0`）、四个算术、八个取长度。
+**验证。** `test/difftest` 的 `TestDiff_MetamethodLookup`（每种构建）五十四个内核与 `lua5.1` 比较：三十四个 `==` / `~=`（十四个是处理器不会被调用的操作数组合，例如两个数字、同一张表、表和别的类型、只有一边有元表；
+二十个是两张带元表的表或者两个 userdata，包括处理器是带 `__call` 的表、数字、`false`，同一张元表里放 NaN，两张元表各放 NaN、一张放 `0` 一张放运行时算出来的 `-0`）、四个算术、八个取长度、八个对字符串取下标
+（字符串的元表没有 `__index` 时读和方法查找，字符串作别的表的处理器时读和方法查找，`__index` 是函数、是另一个字符串、是字符串库，以及一张没有 `__index` 的表作对照）。
+对字符串取下标的内核前三次调用时操作数是一张表，第四次调用里才换成要测的值：P4 要等函数里每个表访问的内联缓存都命中过才编译这个函数，一上来就给字符串的话内核留在解释器里。
 `TestTiered_MetamethodLookup`（P3、P4）用同一批内核按四种升层方式执行。把 `execute.go`、`meta.go`、`gibbous_host.go` 三个文件换回修改前的内容（`go test -overlay`），
-默认构建下十五个内核与官方不同（八个 `==`、两个算术、五个取长度），P3、P4 构建下也是这十五个，各种升层方式都与解释器一样错。
+默认构建下十九个内核与官方不同（八个 `==`、两个算术、五个取长度、四个对字符串取下标），P3、P4 构建下也是这十九个，各种升层方式都与解释器一样错。
 
-**变异**（默认构建，`./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`；P3、P4 构建下再加上 `./internal/gibbous/jit/peroptranslator/`，这个包在默认构建下没有文件。每行改一处，经 `go test -overlay` 施加）：
+**变异**（默认构建，`./internal/crescent/ ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`；P4 构建下再加上 `./internal/gibbous/jit/peroptranslator/`，这个包在默认构建和 P3 构建下没有文件。每行改一处，经 `go test -overlay` 施加）：
 
 | 改法 | 失败的测试 |
 |---|---|
@@ -1942,11 +1950,15 @@ P3 的升层代码里，处理器让值栈搬了位置之后调用方按旧地�
 | 解释器的 LEN 不查 `__len` | `TestDiff_MetamethodLookup` 五段 |
 | 解释器的 LEN 把操作数传两次 | `TestDiff_MetamethodLookup` 一段（处理器检查第二个实参是 nil） |
 | 解释器的 LEN 只传一个实参 | `TestDiff_MetamethodLookup` 一段（处理器检查实参个数是 2） |
+| 字符串查不到 `__index` 时返回 nil | `TestDiff_MetamethodLookup` 四段 |
+| 字符串的下标报错总是不带变量名 | `TestDiff_MetamethodLookup` 两段（操作数是字符串的读和方法查找） |
 
-同样十四行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第六、第七行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败，第二行还使 `TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 失败。
+同样十六行在 P3、P4 构建下另外使 `TestTiered_MetamethodLookup` 的同一些段失败；P4 构建下前两行和第六、第七行还使 `TestPJ10_EqOnObjectsAsksForTheMetamethod` 失败，第二行还使 `TestSeg2SegDeoptRedo_EqNeedsTheMetamethod` 失败。
 宿主助手 `Len`（升层代码取长度经过它，默认构建里没有调用者）的两种改法只在 P3、P4 构建下有测试失败：不查 `__len` 时 `TestTiered_MetamethodLookup` 五段，只传一个实参时一段。
 解释器的 LEN 调用处理器之后有三行重新取当前帧、原型和指令数组，去掉它们没有测试失败，是等价的改法：`currentCI` 总是返回同一个地址，处理器返回之后当前帧还是原来那个函数的帧；
 留着是为了与旁边 `UNM`、算术的写法一致。
+字符串的下标报错改成总是按操作数处理（不标成处理器）也没有测试失败，同样是等价的改法：字符串作处理器时，指令的操作数不会也是字符串
+（所有字符串共用一张元表，处理器是字符串时查到的还是同一个 `__index`，结果是 `loop in gettable`），而 `enhanceIndexErr` 只在报错的类型与操作数的类型相同时才补名字；这个标记留着是为了与 userdata 一支的写法一致。
 
 **耗时。** 解释器没有变慢。量法：amd64，`GOMAXPROCS=1`，修改前（`d4eb160`）后各构建 12 个函数排列不同的默认构建测试程序（`go test -c -ldflags=-randlayout=N`），
 每个程序里每段脚本在 9 个新建的 State 上各执行一遍取中位数，两个版本交替；每段脚本单独启动一次程序；表里是 12 个程序的最小值 / 中位数 / 最大值，单位 ms。前四行的内核是
