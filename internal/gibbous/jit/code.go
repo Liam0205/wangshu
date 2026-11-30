@@ -282,15 +282,14 @@ type p4Code struct {
 	//   - when useFrameInline=true, compileSpecSelfCall records = len(buf) after
 	//     emitting BuildVoid0Arg + ExitHelperRequest, used as the segment offset of
 	//     PopVoid0Arg
-	//   - after the dispatcher handles the callee, it uses codePageAddr +
-	//     frameInlineResumeOff to compute the absolute address of the resume entry,
-	//     and the trampoline re-CALLs into the mmap segment to continue
+	//   - after the host made the call, runFrameInlineDispatcher adds this offset
+	//     to the code page address and enters the mmap segment a second time
+	//     there
 	//   - when useFrameInline=false this field is always 0 (the useFrameInline
 	//     branch is not entered)
 	//
-	// Injected at Run entry via jitCtx.SetCodePageAddr + SetResumeOff (per §9.20.9
-	// commit-5 wired-in batch); fixed at compile time as a p4Code field, injected
-	// into jitCtx at Run time.
+	// Fixed at compile time as a p4Code field; runFrameInlineDispatcher reads it
+	// from there.
 	frameInlineResumeOff uint32
 }
 

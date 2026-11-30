@@ -22,10 +22,10 @@ import (
 //  2. the function address is non-zero and reasonable (within the .text segment range, not on the zero page)
 //  3. the unsafe.Pointer → uintptr conversion is consistent (emit uses the same conversion)
 //
-// **archSupportsFrameInline=false blocks real triggering**; this test only
-// verifies the address is obtainable and that emit is physically feasible
-// (once actually integrated in a future Step C-1, this address is the callee
-// target).
+// No compiled segment calls this helper (helpers.go): the frame-build template
+// leaves the segment with a request and Run makes the call. This test only
+// verifies the address is obtainable, which a segment-side helper call would
+// need.
 
 func TestHelperRunCalleeAfterFrameInline_AddressNonZero(t *testing.T) {
 	// reflect.ValueOf(fn).Pointer() is the standard way to obtain a helper function's address during emit

@@ -467,11 +467,12 @@ type JITContext struct {
 	_ [4]byte // 8-byte alignment padding (after uint32 resumeOff)
 
 	// codePageAddr is the host byte address of the PROT_RX mmap segment start
-	// (per §9.20.9 (5) resume entry computation): dispatchInlineHelper uses
-	// `codePageAddr + resumeOff` to compute the absolute resume entry address,
-	// then re-enters the mmap segment via a second CALL from the Go wrapper.
+	// (per §9.20.9 (5) resume entry computation): a trampoline-side dispatcher
+	// (dispatchInlineHelper, which nothing calls) would compute the absolute
+	// resume entry address as `codePageAddr + resumeOff`.
 	//
-	// ACTIVE on amd64/arm64. Injected at wireP4 / installGibbous time.
+	// Only tests set or read it: Run takes the address from the code page it
+	// holds (p4Code.runFrameInlineDispatcher, the native translator's Run).
 	codePageAddr uintptr
 
 	// segCallDepth is the native segment-to-segment call nesting depth

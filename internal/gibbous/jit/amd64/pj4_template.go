@@ -1482,8 +1482,8 @@ const EncodedFrameInlineWriteCIWordFromRcxLen = 4
 // be byte-level inline, because th.cur is a Go-side cold field that the mmap
 // segment does not read).
 //
-// Byte sequence (11 bytes): CIDepthDec 10 bytes (`mov rax, [r15+ciDepthOff]; dec
-// qword ptr [rax]`) + ret 1 byte (c3).
+// Byte sequence (13 bytes): CIDepthDec 10 bytes (`mov rax, [r15+ciDepthOff]; dec
+// qword ptr [rax]`) + xor eax, eax 2 bytes (31 c0) + ret 1 byte (c3).
 //
 // **rax segment return value**: CIDepthDec does not set rax explicitly; it
 // inherits the value of the last mov (the ciDepthAddr field value, i.e. the host

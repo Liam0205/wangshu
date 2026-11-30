@@ -5352,13 +5352,13 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 	//      The segment has no capacity check: CallInfo[depth] exists because
 	//      crescent's enterLuaFrame keeps one free frame above the running
 	//      one (issue #384)
-	//   3. the ExitHelperRequest segment (amd64 24B / arm64 ~28B, 0 placeholder):
+	//   3. the ExitHelperRequest segment (amd64 24B / arm64 36B, 0 placeholder):
 	//      writes jitCtx.exitReasonCode=ExitInlineHelper +
 	//      jitCtx.exitArg0=HelperRunCallee + mov rax,ExitInlineHelper + ret —
-	//      exits the mmap segment back to the trampoline, which checks RAX==3
-	//      and routes to the Go dispatcher to run the callee's Lua body
+	//      exits the mmap segment back through the trampoline to Run, which
+	//      sees the request and has runFrameInlineDispatcher make the call
 	//   4. frameInlineResumeOff = len(buf) records the resume entry byte offset
-	//   5. PopVoid0ArgSkeleton (amd64 10B / arm64 16B): popCallInfo byte-level
+	//   5. PopVoid0ArgSkeleton (amd64 13B / arm64 24B): popCallInfo byte-level
 	//      inline, ciDepth-- + return to the trampoline to complete Run
 	//
 	// **per the commit-5i self-check**: when useFrameInline=false, it still uses
