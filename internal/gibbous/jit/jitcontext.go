@@ -77,9 +77,9 @@ const (
 	JITContextResumeOffOffset = unsafe.Offsetof(JITContext{}.resumeOff)
 
 	// **§9.20.9 trampoline exit-resume protocol codePageAddr field** (Spike 1
-	// wired up in commit-3b): the dispatcher computes the resume entry via
-	// codePageAddr + resumeOff; the Run side records the codePage start when
-	// emitting. Per design draft (5).
+	// wired up in commit-3b). Per design draft (5) a trampoline-side dispatcher
+	// would compute the resume entry via codePageAddr + resumeOff; no emitted
+	// code or Run path reads the field (see the field's comment).
 	JITContextCodePageAddrOffset = unsafe.Offsetof(JITContext{}.codePageAddr)
 
 	// **PJ10-native addition**: savedGoG is used by mmap-segment helper
@@ -441,27 +441,25 @@ type JITContext struct {
 	// §9.20.6 helper call ABI protocol).
 	//
 	// **Protocol flow**: the mmap segment emits `mov rax, HELPER_RUN_CALLEE;
-	// mov [r15+exitArg0Off], rax`, then `ret` out of the segment. The
-	// trampoline dispatcher reads jitCtx.exitArg0 to decide helper routing:
-	// HELPER_RUN_CALLEE → executeFrom callee / HELPER_GROW_STACK → arena grow
-	// / HELPER_GC_BARRIER → write barrier (future).
+	// mov [r15+exitArg0Off], rax`, then `ret` out of the segment. Run reads
+	// jitCtx.exitArg0 to decide helper routing (p4Code.runFrameInlineDispatcher,
+	// the native translator's dispatchHelper):
+	// HELPER_RUN_CALLEE → the host makes the call / HELPER_GROW_STACK → arena grow
+	// / HELPER_GC_BARRIER → write barrier (both future).
 	//
 	// ACTIVE on amd64/arm64 (archSupportsFrameInline() returns true); only
 	// the arch_other fallback leaves it dormant. Wired up by the issue #50
 	// frame-inline path (commit chain §9.20.9).
 	exitArg0 uint64
 
-	// resumeOff is the byte offset of the resume entry within the mmap
-	// segment (per §9.20.9 (2)): after BuildVoid0Arg the exit-helper-request
-	// segment returns to the trampoline → the Go dispatcher runs the callee
-	// to completion → the trampoline computes the resume entry address via
-	// `codePageAddr + resumeOff` → it CALLs back into the mmap segment again
-	// to resume running PopVoid0Arg (popCallInfo) + ret.
-	//
-	// **codePage does not relocate** (the mmap PROT_RX segment is allocated
-	// once), so resumeOff can be determined at compile time. The
-	// compileSpecSelfCall useFrameInline branch records this field when it
-	// emits.
+	// resumeOff is the byte offset within the mmap segment at which a
+	// segment that left with a helper request is entered again (per
+	// §9.20.9 (2)). A segment of the native translator stores the offset of
+	// its next op here before it leaves (the exit-reason helpers, HelperGetTable
+	// and the rest), and the translator's Run reads it once the host has done
+	// the work. The frame-inline template of compileSpecSelfCall has a single
+	// resume entry, known when the segment is emitted, and keeps it in
+	// p4Code.frameInlineResumeOff instead of here.
 	resumeOff uint32
 
 	_ [4]byte // 8-byte alignment padding (after uint32 resumeOff)
@@ -852,8 +850,7 @@ func (c *JITContext) SetExitArg0(arg uint64) {
 func (c *JITContext) ExitArg0() uint64 { return c.exitArg0 }
 
 // SetResumeOff sets the byte offset of the resume entry within the mmap
-// segment (per §9.20.9 (2)). Recorded when the compileSpecSelfCall
-// useFrameInline branch emits.
+// segment (test hook; running code writes the field from the segment itself).
 func (c *JITContext) SetResumeOff(off uint32) {
 	c.resumeOff = off
 }
@@ -862,8 +859,7 @@ func (c *JITContext) SetResumeOff(off uint32) {
 func (c *JITContext) ResumeOff() uint32 { return c.resumeOff }
 
 // SetCodePageAddr sets the mmap segment start (per §9.20.9 (5) resume entry
-// computation). The PROT_RX segment start byte address is injected at
-// installGibbous time.
+// computation). Test hook: nothing else sets the field.
 func (c *JITContext) SetCodePageAddr(addr uintptr) {
 	c.codePageAddr = addr
 }

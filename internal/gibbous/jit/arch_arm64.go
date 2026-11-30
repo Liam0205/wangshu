@@ -474,7 +474,7 @@ func archEmitFrameInlinePopVoid0ArgSkeleton(buf []byte, ciDepthAddrOff int32) []
 //   - str x16, [x27 + exitArg0Off] (4B, 64-bit STR)
 //   - movz w16, #3 (4B, ExitInlineHelper)
 //   - str w16, [x27 + exitReasonOff] (4B, 32-bit STR)
-//   - movz w0, #3 (4B, set the return value; the trampoline checks X0)
+//   - movz w0, #3 (4B, set the return value; Run checks it)
 //   - ret (4B)
 //
 // Emitted for the call sites compiled with useFrameInline

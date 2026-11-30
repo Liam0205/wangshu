@@ -1451,8 +1451,8 @@ const EncodedFrameInlinePopVoid0ArgSkeletonArm64Len = EncodedFrameInlineCIDepthI
 //
 // **Protocol position** (same as amd64): after
 // BuildVoid0Arg, before PopVoid0Arg, exiting the mmap segment back to the
-// trampoline. The trampoline asm checks X0 = ExitInlineHelper (3) to route to
-// the Go dispatcher.
+// trampoline, which hands X0 back to Go. Run sees X0 = ExitInlineHelper (3)
+// and calls runFrameInlineDispatcher.
 //
 // **Byte sequence** (arm64, total 36 bytes):
 //
@@ -1464,7 +1464,7 @@ const EncodedFrameInlinePopVoid0ArgSkeletonArm64Len = EncodedFrameInlineCIDepthI
 //	movz w16, #3                       ; 4 bytes (32-bit MOVZ)
 //	; write jitCtx.exitReasonCode = 3 (32-bit field)
 //	str w16, [x27 + exitReasonOff]    ; 4 bytes (32-bit STR)
-//	; set return value x0 = 3 (the trampoline checks X0 to route to the dispatcher)
+//	; set return value x0 = 3 (Run checks it to route to the dispatcher)
 //	movz w0, #3                        ; 4 bytes (32-bit MOVZ, clears high bits)
 //	; ret
 //	ret                                ; 4 bytes
@@ -1512,7 +1512,7 @@ func EmitFrameInlineExitHelperRequestArm64(buf []byte, exitReasonOff, exitArg0Of
 	}
 	buf = EmitStrWtToXnDisp(buf, 16, 27, uint16(exitReasonOff))
 
-	// 5. movz w0, #ExitInlineHelper=3 (4 bytes, set return value; the trampoline checks X0)
+	// 5. movz w0, #ExitInlineHelper=3 (4 bytes, set return value; Run checks it)
 	buf = EmitMovzWdImm16(buf, 0, 3)
 
 	// 6. ret (4 bytes)

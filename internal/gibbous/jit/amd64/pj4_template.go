@@ -1514,11 +1514,10 @@ const EncodedFrameInlinePopVoid0ArgSkeletonLen = EncodedFrameInlineCIDepthIncDec
 // trampoline rework + (6) compileSpecSelfCall emit rework).
 //
 // **Protocol position**: after BuildVoid0Arg, before PopVoid0Arg, exit the mmap
-// segment and return to the trampoline. The trampoline asm checks
-// RAX = ExitInlineHelper and routes to the Go dispatcher, which via
-// jitCtx.exitArg0 = HelperRunCallee routes to the callee to run the frame
-// logic; on completion it returns resumeAddr = codePageAddr + resumeOff, and the
-// trampoline re-CALLs back into PopVoid0Arg.
+// segment and return to the trampoline, which hands RAX back to Go. Run sees
+// RAX = ExitInlineHelper and calls runFrameInlineDispatcher, which has the host
+// make the call (jitCtx.exitArg0 = HelperRunCallee) and then enters the segment
+// again at the code page's start + p4Code.frameInlineResumeOff, on PopVoid0Arg.
 //
 // **Byte sequence** (amd64, total 27 bytes):
 //
@@ -1528,7 +1527,7 @@ const EncodedFrameInlinePopVoid0ArgSkeletonLen = EncodedFrameInlineCIDepthIncDec
 //	; write jitCtx.exitArg0 = HelperRunCallee (1)
 //	mov rax, imm64        ; 10 bytes (48 B8 imm64): rax = helperCode
 //	mov [r15+exitArg0], rax ; 4 bytes (49 89 47 disp8): write the 64-bit field
-//	; finally mov rax, ExitInlineHelper to set the return value (trampoline checks RAX)
+//	; finally mov rax, ExitInlineHelper to set the return value (Run checks it)
 //	mov rax, imm32        ; 5 bytes (B8 imm32): rax = ExitInlineHelper
 //	ret                    ; 1 byte (c3)
 //	; total: 5 + 4 + 10 + 4 + 5 + 1 = 29 (but the duplicate mov rax can be optimized to 27, see below)
