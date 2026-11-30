@@ -597,6 +597,11 @@ func (fs *funcState) exprUn(e *ast.UnExpr) expDesc {
 
 // exprFunc compiles a function literal (nested Proto + CLOSURE).
 func (fs *funcState) exprFunc(e *ast.FuncExpr) expDesc {
+	if len(fs.proto.Protos) >= bytecode.MaxBx {
+		// CLOSURE names the function by its index in Bx. pushclosure grows f->p with the limit
+		// and the message of the constant table.
+		raise(fs, e.Line, "constant table overflow")
+	}
 	proto := fs.cg.compileFunc(fs, e)
 	idx := uint32(len(fs.cg.protos) - 1) // most recently registered ProtoID
 	fs.proto.Protos = append(fs.proto.Protos, idx)

@@ -178,7 +178,8 @@ func (fs *funcState) addConst(line int32, key constKey, v value.Value, lit strin
 		return idx
 	}
 	idx := len(fs.proto.Consts)
-	if idx > bytecode.MaxBx {
+	if idx >= bytecode.MaxBx {
+		// luaM_growvector's limit is MAXARG_Bx entries, so the last index is one below it.
 		raise(fs, line, "constant table overflow")
 	}
 	fs.proto.Consts = append(fs.proto.Consts, v)
