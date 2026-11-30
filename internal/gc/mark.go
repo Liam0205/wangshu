@@ -9,6 +9,12 @@ import (
 // markRoots seeds the gray stack from the R1..R9 root set (06 §5.1).
 func (c *Collector) markRoots() {
 	c.gray = c.gray[:0]
+	// A collection ends with these three lists empty. One that did not reach its end (an
+	// internal fault, which the public API reports as an error and survives) leaves the
+	// tables and node indexes of a heap that has changed since.
+	c.weakList = c.weakList[:0]
+	c.unsettledKeys = c.unsettledKeys[:0]
+	c.deadKeyList = c.deadKeyList[:0]
 	c.modeKey = c.findInterned(modeName)
 	c.markRef(c.roots.Globals)
 	c.markRef(c.roots.Registry)
