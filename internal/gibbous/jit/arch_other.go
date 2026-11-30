@@ -305,9 +305,3 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 	_ = helperCode
 	return buf
 }
-
-// archEncodedFrameInlinePopVoid0ArgSkeletonLen placeholder 0 on other archs.
-const archEncodedFrameInlinePopVoid0ArgSkeletonLen = 0
-
-// archEncodedFrameInlineExitHelperRequestLen placeholder 0 on other archs.
-const archEncodedFrameInlineExitHelperRequestLen = 0
