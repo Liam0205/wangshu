@@ -9,9 +9,14 @@
   前端把它装进了 `SELF` 先要写接收者的那个寄存器，调用报 `attempt to call method '?' (a nil value)`，三种构建都有。现在前端先占住那个寄存器再给方法名取操作数。
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
+- **【已完成 2026-11-30，#401、#402、#403】前端有三处把放不进指令字段的值直接写了进去** — 数值 for 的循环体正好 131071 条指令时 `FORLOOP` 的偏移回绕，编译通过、循环体不执行；
+  同一条跳转链上两个节点相隔超过 131071 条指令时（同一个循环里的两个 `break`、`and` / `or` 的操作数），链内的链接回绕，`wangshu.Compile` 里出 Go panic；
+  一个函数里的函数字面量超过 262144 个时 `CLOSURE` 的下标回绕，创建出来的是别的函数。官方分别报 `control structure too long` 和 `constant table overflow`，现在望舒也报。
+  记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
 - **【未做，测试】随机脚本生成器不生成方法调用，也不生成常量超过 256 个的函数** — `test/difftest/generator.go` 的 `generateScript` 里没有 `obj:name(...)` 这种写法，
   生成的函数用到的常量远少于 256 个，所以每晚的差分测试看不到「操作数放不进 RK」之后的字节码（#400 因此五个多月没有被发现）。给生成器加写法会改变每个种子生成的脚本，
-  要与已有种子的重放办法一起考虑；现在这个维度只有 `TestDiff_MethodNameBeyondRKRange` 和 `TestSetListBatchOverflow` 两个固定的测试在看。
+  要与已有种子的重放办法一起考虑；现在这个维度只有 `TestDiff_MethodNameBeyondRKRange`、`TestSetListBatchOverflow` 和 `TestDiff_OperandLimits`（跳转偏移、常量和内层函数的个数在上限处）三个固定的测试在看。
 
 - **【未做，优化】删除键时的 `BumpGen` 现在没有消费者依赖** — #338 之后删除不清键，键→槽位的映射在删除时不变；每个内联消费者都自己
   检查节点的值（[[design-claims-vs-codebase-physics]] §2.1 的消费者表）。保留这一次 bump 只是沿用以前的行为，代价是同一张表上所有

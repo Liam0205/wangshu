@@ -643,6 +643,9 @@ func (fs *funcState) getLabel() int              // 返回当前 pc 并标记为
 **`fixJump` 越界检查**:`offset = dest-(pc+1)`,若 `|offset| > MaxArgSBx(131071)` 报
 `control structure too long`(对齐 Lua 5.1 措辞,§9)。
 
+链上每个节点的 sBx 放的是到下一个节点的偏移，所以 `concat` 把两条链接起来时写的链接也经 `fixJump`：
+两个节点相隔超过 131071 条指令时链接放不下，同样报这个错（`luaK_concat` 也是经 `fixjump` 写）。
+
 **带值跳转链的回填(`patchListAux` 的双目标)**:逻辑表达式的跳转链里混有两种 JMP:
 - 来自 `TESTSET` 的——命中时要**把值存进结果寄存器**再跳到 `vtarget`;
 - 普通控制跳转——跳到 `dtarget`。
@@ -1083,8 +1086,9 @@ codegen 阶段的错误均为**资源/结构类**(语法错误已在 parse 阶�
 | 局部变量(含匿名内部槽)超 200 | `main function has more than 200 local variables` / `function at line N has more than 200 local variables` | parser 在读到超限的名字时报(§4.4.1);codegen 的 `registerLocal` 只是后备 |
 | upvalue 超 60 | `... has more than 60 upvalues`(同上两种写法) | parser 的 `resolveName`;codegen 的 `addUpval` 只是后备 |
 | 寄存器达到 250 | `function or expression too complex` | `checkStack`(`freereg + n >= MAXSTACK`,与 `luaK_checkstack` 一致,一个函数最多 249 个寄存器) |
-| 常量池超 2^18 | `constant table overflow` | `addConst`(超 `MAXARG_Bx`,[02](./02-bytecode-isa.md) §2 Bx=18-bit) |
-| 跳转偏移越界 | `control structure too long` | `fixJump`(`|sBx|` > 131071,[02](./02-bytecode-isa.md) §2 sBx) |
+| 一个函数的常量超过 262143 个 | `constant table overflow` | `addConst`(与 `luaM_growvector` 的上限 `MAXARG_Bx` 相同,最多 262143 项;[02](./02-bytecode-isa.md) §2 Bx=18-bit) |
+| 一个函数里直接写的函数字面量超过 262143 个 | `constant table overflow` | `exprFunc`（`CLOSURE` 用 Bx 放内层函数的下标；官方 `pushclosure` 用同一个上限和同一句报错） |
+| 跳转偏移越界 | `control structure too long` | `fixJump`(`|sBx|` > 131071,[02](./02-bytecode-isa.md) §2 sBx);写偏移的地方都经过它(回填跳转,数值 for 的 `FORPREP` 和 `FORLOOP`,`concat` 写的链内链接) |
 | `break` 不在循环内 | `no loop to break near '<tok>'` | parser 的 `parseBlock` |
 | `...` 不在 vararg 函数 | `cannot use '...' outside a vararg function near '...'` | parser 的 `parseSimpleExpr` |
 
@@ -1097,7 +1101,7 @@ codegen 阶段的错误均为**资源/结构类**(语法错误已在 parse 阶�
   ` near '<当前记号>'`,行号是报错那一刻扫描器所在的行。望舒先建完整个 AST 再生成代码,codegen 运行时已经不知道
   当时的当前记号,所以这两条不带 `near`,行号取 codegen 手里的行(`control structure too long` 目前报 0)。只有
   寄存器用到 249 个以上、或单个跳转超过 131071 条指令的代码才会遇到。
-- 常量超过 262143 个、局部变量调试表超过 32767 条时,lua5.1 由 `luaM_growvector` 按**运行期错误**抛出:消息不带
+- 常量或内层函数超过 262143 个、局部变量调试表超过 32767 条时,lua5.1 由 `luaM_growvector` 按**运行期错误**抛出:消息不带
   位置(`constant table overflow`、`too many local variables`),`xpcall` 的处理函数会运行,未被捕获时还附带
   traceback。望舒把它们当编译错误,带位置,不运行处理函数;局部变量调试表的上限也没有检查。
 
