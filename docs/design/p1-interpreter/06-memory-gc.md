@@ -717,6 +717,8 @@ type Collector struct {
    回收器以前清掉的条目留下的节点，它还拿一个字符串当键、又不让它存活（第 3 点）。走到这种节点而它的字符串键还没被标活时，先不动它，
    把这个节点记下来（表和节点下标），全部弱表走完之后再回来把其中仍然死白的键换成 `object.DeadKey`（`clearDeadStringKeys`）；这样结果与表在 `weakList` 里的先后无关。
    回看的只是记下来的节点，不重走它们所在的表；从记下到回看之间没有分配、没有 rehash，下标一直有效。记录用的数组在两次回收之间留着；它的容量超过 1024 项、而一轮回收只用了不到四分之一时释放，没有弱表的回收也算一轮（用了 0 项），所以脚本丢掉一张大的缓存之后数组不会一直占着。
+   一轮回收正常结束时 `weakList`、这份记录和 `clearDeadKeys` 用的列表都是空的；`markRoots` 在开头再清空一次，因为内部缺陷而没有走完的一轮
+   （公开 API 把它变成错误，State 还能继续用）留下的表和节点下标属于已经变了的堆，不带进下一轮。那样的一轮写进元表表头的三位要到下一次 sweep 才清，下一轮沿用它读到的模式。
    变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
    `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
    `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前三段断言；官方测试套件 `gc.lua` 的弱表一段
