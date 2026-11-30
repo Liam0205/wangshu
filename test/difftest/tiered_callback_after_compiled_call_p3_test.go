@@ -30,6 +30,14 @@ const callbackKernelEntries = 3
 // interpreted kernel the count is 0.
 const stackMoveKernelEntries = 2
 
+// reentryKernelEntries is how many times the run that warms up and then forces promotion
+// enters compiled code when the kernel of TestTiered_KernelEnteredAgainFromItsOwnHelper is
+// compiled: twice for the kernel's second and third call, and once for each of the twenty
+// inner calls that each of the three calls makes (the first call under force-all compiles
+// the kernel and still runs in the interpreter, but its inner calls enter the compiled
+// code). With an interpreted kernel the count is 0.
+const reentryKernelEntries = 62
+
 // TestTiered_CallbackAfterCalleeRunThroughRun is the kernel of issue #387 with a callee that
 // has no slot in the table compiled functions call each other through. The script first
 // compiles more functions than the table holds (8192), so the kernel and its callee, compiled

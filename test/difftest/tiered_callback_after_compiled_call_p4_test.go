@@ -15,3 +15,7 @@ const callbackKernelEntries = 0
 // fits there: measured on amd64, four kernels (index, newindex, global_read, global_write)
 // enter compiled code 0 times, method_lookup 4 times and the rest twice.
 const stackMoveKernelEntries = 0
+
+// reentryKernelEntries is 0 for P4, as stackMoveKernelEntries is: the kernels of
+// TestTiered_KernelEnteredAgainFromItsOwnHelper only have their results compared.
+const reentryKernelEntries = 0
