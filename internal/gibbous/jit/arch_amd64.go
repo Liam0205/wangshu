@@ -318,14 +318,6 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 		exitReasonOff, exitArg0Off, helperCode)
 }
 
-// archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte length of the amd64
-// Spike 1 popCallInfo skeleton (13).
-const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlinePopVoid0ArgSkeletonLen
-
-// archEncodedFrameInlineExitHelperRequestLen is the byte length of the amd64
-// Spike 1 exit-helper-request segment (24, per §9.20.9 (4) optimized form).
-const archEncodedFrameInlineExitHelperRequestLen = jitamd64.EncodedFrameInlineExitHelperRequestLen
-
 // archSupportsFrameInline returns true when this arch supports the live PJ5
 // Option B frame-build inlining path (per §9.20 Spike 1). It does on amd64 and
 // on arm64 (arch_arm64.go).

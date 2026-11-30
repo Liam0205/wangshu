@@ -431,7 +431,6 @@ const archEncodedHelperCallLen = jitarm64.EncodedHelperCallArm64Len
 // **Dependency closure** (C5/C6 already delivered):
 //   - archEmitSelfNodeHitNoRet: C5 real implementation replacing the panic placeholder
 //   - archEmitFrameInlineExitHelperRequest: C6 real implementation replacing the 0-byte placeholder
-//   - archEncodedFrameInlineExitHelperRequestLen: C6 from 0 → 36
 func archSupportsFrameInline() bool {
 	return true
 }
@@ -485,14 +484,3 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 	return jitarm64.EmitFrameInlineExitHelperRequestArm64(buf,
 		exitReasonOff, exitArg0Off, helperCode)
 }
-
-// archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte count of the arm64
-// Spike 1 popCallInfo skeleton (24 = CIDepthDec 16 + movz w0 #0 4 + ret 4,
-// following the F3-#3b §9.20.9 commit-5l missing-ret bug fix).
-const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitarm64.EncodedFrameInlinePopVoid0ArgSkeletonArm64Len
-
-// archEncodedFrameInlineExitHelperRequestLen is the byte count of the arm64
-// Spike 1 exit-helper-request segment (36, mirroring amd64's 24 bytes; arm64 is
-// 12 bytes larger due to fixed-length encoding + no register reuse). Following the
-// C6 jitarm64.EmitFrameInlineExitHelperRequestArm64 real implementation.
-const archEncodedFrameInlineExitHelperRequestLen = jitarm64.EncodedFrameInlineExitHelperRequestArm64Len
