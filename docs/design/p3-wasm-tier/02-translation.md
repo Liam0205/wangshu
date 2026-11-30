@@ -332,7 +332,8 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 - `$h_arith` 助手签名:`func(base int32, pc int32, op int32, rkb int32, rkc int32, dst int32) int32`,返回 0=OK / 1=ERR。Go 侧实现就是 execute.go 的 `doArithSlow` 复用——参数包含 op 让一个助手覆盖 ADD/SUB/MUL/DIV/MOD/POW 六个 opcode,代码量小且一致性强。
 - 助手的第三种返回值（实现里有，上面的示意代码没有画）：能调用元方法的助手（算术、取负、连接、表读写、全局变量读写、方法查找）和循环跳回处的检查点助手，在它执行期间值栈搬了位置时返回 2 而不是 0。
   `$base` 是线性内存里的字节地址，值栈搬到新的栈段之后它指向的是旧的栈段；Go 一侧在返回 2 之前把新的地址写进传递字，Wasm 一侧收到 2 时从传递字重新读 `$base`（`emitHelperStatus`）。
-  `$h_compare` 和 `$h_eq` 的返回值是打包的，用 bit2 表示同一件事。CALL 和 TFORLOOP 的助手把新的基址放在返回值里。来历见 [implementation-progress §19.2](./implementation-progress.md)。
+  `$h_compare` 和 `$h_eq` 的返回值是打包的，用 bit2 表示同一件事。会回收的三个助手（NEWTABLE、SETLIST、CLOSURE）也返回这个状态：回收执行的终结器同样能让值栈搬位置。
+  CALL 的助手和 TFORLOOP 的助手在继续循环时把新的基址放在返回值里；TFORLOOP 结束循环的返回值放不下地址，助手把基址写进传递字，退出分支从那里读。来历见 [implementation-progress §19.2、§19.3](./implementation-progress.md)。
 - 与解释器同构验证(execute.go 141-148 行 + doArith 410-438 行):
   - `value.IsNumber(b) && value.IsNumber(c)` 与 Wasm `i64.lt_u && i64.lt_u` 判定相同。
   - `setReg(... value.NumberValue(r))` ≡ Wasm 的 store + 显式 canonicalize。
@@ -875,6 +876,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 - TFORLOOP 经 imported 助手:它调用迭代器函数(execute.go 343-370 行 `callLuaFromHost(iter, [state, ctrl])`),涉及跨层调用(迭代器可能是 Lua closure / host 函数),全经助手回 Go 处理。跨层调用的具体形式归 [04-trampoline](./04-trampoline.md)(迭代器若是 gibbous 编译过的,助手内再 trampoline 进 Wasm)。
 - 助手返回三态:0=继续 / 1=ERR / 3=退出(首值 nil)。对应 execute.go 365-370 行:首值非 nil → `setReg(A+2, results[0])` 落到 back edge JMP;首值 nil → `ci.pc++` 跳过 back edge 退出循环。Wasm 侧用 status 区分两种控制流。
+- 实现里助手返回的是 i64：不小于 0 是继续循环，值就是这一帧新的寄存器基址（迭代器可能让值栈搬了位置）；-1 是出错；-2 是退出循环，这时新的基址在传递字里，退出分支从那里读 `$base`（[implementation-progress §19.2](./implementation-progress.md)）。
 - TFORLOOP 不带 IC(02 §1.2 注 3),是控制流指令。
 - 与解释器同构(execute.go 343-370 行):助手内完全复用,同构天然;控制流(继续/退出)经 status 映射到 Wasm 分支。
 
