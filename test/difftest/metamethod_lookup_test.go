@@ -163,6 +163,8 @@ GA = io.stdout`, lenKernelBody, true},
 		stringIndexSetup(`getmetatable("").__index = nil`, `setmetatable({}, {__index = "s"})`), methodKernelBody, false},
 	{"index_of_a_string_whose_index_is_a_function",
 		stringIndexSetup(`getmetatable("").__index = function(s, k) return 7 end`, `"s"`), indexKernelBody, false},
+	{"index_of_a_string_whose_index_is_a_string",
+		stringIndexSetup(`getmetatable("").__index = "other"`, `"s"`), indexKernelBody, false},
 	{"index_of_a_string_with_the_library_as_index", stringIndexSetup(``, `"s"`), indexKernelBody, false},
 	{"index_of_a_table_without_index", stringIndexSetup(``, `{}`), indexKernelBody, false},
 }
