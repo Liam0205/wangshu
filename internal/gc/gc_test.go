@@ -1,6 +1,7 @@
 package gc
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -659,20 +660,95 @@ func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 	}
 }
 
-// TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
-// array from one collection to the next, and gives it back when a collection used less
-// than a quarter of it. The collections here have no weak table at all, which is what
-// follows when a script drops a large cache: the array has to go then as well.
-func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
-	_, c := newTestVM(t)
-	c.unsettledKeys = make([]deadNode, 0, 8*minKeptUnsettledKeys)
-	c.Collect()
-	if cap(c.unsettledKeys) != 0 {
-		t.Errorf("an unused list of capacity %d kept capacity %d", 8*minKeptUnsettledKeys, cap(c.unsettledKeys))
+// weakTableWithUnsettledNodes makes the heap of a collection that records n nodes: one
+// weak-valued table, the only root besides its metatable, with n DEAD nodes of the kind the
+// collector leaves when it clears an entry, each under a string key nothing else holds.
+func weakTableWithUnsettledNodes(a *arena.Arena, c *Collector, name string, n uint32) arena.GCRef {
+	str := func(s string) value.Value { return value.MakeGC(value.TagString, c.Intern([]byte(s))) }
+	hsize := uint32(1)
+	for hsize < n {
+		hsize <<= 1
 	}
-	c.unsettledKeys = make([]deadNode, 0, minKeptUnsettledKeys)
+	meta := object.AllocTable(a, 0, 1)
+	c.LinkSweep(meta)
+	object.SetNode(a, meta, 0, str("__mode"), str("v"), -1)
+	cache := object.AllocTable(a, 0, hsize)
+	c.LinkSweep(cache)
+	object.SetTableMeta(a, cache, meta)
+	for i := uint32(0); i < n; i++ {
+		object.SetNode(a, cache, i, str(fmt.Sprintf("%s key %d that nothing holds", name, i)), value.True, -1)
+		object.ClearNodeValue(a, cache, i)
+	}
+	return cache
+}
+
+// TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
+// array from one collection to the next, and gives it back when the array holds more than
+// minKeptUnsettledKeys nodes and the collection used less than a quarter of it. The cases
+// stand on both sides of each of the two numbers. Those that record nothing have no weak
+// table at all, which is what follows when a script drops a large cache: the array has to
+// go then as well.
+func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
+	for _, tc := range []struct {
+		capacity int
+		used     uint32
+		kept     bool
+	}{
+		{8 * minKeptUnsettledKeys, 0, false},
+		{minKeptUnsettledKeys, 0, true},
+		{minKeptUnsettledKeys + 1, 0, false},
+		{4 * minKeptUnsettledKeys, minKeptUnsettledKeys, true},
+		{4 * minKeptUnsettledKeys, minKeptUnsettledKeys - 1, false},
+	} {
+		a, c := newTestVM(t)
+		if tc.used != 0 {
+			g := object.AllocTable(a, 1, 0)
+			c.LinkSweep(g)
+			cache := weakTableWithUnsettledNodes(a, c, "the", tc.used)
+			object.SetTableArrayAt(a, g, 0, value.MakeGC(value.TagTable, cache))
+			c.SetRoots(Roots{Globals: g})
+		}
+		c.unsettledKeys = make([]deadNode, 0, tc.capacity)
+		c.Collect()
+		want := 0
+		if tc.kept {
+			want = tc.capacity
+		}
+		if got := cap(c.unsettledKeys); got != want || len(c.unsettledKeys) != 0 {
+			t.Errorf("a list of capacity %d of which a collection used %d has length %d and capacity %d afterwards, want 0 and %d",
+				tc.capacity, tc.used, len(c.unsettledKeys), got, want)
+		}
+	}
+}
+
+// TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen: the nodes gone back to belong to
+// two tables, and each of them gets a new gen, not only the first.
+func TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen(t *testing.T) {
+	a, c := newTestVM(t)
+	g := object.AllocTable(a, 2, 0)
+	c.LinkSweep(g)
+	first := weakTableWithUnsettledNodes(a, c, "the first table's", 3)
+	second := weakTableWithUnsettledNodes(a, c, "the second table's", 2)
+	object.SetTableArrayAt(a, g, 0, value.MakeGC(value.TagTable, first))
+	object.SetTableArrayAt(a, g, 1, value.MakeGC(value.TagTable, second))
+	c.SetRoots(Roots{Globals: g})
+	gen1, gen2 := object.TableGen(a, first), object.TableGen(a, second)
+
 	c.Collect()
-	if cap(c.unsettledKeys) != minKeptUnsettledKeys {
-		t.Errorf("an unused list of the minimum capacity %d has capacity %d afterwards", minKeptUnsettledKeys, cap(c.unsettledKeys))
+
+	for _, tc := range []struct {
+		name  string
+		t     arena.GCRef
+		nodes uint32
+		gen   uint32
+	}{{"first", first, 3, gen1}, {"second", second, 2, gen2}} {
+		for i := uint32(0); i < tc.nodes; i++ {
+			if k := object.NodeKey(a, tc.t, i); k != object.DeadKey {
+				t.Errorf("node %d of the %s table still has the key %#x", i, tc.name, uint64(k))
+			}
+		}
+		if got := object.TableGen(a, tc.t); got != tc.gen+1 {
+			t.Errorf("the %s table lost keys and has gen %d, want %d", tc.name, got, tc.gen+1)
+		}
 	}
 }

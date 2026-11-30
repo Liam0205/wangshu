@@ -30,6 +30,8 @@ func TestWeak_StringsAreNotCleared(t *testing.T) {
 	for _, mode := range []string{"k", "v", "kv"} {
 		st, th := gcTestState(t)
 		weak := weakTableWithArray(st, th, mode, 2)
+		st.gc.Collect()
+		strings0 := st.gc.StringTableSize()
 		arrayVal := st.makeStringValue("string value in the array part, " + mode)
 		hashVal := st.makeStringValue("string value in the hash part, " + mode)
 		strKey := st.makeStringValue("string key, " + mode)
@@ -63,9 +65,11 @@ func TestWeak_StringsAreNotCleared(t *testing.T) {
 			if got := string(object.StringBytes(st.arena, value.GCRefOf(s.v))); got != s.want {
 				t.Errorf("mode %q: the string reads %q, want %q", mode, got, s.want)
 			}
-			if again := st.gc.Intern([]byte(s.want)); again != value.GCRefOf(s.v) {
-				t.Errorf("mode %q: %q was collected and interned again", mode, s.want)
-			}
+		}
+		// The entries staying does not show that the strings did: a freed string keeps its
+		// bytes, and interning it again returns the block just freed.
+		if got := st.gc.StringTableSize(); got != strings0+3 {
+			t.Errorf("mode %q: %d strings are interned after the collections, want the %d from before and these three", mode, got, strings0)
 		}
 		weakVal, weakKey := mode != "k", mode != "v"
 		if v := st.rawGet(weak, value.NumberValue(2)); (v == value.Nil) != weakVal {
