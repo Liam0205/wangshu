@@ -13,7 +13,7 @@ import (
 // executed, each assigns its captured variable to register 0, the kernel's first parameter
 // (unless that variable is register 0 itself).
 //
-// Twenty-five kernels came out wrong before the fix. In nineteen of them the instruction after
+// Twenty-six kernels came out wrong before the fix. In nineteen of them the instruction after
 // the last pseudo-instruction is a jump target, so the pseudo-instructions are the last words
 // of a basic block, and a translator that takes the last word of a block for its last
 // instruction executes it: the closure goes to a local as the last statement of the last
@@ -23,15 +23,17 @@ import (
 // branch ends: it is chained on to a JMP the next statement emits, and lands where it is when
 // anything else is emitted or a loop takes its label. The short-circuit jumps of an "and" /
 // "or" whose value goes to a register are not pending: exp2reg patches them to the position
-// right after the last operand's code, whatever is emitted next. In the other six, marked
-// afterLoadBool, a block starts with the pseudo-instruction instead; they say how.
+// right after the last operand's code, whatever is emitted next. In the other seven, marked
+// afterLoadBool, a block starts with the pseudo-instruction instead; they say how. In one of
+// the seven the pseudo-instructions are the last words of their block as well.
 //
 // The remaining kernels are controls that were right all along. In sixteen neither holds: the
 // block goes on after the pseudo-instructions, or the closure has none. In two the block that
 // ends in the pseudo-instructions never runs. In three the executed word copies register 0 to
 // itself; one of those is marked afterLoadBool too.
 //
-// Every kernel returns its first parameter, read after the closure was made, and the closure.
+// Every kernel reads its first parameter after the closure was made and returns it (the
+// generic-for kernel returns what comparing it gives), together with the closure.
 // It does not call the closure, and returns a fixed number of values: a call in the last
 // position of a return list takes all results, and P3 does not compile a function with one.
 var tieredClosureBlockEndCases = []struct {
@@ -459,6 +461,19 @@ function K382(a, b)
   local done = false
   local function f() return a end
   return a, done, f
+end`, `10, 20`, true},
+	// Both at once: the LOADBOOL comes right before the CLOSURE, and the pseudo-instructions are
+	// the last words before a jump target. The block that starts with the first
+	// pseudo-instruction runs up to the jump target, so every word is executed, as after any
+	// LOADBOOL, and the first parameter captured last does not save it.
+	{"after_an_assignment_of_true_at_the_end_of_an_if_branch_the_first_parameter_last", `
+function K382(a, b)
+  local x, f
+  if b > 0 then
+    x = true
+    f = function() return b + a end
+  end
+  return a, x, f
 end`, `10, 20`, true},
 	// Nothing is captured, so the block ends in the CLOSURE itself, an instruction like any
 	// other.
