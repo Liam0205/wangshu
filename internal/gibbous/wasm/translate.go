@@ -154,10 +154,10 @@ func (c *Compiler) emitBlockBody(em *emitter, proto *bytecode.Proto, cfg *cfg, p
 		// The block ends in the pseudo-instructions of a CLOSURE: the
 		// instruction after them is a jump target (the closure is made at the
 		// end of an if branch, right before a FORLOOP, as the last operand of
-		// an "or" whose test jumps over it). Those words are data that the CLOSURE's helper has read; the
-		// word at lastPC is a MOVE or GETUPVAL with A = 0 and must not be
-		// emitted as one (issue #382). The block has no terminator of its own
-		// and falls through.
+		// an "or" whose test jumps over it). Those words are data that the
+		// CLOSURE's helper has read; the word at lastPC is a MOVE or GETUPVAL
+		// with A = 0 and must not be emitted as one (issue #382). The block has
+		// no terminator of its own and falls through.
 		return c.emitFallthrough(em, cfg, plan, stack, bb, "CLOSURE")
 	}
 
