@@ -318,11 +318,6 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 		exitReasonOff, exitArg0Off, helperCode)
 }
 
-// archEncodedFrameInlineBuildVoid0ArgSkeletonLen is the byte length of the amd64
-// Spike 1 enterLuaFrame skeleton that archEmitFrameInlineBuildVoid0ArgSkeleton
-// emits (130 for the Absolute variant, = the original 120 + 10).
-const archEncodedFrameInlineBuildVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonAbsoluteLen
-
 // archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte length of the amd64
 // Spike 1 popCallInfo skeleton (10).
 const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlinePopVoid0ArgSkeletonLen

@@ -486,11 +486,6 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 		exitReasonOff, exitArg0Off, helperCode)
 }
 
-// archEncodedFrameInlineBuildVoid0ArgSkeletonLen is the byte count of the arm64
-// Spike 1 enterLuaFrame skeleton (172 bytes for the Absolute version, = the
-// original 164 + 8 extra bytes for the Absolute load).
-const archEncodedFrameInlineBuildVoid0ArgSkeletonLen = jitarm64.EncodedFrameInlineBuildVoid0ArgSkeletonAbsoluteArm64Len
-
 // archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte count of the arm64
 // Spike 1 popCallInfo skeleton (24 = CIDepthDec 16 + movz w0 #0 4 + ret 4,
 // following the F3-#3b §9.20.9 commit-5l missing-ret bug fix).
