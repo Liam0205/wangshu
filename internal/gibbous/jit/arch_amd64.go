@@ -331,7 +331,7 @@ const archEncodedFrameInlineExitHelperRequestLen = jitamd64.EncodedFrameInlineEx
 // on arm64 (arch_arm64.go).
 //
 // The byte-level templates (BuildVoid0ArgSkeleton 130B + ExitHelperRequest 24B +
-// PopVoid0ArgSkeleton 10B + LoadClosureGCRef 20B + WriteCIWord 14B +
+// PopVoid0ArgSkeleton 13B + LoadClosureGCRef 20B + WriteCIWord 14B +
 // CIDepth++/-- 10B) are emitted by Compile's useFrameInline branch; at run time
 // the segment leaves with an ExitInlineHelper request, runFrameInlineDispatcher
 // hands it to crescent.ExecuteCalleeFromInlineFrame, which takes the segment's
