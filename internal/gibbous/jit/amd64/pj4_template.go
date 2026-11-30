@@ -1475,14 +1475,11 @@ const EncodedFrameInlineWriteCIWordFromRcxLen = 4
 // Byte sequence (13 bytes): CIDepthDec 10 bytes (`mov rax, [r15+ciDepthOff]; dec
 // qword ptr [rax]`) + xor eax, eax 2 bytes (31 c0) + ret 1 byte (c3).
 //
-// **rax segment return value**: CIDepthDec does not set rax explicitly; it
-// inherits the value of the last mov (the ciDepthAddr field value, i.e. the host
-// addr of the ciDepth mirror word, a nonzero large integer). But the trampoline
-// checks raxResume==ExitInlineHelper(3) — rax will not collide with 3 (because
-// ciDepthAddr is a large address), so the trampoline takes the regular
-// stack-unwind exit and its behavior is unchanged. runFrameInlineDispatcher
-// fails when raxResume!=0, so since commit-5l the PopVoid0Arg segment tail emits
-// `xor eax, eax` to explicitly clear rax = 0 (ExitNormal).
+// **rax segment return value**: CIDepthDec leaves in rax what its mov loaded
+// (the address of the ciDepth mirror word, a nonzero value). The trampoline
+// hands rax back to Go as it is, and runFrameInlineDispatcher takes anything
+// but 0 from the resume entry for a failure, so the tail clears it with
+// `xor eax, eax`: rax = 0 (ExitNormal).
 func EmitFrameInlinePopVoid0ArgSkeleton(buf []byte, ciDepthAddrOffset int32) []byte {
 	buf = EmitFrameInlineCIDepthDec(buf, ciDepthAddrOffset)
 	// segment tail emit xor eax, eax (2 bytes: 31 c0) = rax = 0 = ExitNormal,
