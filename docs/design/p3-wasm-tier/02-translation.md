@@ -410,33 +410,18 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 #### 3.2.5 LEN A B —— `R(A) := #R(B)`
 
 ```wat
-;; LEN A B —— string len / table border / 其他类型查 __len,没有才报错
-(local.set $vb (i64.load offset=8*B (local.get $base)))
-;; tag = (vb >> 47) & 0xF —— NaN-box tag 提取(01 §3.1)
-(local.set $vt (i32.and
-                 (i32.wrap_i64 (i64.shr_u (local.get $vb) (i64.const 47)))
-                 (i32.const 0xF)))
-(block $done
-  ;; case TagString
-  (if (i32.eq (local.get $vt) (i32.const TagStringID))
-    (then
-      (local.set $r (f64.convert_i32_u (call $h_string_len (local.get $vb))))
-      (i64.store offset=8*A (local.get $base) (i64.reinterpret_f64 (local.get $r)))
-      (br $done)))
-  ;; case TagTable
-  (if (i32.eq (local.get $vt) (i32.const TagTableID))
-    (then
-      (local.set $r (f64.convert_i32_u (call $h_table_border (local.get $vb))))
-      (i64.store offset=8*A (local.get $base) (i64.reinterpret_f64 (local.get $r)))
-      (br $done)))
-  ;; default:查 __len,有就调用,没有才报错(实现里整条指令都交给 h_len)
-  (local.set $st (call $h_err_len (local.get $base) (i32.const PC) (i32.const B)))
-  (br $err))
+;; LEN A B —— 整条指令交给 h_len:string len / table border / 其他类型查 __len,没有才报错
+(local.set $st (call $h_len
+                      (local.get $base)
+                      (i32.const PC)
+                      (i32.const B)
+                      (i32.const A)))
+(br_if $err (i32.eq (local.get $st) (i32.const 1)))
 ```
 
-- LEN 不带 IC(02 §1.2 注 2),三分支按 NaN-box tag 直接拣选。
-- 与解释器同构(execute.go 的 LEN 一段):TagString → `object.StringLen`、TagTable → `st.rawBorder`、default → 查 `__len`,有就以 `(操作数, nil)` 调用,没有才报错([P1 07 §7](../p1-interpreter/07-metatables-metamethods.md))。Wasm 侧三个 case 通过助手回 Go 完成具体计算,helper 实现直接复用 execute.go 中同样的代码。
-- **为什么 string_len / table_border 走助手而不内联**:string 长度需要读 arena 内的 string header(`StringLen` 实现细节),table border 需要在 array 段做二分查找——这两个的 Wasm 内联翻译过于复杂(且边角较多),走助手更稳。spike 验证 helper 跨层 < 50ns 后基本无收益空间。
+- LEN 不带 IC(02 §1.2 注 2);按类型分的三种情况都在助手里,Wasm 侧不分支。
+- 与解释器同构(execute.go 的 LEN 一段):TagString → `object.StringLen`、TagTable → `st.rawBorder`、default → 查 `__len`,有就以 `(操作数, nil)` 调用,没有才报错([P1 07 §7](../p1-interpreter/07-metatables-metamethods.md))。助手是 gibbous_host.go 的 `Len`,三支的写法与解释器相同,结果由助手写进 R(A)。
+- **为什么不内联**:string 长度需要读 arena 内的 string header(`StringLen` 实现细节),table border 需要在 array 段做二分查找——这两个的 Wasm 内联翻译过于复杂(且边角较多),走助手更稳。spike 验证 helper 跨层 < 50ns 后基本无收益空间。
 
 #### 3.2.6 CONCAT A B C —— `R(A) := R(B) .. ... .. R(C)`(右结合)
 
@@ -1027,7 +1012,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 | 12-17 | ADD/SUB/MUL/DIV/MOD/POW | 双 number 快路径 + NaN 规范化 | f64 算术 | `$h_arith`(op 分流) | §3.2.1/§3.2.2 |
 | 18 | UNM | f64.neg 快路径 | f64.neg | `$h_unm` | §3.2.3 |
 | 19 | NOT | 直线真值取反 | Truthy 双比较 | — | §3.2.4 |
-| 20 | LEN | tag 分支 + 助手计算 | tag 拣选 | `$h_string_len`/`$h_table_border`/`$h_err_len` | §3.2.5 |
+| 20 | LEN | 经助手 | — | `$h_len` | §3.2.5 |
 | 21 | CONCAT | 经助手 | — | `$h_concat` | §3.2.6 |
 | 22 | JMP | 静态 br(back edge safepoint) | — | `$h_safepoint`(back edge) | §3.1.7 |
 | 23 | EQ | 双 number f64.eq + raw eq | f64.eq / i64.eq | `$h_eq`(__eq) | §3.3.3 |
@@ -1048,8 +1033,8 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 **翻译形式分三类**:
 - **直线内联**(MOVE/LOADK/LOADBOOL/LOADNIL/NOT/TEST/TESTSET/JMP):无慢路径,纯 Wasm 指令展开,最大常数因子优势。
-- **快慢分叉**(ADD 系列/UNM/EQ/LT/LE/GETTABLE/SETTABLE/GETGLOBAL/SETGLOBAL/SELF/LEN):快路径内联(语义分发非投机),慢路径经助手回 Go。
-- **全经助手**(GETUPVAL/SETUPVAL/NEWTABLE/CONCAT/CALL/TAILCALL/RETURN/FORPREP/TFORLOOP/SETLIST/CLOSE/CLOSURE):涉及分配/跨层调用/复杂状态,内联收益低或复杂度过高,全交助手。
+- **快慢分叉**(ADD 系列/UNM/EQ/LT/LE/GETTABLE/SETTABLE/GETGLOBAL/SETGLOBAL/SELF):快路径内联(语义分发非投机),慢路径经助手回 Go。
+- **全经助手**(GETUPVAL/SETUPVAL/NEWTABLE/LEN/CONCAT/CALL/TAILCALL/RETURN/FORPREP/TFORLOOP/SETLIST/CLOSE/CLOSURE):涉及分配/跨层调用/复杂状态,内联收益低或复杂度过高,全交助手。
 
 > **设计一致性**:所有「快慢分叉」的快路径判定都是**语义分发非投机 guard**(承 ../p3-wasm-tier §3.1)——与解释器快路径的判定相同,失败走慢路径助手得到正确结果,零 deopt。这是 §8 不变式 1 的统一执行原则,跨所有 opcode 一致。
 
