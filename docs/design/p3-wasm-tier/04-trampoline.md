@@ -687,13 +687,13 @@ helper 在 Wasm module 里声明为 imported 函数,在 Go 侧注册为 host mod
 
 ```wat
 ;; Wasm module 侧:声明 imported 助手(WAT 风格)
-(import "wangshu" "h_call"      (func $h_call      (param i32 i32) (result i32)))  ;; callBase, pc → status
-(import "wangshu" "h_arith"     (func $h_arith     (param i32 i32 i32) (result i32)))  ;; op, base, pc → status
-(import "wangshu" "h_gettable"  (func $h_gettable  (param i32 i32 i32) (result i32)))  ;; mode, base, pc → status
-(import "wangshu" "h_safepoint" (func $h_safepoint (param i32) (result i32)))  ;; pc → status
-(import "wangshu" "h_alloc"     (func $h_alloc     (param i32 i32 i32) (result i32)))  ;; kind, base, pc → status
-(import "wangshu" "h_raise"     (func $h_raise     (param i32 i32) (result i32)))  ;; errKind, pc → status(恒 1)
-(import "wangshu" "h_concat"    (func $h_concat    (param i32 i32 i32) (result i32)))  ;; a, b_count, pc → status
+(import "host" "h_call"      (func $h_call      (param i32 i32) (result i32)))  ;; callBase, pc → status
+(import "host" "h_arith"     (func $h_arith     (param i32 i32 i32) (result i32)))  ;; op, base, pc → status
+(import "host" "h_gettable"  (func $h_gettable  (param i32 i32 i32) (result i32)))  ;; mode, base, pc → status
+(import "host" "h_safepoint" (func $h_safepoint (param i32) (result i32)))  ;; pc → status
+(import "host" "h_alloc"     (func $h_alloc     (param i32 i32 i32) (result i32)))  ;; kind, base, pc → status
+(import "host" "h_raise"     (func $h_raise     (param i32 i32) (result i32)))  ;; errKind, pc → status(恒 1)
+(import "host" "h_concat"    (func $h_concat    (param i32 i32 i32) (result i32)))  ;; a, b_count, pc → status
 ```
 
 ```go
@@ -701,7 +701,7 @@ helper 在 Wasm module 里声明为 imported 函数,在 Go 侧注册为 host mod
 //
 // 每 State 一份 host module(因为 helper callback 闭包捕获了 *State,§6.3 多 State 各一份)。
 func (t *Trampoline) buildHostModule(ctx context.Context, rt wazero.Runtime, st *State) (api.Module, error) {
-    return rt.NewHostModuleBuilder("wangshu").
+    return rt.NewHostModuleBuilder("host").
         // h_call:三向分派(§3.2)
         NewFunctionBuilder().WithFunc(func(ctx context.Context, callBase, pc uint32) uint32 {
             return t.hCall(ctx, st, callBase, pc)
