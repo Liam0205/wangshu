@@ -485,10 +485,11 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 // lua5.1 then looks for __eq (luaV_equalval). A constant operand is
 // never one of those, so only the register-register form carries the
 // extra check: when both operands are tables, or both userdata, and
-// the first one has a metatable, the compare leaves through
-// emitCompareExitTail and host.Compare decides. The first operand
-// having no metatable settles it inline (get_compTM gives up there),
-// so identity tests on plain tables stay in the segment.
+// each has a metatable, the compare leaves through emitCompareExitTail
+// and host.Compare decides. Either operand having no metatable settles
+// it inline (get_compTM gives up on the first one's, and on a second
+// one that is not the same metatable and is missing), so identity tests
+// against plain tables stay in the segment.
 //
 // Two IEEE exceptions break the raw-bit rule for numbers (issue #103):
 //
@@ -621,7 +622,7 @@ func inlineRawEq(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip in
 // emitEqMetamethodCheck finishes the differing-bits path of a
 // register-register EQ. RAX holds R(B); the operands are known not to
 // be raw-equal. It jumps to condFalse unless both operands are tables,
-// or both userdata, and R(B) has a metatable; in that case it emits the
+// or both userdata, and each has a metatable; in that case it emits the
 // HelperCompareSlow exit tail, whose host.Compare looks __eq up and
 // calls it.
 //
@@ -639,6 +640,11 @@ func inlineRawEq(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip in
 //	add rax, [r15 + arenaBaseOff]  ; rax = address of R(B)'s object
 //	test dword [rax], objectHasMetaHeaderBit
 //	jz  condFalse                  ; no metatable, so no __eq
+//	mov rcx, [rbx + C*8]
+//	and rcx, rdx
+//	add rcx, [r15 + arenaBaseOff]  ; rcx = address of R(C)'s object
+//	test dword [rcx], objectHasMetaHeaderBit
+//	jz  condFalse                  ; no second metatable to hold the same __eq
 //	<exit tail>
 func emitEqMetamethodCheck(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip, condFalse int) {
 	jccToCondFalse := func(cc byte) {
@@ -669,6 +675,22 @@ func emitEqMetamethodCheck(cb *codeBuf, pc int32, a uint8, b, c int, succExec, s
 	}
 	// test dword [rax], objectHasMetaHeaderBit  (F7 00 imm32)
 	cb.emit([]byte{0xF7, 0x00,
+		byte(objectHasMetaHeaderBit & 0xFF), byte(objectHasMetaHeaderBit >> 8 & 0xFF),
+		byte(objectHasMetaHeaderBit >> 16 & 0xFF), byte(objectHasMetaHeaderBit >> 24 & 0xFF)})
+	jccToCondFalse(0x84) // jz
+	{
+		// mov rcx, [rbx + C*8]  (48 8B 8B disp32)
+		disp := int32(c) * 8
+		cb.emit([]byte{0x48, 0x8B, 0x8B,
+			byte(disp), byte(disp >> 8), byte(disp >> 16), byte(disp >> 24)})
+		cb.emit([]byte{0x48, 0x21, 0xD1}) // and rcx, rdx
+		// add rcx, [r15 + arenaBaseOff]  (49 03 8F disp32)
+		off := int32(jit.JITContextArenaBaseOffset)
+		cb.emit([]byte{0x49, 0x03, 0x8F,
+			byte(uint32(off)), byte(uint32(off) >> 8), byte(uint32(off) >> 16), byte(uint32(off) >> 24)})
+	}
+	// test dword [rcx], objectHasMetaHeaderBit  (F7 01 imm32)
+	cb.emit([]byte{0xF7, 0x01,
 		byte(objectHasMetaHeaderBit & 0xFF), byte(objectHasMetaHeaderBit >> 8 & 0xFF),
 		byte(objectHasMetaHeaderBit >> 16 & 0xFF), byte(objectHasMetaHeaderBit >> 24 & 0xFF)})
 	jccToCondFalse(0x84) // jz

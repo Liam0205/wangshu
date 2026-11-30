@@ -1488,7 +1488,7 @@ func inlineRawEqArm64(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSk
 // emitEqMetamethodCheckArm64 finishes the differing-bits path of a
 // register-register EQ (mirror of amd64's emitEqMetamethodCheck). X0
 // and X1 hold R(B) and R(C), known not to be raw-equal. It branches to
-// condFalse unless both are tables, or both userdata, and R(B) has a
+// condFalse unless both are tables, or both userdata, and each has a
 // metatable; in that case it emits the HelperCompareSlow exit tail,
 // whose host.Compare looks __eq up and calls it.
 //
@@ -1510,6 +1510,14 @@ func inlineRawEqArm64(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSk
 //	movz w10, objectHasMetaHeaderBit
 //	and  x4, x4, x10
 //	cbz  x4, condFalse        ; no metatable, so no __eq
+//	mov  x10, payloadMask
+//	and  x1, x1, x10
+//	ldr  x10, [x27 + arenaBaseOff]
+//	add  x1, x1, x10          ; x1 = address of R(C)'s object
+//	ldr  w4, [x1]
+//	movz w10, objectHasMetaHeaderBit
+//	and  x4, x4, x10
+//	cbz  x4, condFalse        ; no second metatable to hold the same __eq
 //	<exit tail>
 func emitEqMetamethodCheckArm64(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip, condFalse int) {
 	toCondFalse := func(insn []byte) {
@@ -1533,6 +1541,15 @@ func emitEqMetamethodCheckArm64(cb *codeBuf, pc int32, a uint8, b, c int, succEx
 		uint16(jit.JITContextArenaBaseOffset)))
 	cb.emit(jitarm64.EmitAddXdXnXm(nil, 0, 0, 10))
 	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 4, 0, 0))
+	cb.emit(jitarm64.EmitMovzWdImm16(nil, 10, objectHasMetaHeaderBit))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 4, 4, 10))
+	toCondFalse(jitarm64.EmitCbzX(nil, 4, 0))
+	cb.emit(jitarm64.EmitMovXdImm64(nil, 10, arm64PayloadMask))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 1, 1, 10))
+	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 10, regX27,
+		uint16(jit.JITContextArenaBaseOffset)))
+	cb.emit(jitarm64.EmitAddXdXnXm(nil, 1, 1, 10))
+	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 4, 1, 0))
 	cb.emit(jitarm64.EmitMovzWdImm16(nil, 10, objectHasMetaHeaderBit))
 	cb.emit(jitarm64.EmitAndXdXnXm(nil, 4, 4, 10))
 	toCondFalse(jitarm64.EmitCbzX(nil, 4, 0))

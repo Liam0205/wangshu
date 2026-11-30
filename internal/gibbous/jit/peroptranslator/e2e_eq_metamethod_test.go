@@ -22,7 +22,7 @@ const eqKernelRounds = 200
 // eqOperandCases set the globals A and B. want is how many of the kernel's
 // comparisons are true, and leaves says whether a comparison has to leave the
 // segment for host.Compare: it does when both operands are tables, or both
-// userdata, they are not the same object, and the first one has a metatable.
+// userdata, they are not the same object, and each has a metatable.
 var eqOperandCases = []struct {
 	name, setup string
 	want        int
@@ -44,7 +44,7 @@ var eqOperandCases = []struct {
 	{"only_the_second_table_has_a_metatable",
 		`A, B = {}, setmetatable({}, {__eq = function() return true end})`, 0, false},
 	{"only_the_first_table_has_a_metatable",
-		`A, B = setmetatable({}, {__eq = function() return true end}), {}`, 0, true},
+		`A, B = setmetatable({}, {__eq = function() return true end}), {}`, 0, false},
 	{"two_tables_sharing_a_metatable_with_eq",
 		`local mt = {__eq = function() return true end}
 A, B = setmetatable({}, mt), setmetatable({}, mt)`, eqKernelRounds, true},
