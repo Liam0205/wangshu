@@ -56,9 +56,9 @@ func TestBooleanLiteralOperandIsTested(t *testing.T) {
 
 // TestSetListBatchWordIsLeftAlone is about the word that follows a SETLIST whose batch number
 // does not fit C. It is not an instruction, and with batch 539 its low six bits read as
-// TESTSET. Patching a jump looks at the word before the jump for a TESTSET to rewrite, so a
-// jump emitted right after such a constructor must not be one that gets patched that way:
-// `false and 1` after the constructor emits none.
+// TESTSET. Patching a jump looks at the word before the jump for a TESTSET to rewrite. The
+// jump of an and / or on a boolean literal follows the test of the literal, so one written
+// right after such a constructor leaves the batch word as it is.
 func TestSetListBatchWordIsLeftAlone(t *testing.T) {
 	const batch = 539
 	if bytecode.OpCode(batch&0x3f) != bytecode.TESTSET {
