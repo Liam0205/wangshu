@@ -319,7 +319,7 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 }
 
 // archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte length of the amd64
-// Spike 1 popCallInfo skeleton (10).
+// Spike 1 popCallInfo skeleton (13).
 const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlinePopVoid0ArgSkeletonLen
 
 // archEncodedFrameInlineExitHelperRequestLen is the byte length of the amd64

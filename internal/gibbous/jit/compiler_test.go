@@ -368,8 +368,8 @@ func (m *mockP4Host) CISegBaseHostAddr() uintptr { return 0 }
 func (m *mockP4Host) TopHostAddr() uintptr { return 0 }
 
 // ExecuteCalleeFromInlineFrame mock stub (per §9.20.9 commit-2 + commit-5l/5p/5q signature fix).
-// Unit-test paths never reach it (archSupportsFrameInline=false blocks the real
-// call), so it returns 0=OK as a fallback.
+// The protos these unit tests compile do not take the frame-inline template,
+// so nothing calls it; it returns 0=OK.
 func (m *mockP4Host) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nresults int32) int32 {
 	_ = base
 	_ = callA
