@@ -3190,6 +3190,8 @@ return u4(32, 1, 2, 3)
   升层代码往段外写五个字，写坏的是 arena 里排在段后面的对象。[#384](https://github.com/Liam0205/wangshu/issues/384) 里的脚本（`S` 调方法、方法再调 `S`，每层两个帧）
   递归 33 层时在 amd64 和 linux/arm64 上都报 `wangshu: internal VM panic: runtime error: index out of range [41996] with length 8192`（下标是被写坏的表里读出来的数，取决于 State 上已有的对象，换一个宿主程序会是别的数），官方 Lua、默认构建和 P3 返回 `0 3`。
   递归 32 层时越界已经发生，结果在这段脚本里碰巧还是对的。这是审查 §31 的修复时发现的存量问题，修改前的 master 上就有。
+  表现不只是内部 panic，要看段后面排着的是什么对象。方法是带 `__call` 的表、用一个 Lua 函数逐层垫帧再调用走模板的函数时，垫到 61 层越界写把这张表的元表字段写掉了，
+  脚本得到的是一条普通的 Lua 错误 `attempt to call method 'm' (a table value)`，之后 `getmetatable` 对这张表返回 nil；独立审查的另一段同类脚本在越界之后不再返回（不分配内存，停在哪里没有查）。
 - **原因**：模板在请求宿主执行被调函数之前写 `CI[ciDepth]`、把帧深度加一，写之前不比较段的容量（两个架构都是）。段的初始容量是 64 帧（`initialCISlots`）。
   Go 一侧压帧的 `enterLuaFrame` 原来在 `depth >= ciCap` 时才扩容，也就是只保证它自己要写的那一格在段内；正在执行的帧上面那一格不一定存在。
 - **修法**：`enterLuaFrame` 改成始终在新帧上面再留出一帧（`depth >= ciCap-1` 时扩容到至少 `depth + 2` 帧）。任何一个帧执行时 `ciDepth < ciCap` 都成立，
