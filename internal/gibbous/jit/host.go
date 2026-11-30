@@ -206,7 +206,8 @@ type P4HostState interface {
 
 	// Compare handles the EQ/LT/LE comparison helper (same signature as
 	// gibbous_host.go::Compare, replicates the interpreter's EQ/LT/LE
-	// cases via doCompare: string comparison / __lt/__le metamethods).
+	// cases via doCompare: string comparison, __lt / __le, and the __eq
+	// lookup and call for two tables or two userdata).
 	//
 	// Params: base/pc as in Arith; op = bytecode.OpCode (EQ=23/LT=24/LE=25);
 	// b/c = RK register / constant index (B/C fields passed through).
@@ -215,9 +216,11 @@ type P4HostState interface {
 	// bit1=error flag (2=ERR pending, picked up and bubbled by
 	// enterGibbous).
 	//
-	// Use case: the P4 EQ/LT/LE + JMP + LOADBOOL×2 + RETURN folded form
+	// Use cases: the P4 EQ/LT/LE + JMP + LOADBOOL×2 + RETURN folded form
 	// (`function(x) return x == 1 end` kind — folded into a BoolValue
-	// written directly to R(A) via packed bit0 vs cmpA).
+	// written directly to R(A) via packed bit0 vs cmpA), and the
+	// HelperCompareSlow exit of the native translator: LT/LE on operands
+	// that are not numbers, EQ on two objects that may have an __eq.
 	Compare(base int32, pc int32, op int32, b int32, c int32) int32
 
 	// ForPrep handles the FORPREP A sBx helper (same signature as
