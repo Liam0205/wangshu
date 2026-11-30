@@ -47,3 +47,59 @@ out[5] = SHOW406(K406(false, "s"))
 return table.concat(out, " | ")`
 	checkWarmThenForced(t, findOracle(), warm, run)
 }
+
+// TestTiered_BooleanLiteralCondition runs loops and an if whose whole condition is the literal
+// false (#406) in kernels a tier compiles, the four ways TestTiered_ClearWhileTraversing does.
+// The frontend loads and tests the literal, so the loop of `repeat ... until false` is closed
+// by a LOADBOOL, a TEST of the register it wrote and the JMP back, and it is left by break or
+// by return only.
+func TestTiered_BooleanLiteralCondition(t *testing.T) {
+	const warm = `
+function KUNTIL406(n)
+  local i, s = 0, 0
+  repeat
+    i = i + 1
+    s = s + i
+    if i >= n then break end
+  until false
+  return i, s
+end
+function KRET406(n)
+  local i = 0
+  repeat
+    i = i + 2
+    if i > n then return i end
+  until false
+end
+function KDEAD406(a, n)
+  local x = 0
+  while false do x = x + 100 end
+  for i = 1, n do
+    if false then
+      x = x + 1000
+    elseif a then
+      x = x + i
+    else
+      x = x - i
+    end
+  end
+  return x
+end
+for i = 1, 4 do KUNTIL406(i) KRET406(i) KDEAD406(i, i) end`
+	const run = `
+local out = {}
+local function put(...)
+  local parts = {}
+  for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+  out[#out + 1] = table.concat(parts, " ")
+end
+put(KUNTIL406(1))
+put(KUNTIL406(300))
+put(KRET406(0))
+put(KRET406(301))
+put(KDEAD406(true, 40))
+put(KDEAD406(nil, 40))
+put(KDEAD406(false, 0))
+return table.concat(out, " | ")`
+	checkWarmThenForced(t, findOracle(), warm, run)
+}
