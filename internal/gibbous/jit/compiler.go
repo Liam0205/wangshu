@@ -5352,7 +5352,7 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 	//      The segment has no capacity check: CallInfo[depth] exists because
 	//      crescent's enterLuaFrame keeps one free frame above the running
 	//      one (issue #384)
-	//   3. the ExitHelperRequest segment (amd64 24B / arm64 36B, 0 placeholder):
+	//   3. the ExitHelperRequest segment (amd64 24B / arm64 36B):
 	//      writes jitCtx.exitReasonCode=ExitInlineHelper +
 	//      jitCtx.exitArg0=HelperRunCallee + mov rax,ExitInlineHelper + ret —
 	//      exits the mmap segment back through the trampoline to Run, which
