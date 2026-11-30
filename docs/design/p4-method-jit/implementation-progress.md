@@ -3068,7 +3068,10 @@ local function fib2(n, a) if n < 2 then return n end return fib2(n - 1, a) + fib
 那多出来的 1% 在把 `internal/crescent/host.go`、`internal/gc/collector.go`、`internal/gc/sweep.go` 三个文件一起换回之后消失，这三个文件的代码不在这两段脚本的热路径上（脚本几乎全在升层代码里执行）；
 同一个测量程序挪到另一个目录的包里构建，只换回发射代码就与修改前相同。再下一轮独立审查把它自己的测量程序放在根包里构建（各 6 个排列），没有重现这 1%：
 只换回发射代码，`fib2(32, 1)`、`f3(33, 1, 2)`、递归 150 层三段都回到修改前（范围重叠），修改后分别慢 2.4%、1.8%、3.3%。
-所以这多出来的 1% 只在那一轮审查的那一个测量程序上量到过，跟着那个程序连同它所在的包走，不是「在根包里构建」本身带来的；「把发射代码换回就消失」在另外两个测量程序上都成立。
+第三个放在根包里构建的测量程序（又一轮独立审查，各 4 个排列，每个排列量两遍取平均）重现了它：只换回发射代码，`fib2(32, 1)` 是 44.91 / 44.94 / 45.01 对 45.48 / 45.53 / 45.61 ms（慢 1.3%，范围分开），
+五个参数的二叉递归 `f5(32, 1, 2, 3, 4)` 是 47.28 / 47.31 / 47.42 对 48.10 / 48.12 / 48.29 ms（慢 1.7%，范围分开）；再把那三个文件一起换回，两段都回到修改前（44.90 / 44.93 / 45.00、47.27 / 47.33 / 47.40 ms）；修改后分别慢 3.5%、2.4%。
+所以三个放在根包里构建的测量程序里有两个量到这多出来的 1% 多，一个没有；`test/api` 包里构建的程序没有量到。它跟着测量程序和它所在的包走，「把发射代码换回就消失」只在其中一部分程序上成立。
+这一轮审查还看到一个没有验证因果的现象：在它的程序里，修改后和只换回发射代码的两个构建，`.data` 段比修改前和四个文件一起换回的两个构建大 0x40 字节，bss 里的符号整体后移 0x40（例如段间直接调用每次加一的计数器 `peroptranslator.SegToSegHitCount`），函数排列的种子换了这些地址不变。是不是数据的位置造成的没有查。
 
 「代价来自多出来的 12 字节、不是检查」只对上面变慢的六段成立。换成四个参数的二叉递归（三个版本各 6 个排列，每个排列量两轮，同一轮里交替量；`fib2` 是同一次测量里的对照）：
 ```lua
@@ -3100,8 +3103,14 @@ return u4(32, 1, 2, 3)
 
 - 回收器的清扫阶段释放宿主闭包时回调 `State.releaseHostFn`，现在把闭包的引用一起传过去。这个闭包的宿主函数带内建函数标记时，
   调 `Bridge.ForgetHostCallee`，它对每一份编译产物调 `ForgetHostCallee`（可选接口 `bridge.HostCalleeForgetter`，P4 的原生代码实现了它）。
-- 原生代码遍历自己的调用缓存，`CallIC.ForgetIntrinsicCallee` 把记着这个闭包的槽位置成 Stuck 并清掉记下的值。Stuck 是调用点上被调函数变过之后的状态，
-  升层代码的检查不接受它，之后这个调用点每次都走通用调用。
+- 原生代码遍历自己的调用缓存，`CallIC.ForgetIntrinsicCallee` 把记着这个闭包的槽位清回空的状态（标志位、内建函数的种类、记下的值都清零），
+  与一个还没有见过被调函数的调用点一样。空槽位没有内建函数标记，升层代码的检查不接受它；这个调用点下一次见到的被调函数按「第一次见到」登记：
+  脚本把 `math.floor` 换成 Lua 函数、旧函数被回收之后，调用点记下新的 Lua 函数，之后经段间直接调用进入它。已经是 Stuck 的槽位（同一个调用点先后见过两个内建函数）只清掉记下的值，仍然是 Stuck。
+  槽位不能置成 Stuck：Stuck 的调用点每次都走通用调用，而换成 Lua 函数是 #372 要支持的场景，回收又可能落在换掉之后、调用点下一次执行之前。量过一段
+  （内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + math.floor(i + 0.5) + t`，先调 `K(3)` 400 次，然后 `math.floor = myfloor`、`collectgarbage()` 两次，再调 `K(100000)` 20 次；
+  amd64，`GOMAXPROCS=1`，每个版本一个程序、9 个新建的 State 取中位数、量两遍）：
+  修改前 45.88、45.83 ms；置成 Stuck 的写法 274.99、273.80 ms，进入升层代码 2000420 次（每次调用都经宿主）；现在 46.00、46.09 ms，进入 421 次，与修改前相同。
+  同一段脚本去掉回收的一行，三个版本都是 45.8 到 46.1 ms。
 - 回调发生在清扫过程中，这时没有原生代码在执行（回收只在安全点发起），新对象也还不可能分配到这个地址。
 
 带内建函数标记的宿主函数只有六个，每个通常只有一个闭包，被回收是少见的事；回调里的遍历只在这时发生，正常的回收不经过它
@@ -3131,11 +3140,13 @@ return u4(32, 1, 2, 3)
 
 ### 31.4 测试
 
-- `internal/gibbous/jit/peroptranslator`：`TestClosureHostHeaderBit`；`TestCallIC_ForgetIntrinsicCallee`（记着这个闭包的槽位、记着别的闭包的、空的、记着 Lua 函数的）；
+- `internal/gibbous/jit/peroptranslator`：`TestClosureHostHeaderBit`；`TestCallIC_ForgetIntrinsicCallee`（记着这个闭包的槽位、之后见到 Lua 函数、之后见到内建函数、已经 Stuck 的、记着别的闭包的、空的、记着 Lua 函数的）；
   `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`（预热、丢掉、回收、在原地址上分配 Lua 闭包，再调用；断言地址确实被重用、内联的 `sqrt` 没有再执行）；
   `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`（闭包在调用点第一次见到它的那次调用里被回收，同一次运行的下一圈把原地址上的新闭包交给调用点）；
   `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff`（预热之后 `SetTierEnabled(false)`，丢掉、回收、在原地址上分配 Lua 闭包，`SetTierEnabled(true)` 之后再调用）。
-  后三个各在强制升层和按热度升层下执行。
+  `TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt`（预热之后把 `math.floor` 换成 Lua 函数，再调内核 20 次、每次 1000 圈；分「旧函数被回收」和「不回收」两段，
+  断言内联的内建函数一次都没有执行、两万次调用里至少 19999 次经段间直接调用进入新函数）。
+  后四个各在强制升层和按热度升层下执行。
 - `internal/crescent`：`TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` 和 `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber`
   特意注册一个编号等于被调 Lua 函数原型编号的宿主函数，断言两个编号相等、调用点预热过（后一个断言确实发生过原生代码之间的直接调用）、
   换成宿主函数之后快路径一次也没有命中；`TestInlineFrameCalleeThatIsNotALuaFunction` 八种方法值，断言每次调用都经过模板的建帧请求、
@@ -3170,9 +3181,12 @@ return u4(32, 1, 2, 3)
 | `Bridge.ForgetHostCallee` 在升层开关关着时直接返回 | `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
 | `releaseHostFn` 不通知 bridge | 上面三个端到端测试 |
 | 内建函数的登记改回调用之后 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
-| `ForgetIntrinsicCallee` 不置 Stuck（只清记下的值） | `TestCallIC_ForgetIntrinsicCallee` |
-| `ForgetIntrinsicCallee` 不清记下的值（只置 Stuck） | `TestCallIC_ForgetIntrinsicCallee` |
-| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee` 和上面三个端到端测试 |
+| `ForgetIntrinsicCallee` 把槽位置成 Stuck，不清回空 | `TestCallIC_ForgetIntrinsicCallee`、`TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt`（两种升层方式里「旧函数被回收」的一段：两万次调用里经段间直接调用的是 0 次） |
+| `ForgetIntrinsicCallee` 只清记下的值，标志位和种类不动 | `TestCallIC_ForgetIntrinsicCallee` |
+| `ForgetIntrinsicCallee` 不清记下的值（其余照做） | `TestCallIC_ForgetIntrinsicCallee` |
+| `ForgetIntrinsicCallee` 不清种类（其余照做） | `TestCallIC_ForgetIntrinsicCallee` |
+| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee` 和「闭包被回收」的三个端到端测试（`…CollectedCalleeAddressReused`、`…CalleeCollectedDuringItsFirstCall`、`…CalleeCollectedWhileTheTierIsOff`） |
+| `ForgetIntrinsicCallee` 把已经 Stuck 的槽位也清回空 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不比较记下的值，任何内建函数槽位都清 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段）、`TestInlineFrameWritesInsideTheCallInfoSegment`（§32 的测试，它的方法是宿主函数） |
 | 同一处，不是函数的值仍按 Lua 函数处理 | 前两个（数字、字符串、表、带 `__call` 的表等各段），`internal/crescent` 的测试进程 panic |
@@ -3181,8 +3195,10 @@ return u4(32, 1, 2, 3)
 | 通用调用要全部返回值，不按调用点要的个数 | `TestTiered_MethodCalleeKinds`（带 `__call` 的表两段、不返回值的宿主函数一段） |
 | 进来时不把升层代码加的那层帧深度减回去 | 29 个：`TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`，§32 的 `TestInlineFrameWritesInsideTheCallInfoSegment`、`TestTiered_MethodCallAtTheEndOfTheCallInfoSegment`，加上 `TestPJ5_FrameInline_E2E_*`（5 个）和 `TestPJ5_SelfCall_E2E_SpecTemplate_*`（20 个）里原有的 25 个 |
 
-单独「不置 Stuck」或者单独「不清记下的值」时三个端到端测试照常通过：只做其中一样，调用点也不会再把新闭包认成内建函数
-（置了 Stuck 检查就不通过；清了值，值对不上）。两样都做是为了让槽位的状态和别的 Stuck 槽位一样，不留一个指向已释放地址的值。
+「只清记下的值」「不清记下的值」「不清种类」三行只有单元测试失败，端到端测试照常通过：标志位清掉之后没有代码读另外两个字段；
+只清值时标志位还在，但记下的值是 0，任何闭包的值都对不上，调用点之后见到 Lua 函数时照样按第一次见到登记。
+三样都清是为了让槽位和从没见过被调函数的槽位完全一样，不留一个指向已释放地址的值。
+「把已经 Stuck 的槽位也清回空」同样只有单元测试失败：Stuck 的槽位不在内建函数的快路径上，清不清都不会认错闭包；保持 Stuck 是为了与别的 Stuck 槽位一致（见过不止一个被调函数的调用点不再登记）。
 
 ## 32. issue #384 帧建立内联的模板写到 CallInfo 段外（2026-11-29）
 
