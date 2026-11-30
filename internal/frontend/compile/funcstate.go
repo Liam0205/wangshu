@@ -355,7 +355,9 @@ func (fs *funcState) concat(l1 *int, l2 int) {
 		}
 		cur = nxt
 	}
-	fs.proto.Code[cur] = bytecode.SetSBx(fs.proto.Code[cur], l2-(cur+1))
+	// The link is an offset like any other jump's, with the same range (luaK_concat goes through
+	// fixjump as well).
+	fs.fixJump(0, cur, l2)
 }
 
 // patchList patches the entire chain list onto target (via patchListAux, degrading ownerless TESTSETs).
