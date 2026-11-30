@@ -142,7 +142,7 @@ return acc, coerced
 // inside the segment, and as a seg2seg callee it cannot exit to the host
 // either: it deopts, and the call is redone from the top. The handler
 // must run exactly once, and its answer must be the result. Two tables
-// without a metatable are settled inside the segment: no deopt.
+// of which one has no metatable are settled inside the segment: no deopt.
 func TestSeg2SegDeoptRedo_EqNeedsTheMetamethod(t *testing.T) {
 	// Sequential-only: see the note in TestSeg2SegDeoptRedo_ArithGuardMiss.
 	run := func(st *wangshu.State, src string) (results []string, seg, deopt int64) {
@@ -198,6 +198,17 @@ return acc, DEEP(4, {}, {})`)
 	}
 	if deopt != 0 {
 		t.Errorf("numbers and plain tables: %d deopt-redos, want 0", deopt)
+	}
+
+	// One metatable between the two operands, on either side: no handler
+	// can be chosen, and the segment knows without leaving.
+	res, _, deopt = run(st, `
+local calls = 0
+local mt = {__eq = function(x, y) calls = calls + 1 return true end}
+return DEEP(4, setmetatable({}, mt), {}), DEEP(4, {}, setmetatable({}, mt)), calls`)
+	check("one table with __eq and a plain one", res, []string{"40", "40", "0"})
+	if deopt != 0 {
+		t.Errorf("one table with __eq and a plain one: %d deopt-redos, want 0", deopt)
 	}
 
 	// With __eq answering true the innermost level returns 1.
