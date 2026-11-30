@@ -703,24 +703,24 @@ func TestMarkRoots_DropsWhatAnUnfinishedCollectionListed(t *testing.T) {
 
 // TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
 // array from one collection to the next, and gives it back when the array holds more than
-// minKeptUnsettledKeys nodes and unsettledKeysIdleRounds collections in a row have used
-// less than a quarter of it. idle is how many had before the one the case runs. The cases
-// stand on both sides of each of the three numbers. Those that record nothing have no weak
-// table at all, which is what follows when a script drops a large cache: the array has to
-// go then as well.
+// 1024 nodes and 8 collections in a row have used less than a quarter of it. idle is how
+// many had before the one the case runs. The cases stand on both sides of each of the three
+// numbers, and they spell the numbers out: a rule that gave the array back after fewer idle
+// collections would have every second collection of a script that clears a cache and then
+// collects again grow the array anew. Those that record nothing have no weak table at all,
+// which is what follows when a script drops a large cache: the array has to go then as well.
 func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
-	const last = unsettledKeysIdleRounds - 1
 	for _, tc := range []struct {
 		capacity, idle int
 		used           uint32
 		kept           bool
 	}{
-		{8 * minKeptUnsettledKeys, last, 0, false},
-		{8 * minKeptUnsettledKeys, last - 1, 0, true},
-		{minKeptUnsettledKeys, last, 0, true},
-		{minKeptUnsettledKeys + 1, last, 0, false},
-		{4 * minKeptUnsettledKeys, last, minKeptUnsettledKeys, true},
-		{4 * minKeptUnsettledKeys, last, minKeptUnsettledKeys - 1, false},
+		{8192, 7, 0, false},
+		{8192, 6, 0, true},
+		{1024, 7, 0, true},
+		{1025, 7, 0, false},
+		{4096, 7, 1024, true},
+		{4096, 7, 1023, false},
 	} {
 		a, c := newTestVM(t)
 		if tc.used != 0 {
@@ -746,15 +746,15 @@ func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
 
 // TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate: the collection after
 // a cache was cleared records its nodes, and the ones that follow record none until entries
-// are cleared again. The array the first one grew stays through unsettledKeysIdleRounds-1
-// such collections, a collection that fills it again starts the count over, and the
-// unsettledKeysIdleRounds-th idle collection in a row gives it back.
+// are cleared again. The array the first one grew stays through 7 such collections, a
+// collection that fills it again starts the count over, and the 8th idle collection in a
+// row gives it back.
 func TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate(t *testing.T) {
 	a, c := newTestVM(t)
 	g := object.AllocTable(a, 2, 0)
 	c.LinkSweep(g)
 	c.SetRoots(Roots{Globals: g})
-	const nodes = 4 * minKeptUnsettledKeys
+	const nodes, idleRounds = 4096, 8
 	for round, name := range []string{"the first cache's", "the second cache's"} {
 		cache := weakTableWithUnsettledNodes(a, c, name, nodes)
 		object.SetTableArrayAt(a, g, uint32(round), value.MakeGC(value.TagTable, cache))
@@ -762,7 +762,7 @@ func TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate(t *test
 		if got := cap(c.unsettledKeys); got < nodes {
 			t.Fatalf("round %d: after the collection that recorded %d nodes the list has capacity %d", round, nodes, got)
 		}
-		for idle := 1; idle < unsettledKeysIdleRounds; idle++ {
+		for idle := 1; idle < idleRounds; idle++ {
 			c.Collect() // records nothing
 			if got := cap(c.unsettledKeys); got < nodes {
 				t.Fatalf("round %d: after %d idle collections the list has capacity %d, want the %d it was grown to",
@@ -772,7 +772,7 @@ func TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate(t *test
 	}
 	c.Collect()
 	if got := cap(c.unsettledKeys); got != 0 {
-		t.Errorf("after %d idle collections in a row the list has capacity %d, want 0", unsettledKeysIdleRounds, got)
+		t.Errorf("after %d idle collections in a row the list has capacity %d, want 0", idleRounds, got)
 	}
 }
 
