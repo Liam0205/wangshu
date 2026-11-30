@@ -116,7 +116,8 @@ func (st *State) indexWithMeta(th *thread, obj, key value.Value) (value.Value, *
 			if st.stringMeta != 0 {
 				h := st.metaFieldOfValue(obj, "__index")
 				if h == value.Nil {
-					return value.Nil, nil
+					// Only a table reads as nil without __index (luaV_gettable).
+					return value.Nil, st.indexTypeErr(obj, depth > 0)
 				}
 				if value.Tag(h) == value.TagFunction {
 					return st.callMetaHandler(th, h, []value.Value{obj, key}, 1)

@@ -15,6 +15,11 @@ import (
 //     found. P4's native EQ compares the operands' bits itself and leaves the rest to the host.
 //   - arithmetic whose handler is a table with __call (issue #390).
 //   - # on a userdata (issue #391), which asks for __len.
+//   - indexing a string whose metatable has no __index (issue #410): only a table reads as nil
+//     without one, a string raises, by name when it is the operand and without one when it is
+//     a handler the chain arrived at. These kernels index a table on their first three calls
+//     and switch to the value under test on the fourth (see stringIndexSetup): P4 compiles a
+//     function only once the inline cache of each of its table accesses has held a hit.
 //
 // setup assigns the globals GA and GB, the kernel's two arguments. body computes r1..r6 from
 // the parameters a and b; it loads no string constant, which would keep P3 from compiling the
@@ -147,6 +152,29 @@ GA = io.stdout`, lenKernelBody, true},
 	{"len_of_a_table_ignores_len",
 		`GA = setmetatable({1, 2, 3}, {__len = function() return 9 end})`, lenKernelBody, false},
 	{"len_of_a_string", `GA = "four"`, lenKernelBody, false},
+	// Indexing a string.
+	{"index_of_a_string_without_index",
+		stringIndexSetup(`getmetatable("").__index = nil`, `"s"`), indexKernelBody, false},
+	{"method_of_a_string_without_index",
+		stringIndexSetup(`getmetatable("").__index = nil`, `"s"`), methodKernelBody, false},
+	{"index_through_a_handler_that_is_a_string_without_index",
+		stringIndexSetup(`getmetatable("").__index = nil`, `setmetatable({}, {__index = "s"})`), indexKernelBody, false},
+	{"method_through_a_handler_that_is_a_string_without_index",
+		stringIndexSetup(`getmetatable("").__index = nil`, `setmetatable({}, {__index = "s"})`), methodKernelBody, false},
+	{"index_of_a_string_whose_index_is_a_function",
+		stringIndexSetup(`getmetatable("").__index = function(s, k) return 7 end`, `"s"`), indexKernelBody, false},
+	{"index_of_a_string_with_the_library_as_index", stringIndexSetup(``, `"s"`), indexKernelBody, false},
+	{"index_of_a_table_without_index", stringIndexSetup(``, `{}`), indexKernelBody, false},
+}
+
+// stringIndexSetup is the setup of the kernels that index a string. pre runs first; the kernel's
+// first argument starts as a table that answers every access of indexKernelBody and
+// methodKernelBody, and the kernel itself replaces it with final once left has run down, which
+// is on its fourth call, the last one of the warm chunk.
+func stringIndexSetup(pre, final string) string {
+	return fmt.Sprintf(`%s
+local left, final = 3, %s
+GA, GB = {7, 9, x = function() return 8 end, y = 8}, 2`, pre, final)
 }
 
 const eqKernelBody = `
@@ -168,6 +196,18 @@ const arithKernelBody = `
   r4 = a / b
   r5 = a % b
   r6 = a ^ b + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8`
+
+const indexKernelBody = `
+  r1 = a[1]
+  r2 = a.y
+  r3 = a[b]
+  if left == 0 then GA = final else left = left - 1 end
+  r6 = l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8`
+
+const methodKernelBody = `
+  r1 = a:x()
+  if left == 0 then GA = final else left = left - 1 end
+  r6 = l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8`
 
 const lenKernelBody = `
   r1 = #a
