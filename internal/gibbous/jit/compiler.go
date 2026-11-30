@@ -5396,9 +5396,9 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		// ExitHelperRequest segment (exits the segment back to the trampoline)
 		buf = archEmitFrameInlineExitHelperRequest(buf,
 			exitReasonOff, exitArg0Off, HelperRunCallee)
-		// resume entry offset: the dispatcher returns codePage +
-		// frameInlineResumeOff, and the trampoline re-CALLs into the mmap
-		// segment to continue running PopVoid0Arg + ret
+		// resume entry offset: runFrameInlineDispatcher enters the mmap
+		// segment again at codePage + frameInlineResumeOff to run
+		// PopVoid0Arg + ret
 		frameInlineResumeOff = uint32(len(buf))
 		buf = archEmitFrameInlinePopVoid0ArgSkeleton(buf, ciDepthAddrOff)
 		// the segment-tail ret is emitted automatically at the end of
