@@ -2125,7 +2125,7 @@ PJ0 启动后,本文按以下协议更新(承 [P3 implementation-progress §5](.
 
 #### 9.20.14 darwin/arm64 W^X 真实现 + arm64 检查翻 true(2026-06-29 macos-latest CI 接入)
 
-承 §13.4 双架构闭环 prerequisite 1 + tmp/wangshu-p4-todo.md §三 darwin/arm64 真实现路径(用户定下来方案 A:macos-latest CI 接 darwin/arm64 端到端,无前期硬件投入)。
+承 §13.4 双架构闭环 prerequisite 1 + 当时的 P4 待办清单（没有入仓）里的 darwin/arm64 真实现路径(用户定下来方案 A:macos-latest CI 接 darwin/arm64 端到端,无前期硬件投入)。
 
 **9 commits(`278cf12..b4d58b4`,本次会话单线程交付)**完整闭环:
 
@@ -2141,7 +2141,7 @@ PJ0 启动后,本文按以下协议更新(承 [P3 implementation-progress §5](.
 
 **cgo 隔离纪律**(承用户定下来方案 I):build tag 第四位 `cgo` 严守 — 主库默认 build(CGO_ENABLED=0 cross-build 或 amd64 主路径)走 codepage_other.go stub,只有 macos-latest CI 启用 cgo 时才链 darwin 真正实现,**主库零 cgo 承诺不变**(承 [[design-premises]] 前提)。
 
-**panic 占位回填教训**(承 commit-5n,tmp/wangshu-p4-todo.md §二.4):
+**panic 占位回填教训**(承 commit-5n):
 - archEmitSelfNodeHitNoRet 旧 panic 占位 + archEmitFrameInlineExitHelperRequest 旧 0 字节占位,开关后 caller 长度断言或显式 panic 必触 → C5/C6 同批替换为真正实现
 - 开关(C7)严格在 C5/C6 之后,保依赖闭环
 
