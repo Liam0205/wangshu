@@ -251,11 +251,15 @@ func (fs *funcState) exprMethodCall(e *ast.MethodCallExpr) expDesc {
 	// name FIRST and only then calls luaK_self, whose exp2anyreg sees lastline at the name. `A.b<nl>:m()`
 	// therefore reports "attempt to index global 'A'" on 2 (#262).
 	fs.exp2NextReg(e.Line, &recv) // R(baseReg) = obj
-	// method name goes through an RK constant
+	// SELF stores the receiver to R(baseReg+1) before it reads RK(C), so that register is taken
+	// before the method name gets its operand: a name whose constant index does not fit an RK
+	// operand is loaded to a register, and it has to be one above the pair (luaK_self reserves
+	// both registers first as well).
+	fs.reserveRegs(e.Line, 1)
 	method := newExp(eK, fs.strK(e.Line, e.Method))
 	rk := fs.exp2RK(e.Line, &method)
 	fs.emitABC(e.Line, bytecode.SELF, baseReg, baseReg, rk)
-	fs.reserveRegs(e.Line, 1) // SELF additionally occupies R(baseReg+1) (self)
+	fs.freeExp(&method)
 	nargs := fs.compileArgList(e.Args, e.Line, e.ArgEndLines)
 	b := nargs + 1 + 1 // self + nargs
 	if nargs < 0 {
