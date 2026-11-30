@@ -376,7 +376,7 @@ func TestTableGetStr(t *testing.T) {
 	if v := TableGetStr(a, tbl, absent); v != value.Nil {
 		t.Errorf("an absent key reads %x, want nil", uint64(v))
 	}
-	// A number with the bits of nothing in the table, and DeadKey, match no string.
+	// DeadKey in the main position of a string matches no string.
 	SetNode(a, tbl, 1, DeadKey, value.Nil, -1)
 	other := AllocString(a, []byte("other"), 1)
 	if v := TableGetStr(a, tbl, other); v != value.Nil {

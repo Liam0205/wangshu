@@ -703,6 +703,7 @@ type Collector struct {
    （`TableFlagModeKnown`）、键弱（`TableFlagWeakKey`）、值弱（`TableFlagWeakVal`）。标记元表本来就要读它的表头看颜色，这三位在同一个字里，
    所以元表查过之后，后面每张用它的表不多一次内存访问，不同的元表有多少个都一样。sweep 给每个留下来的对象换颜色时顺手把这三位清零
    （`object.ClearScratchFlags`，不分对象类型，没有分支）；元表在这里被标记过，一定留下来，所以脚本执行期间这三位恒为 0，下一轮回收重新读。
+   这里有一个前提：sweep 只走它自己的链，能作元表的表必须挂在这条链上。现在每张表在分配时都挂上去（`allocTable` 和建全局表两处）；以后如果有不上链的表又拿来作元表，它头上这三位会留到下一轮。
    这三位不能给任何对象类型放长期的标志。量过的堆和耗时在 [implementation-progress](./implementation-progress.md) 的 2026-11-29 一节。
    `TestWeakMode_*`（`internal/crescent`）、`TestMarkMetatable_LooksOncePerCollection`（`internal/gc`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
 2. **clearWeakTables 阶段**(§8.2 主流程,位于 separateFinalizers 之后、sweep 之前):遍历 `weakList`,对每表遍历全部 entry,移除「弱侧对象为本轮死白」的 entry(key 或 val 是 collectable 且 `colorOf == deadWhite()`;字符串不在此列,见本点末尾)。移除即把值置 Nil(数组槽置 Nil;node 只清 val,key 和 next 保留,节点成为已删除状态,并在 word2 的第 32 位记下「值是回收器清掉的」,[01](./01-value-object-model.md) §5.2),**不**触发 rehash(GC 内不分配)。键本身指向本轮死白对象时,把键换成 `object.DeadKey`(这种节点第 32 位不置位:`SetNode` 写键时把高 32 位清掉,`DeadKey` 不可回收,标记时不看这一位;置位的只是键还活着、值被清掉的节点)。该表的哈希部分有条目被清或有键被替换时 `BumpGen` 一次(只清了数组槽时不 bump,与 `rawSet` 在数组部分赋 nil 一样;数组部分的内联消费者各自检查槽位的值)。
