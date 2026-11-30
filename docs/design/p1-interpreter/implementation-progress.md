@@ -1607,7 +1607,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 
 **测试。**
 
-- `internal/crescent`：`weak_strings_test.go` 五个（三种模式下数组部分的值、哈希部分的值、键都留下；值死了的条目的字符串键活过这一轮；键死了的条目的字符串值不存活；
+- `internal/crescent`：`weak_strings_test.go` 五个（三种模式下数组部分的值、哈希部分的值、键都留下，条目还在、驻留表里的字符串个数也没有少；值死了的条目的字符串键活过这一轮；键死了的条目的字符串值不存活；
   另一张弱值表保着的字符串是已清条目的键时，两种先后顺序下都不被换掉；表后来变成强表时也一样）。`weak_mode_test.go` 六个（之后设置、之后去掉、共用元表、
   `__mode` 的各种取值、3000 张各有元表的表按各自的元表清理、回收之后三张表的表头里回收器专用的三位都是 0 而「有元表」那一位还在）。
 - `internal/object`：`TestTableGetStr`（主位置、冲突链末尾、已删除的键、不存在的键、占位键、没有哈希部分的表、只有一个节点的表）。
@@ -1615,7 +1615,9 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   `TestMarkMetatable_LooksOncePerCollection`（标完第一张表之后手工改掉元表的 `__mode`，同一轮里第二张表拿到的仍是第一次读到的；下一轮两张表都拿到新值），
   `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`（一张弱值表有一个活条目和两个已清条目留下的节点，其中一个的字符串键由排在后面的另一张弱表保着：
   走完第一张表记下的正好是这两个节点，回看之后没人保着的那个键换成了占位值、表的 gen 变了，另一个键和活条目不动，记录清空而数组留着），
-  `TestClearWeakTables_GivesBackAListThatGotTooLarge`（经过一次没有弱表的完整回收，容量超过最小值的记录数组被释放，最小容量以内的保留）。
+  `TestClearWeakTables_GivesBackAListThatGotTooLarge`（五种情况，站在两个数的两边：容量 8192 和 1025、一轮没有用到的被释放，容量正好 1024 的保留；
+  容量 4096、一轮记了 1024 个节点的保留，记了 1023 个的释放。没有用到的三种是一次没有弱表的完整回收），
+  `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`（被回看的节点分属两张弱表，两张表的 gen 都加一）。
 - `test/difftest`：`TestDiff_WeakTables` 十一段，每段记下 `lua5.1` 的输出并与本机的 `lua5.1` 核对，望舒按「普通回收 / 每个安全点都回收」两种方式各执行一遍。
   这十一段都是主 chunk，哪一层都不编译主 chunk，所以它们在三种构建上都由解释器执行。升层代码里的弱表由 `TestTiered_WeakTables`（P3 / P4 构建）覆盖：
   四个内核分别在升层代码里往弱值表存运行时拼出来的字符串、数弱键表里回收之后剩下的条目、经内联缓存读弱值表的两个字段、设置和去掉两张表共用的元表的 `__mode`，
@@ -1638,28 +1640,32 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 | 改法（`internal/gc` 的 `sweep.go` / `mark.go` / `collector.go`，或 `internal/object` 的 `table.go` / `header.go`） | 失败的测试 |
 |---|---|
 | `deadOnWeakSide` 里字符串也算死（去掉标活和它后面的 `return false`） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
-| `deadOnWeakSide` 里字符串不算死，但不标活（条目留下了，字符串照样被释放） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`；`TestRemovedStringKeysOfWeakTables` 不结束（到 120 秒的超时）；跳过它（`-skip`）之后，被它挡住的 `TestDiff_WeakTables` 也失败 |
-| `clearWeakTable` 里走到「已清条目留下的、字符串还没标活的节点」时不等，马上把键换成占位值 | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
-| `clearWeakTables` 里不回看记下来的节点（去掉对 `clearDeadStringKeys` 的调用，只把记录清空） | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
-| `clearWeakTable` 里走到这种节点时既不记下来也不换键 | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
+| `deadOnWeakSide` 里字符串不算死，但不标活（条目留下了，字符串照样被释放） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringsAreNotCleared`；`TestRemovedStringKeysOfWeakTables` 不结束（到 120 秒的超时）；跳过它（`-skip`）之后，被它挡住的 `TestDiff_WeakTables` 也失败 |
+| `clearWeakTable` 里走到「已清条目留下的、字符串还没标活的节点」时不等，马上把键换成占位值 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
+| `clearWeakTables` 里不回看记下来的节点（去掉对 `clearDeadStringKeys` 的调用，只把记录清空） | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
+| `clearWeakTable` 里走到这种节点时既不记下来也不换键 | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
 | `clearDeadStringKeys` 回看时不看字符串的颜色，记下来的节点一律换键 | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
-| `clearDeadStringKeys` 换键之后不更新表的 gen | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
-| `clearDeadStringKeys` 结束时不清空记录（下一轮回收又拿这一轮的节点去换键） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysRemovedFromAnotherTable`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries` |
+| `clearDeadStringKeys` 换键之后不更新表的 gen | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
+| `clearDeadStringKeys` 结束时不清空记录（下一轮回收又拿这一轮的节点去换键） | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysRemovedFromAnotherTable`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries` |
 | `clearDeadStringKeys` 从不释放记录用的数组 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
 | `clearDeadStringKeys` 每次都释放记录用的数组 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
+| `clearDeadStringKeys` 的释放条件里「用到不足四分之一」改成「一个都没用到」（`n == 0`） | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| 同一处，改成「用到不足一半」 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| 同一处，「容量超过 1024」改成「容量超过 4096」 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| `clearDeadStringKeys` 只给第一张被回看的表更新 gen（`n.t != bumped` 改成 `bumped == 0`） | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen` |
 | `clearWeakTables` 在这一轮没有弱表时提前返回（不经过 `clearDeadStringKeys`） | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
 | `clearWeakTable` 里键已经死了也照样看值（值是字符串就被标活） | `TestWeak_StringValueOfAnEntryClearedForItsKey` |
-| `clearWeakTable` 里弱侧的字符串键不算死，但不标活 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`；`TestRemovedStringKeysOfWeakTables` 不结束（到 120 秒的超时；单独运行两次也都不结束，打印出来的调用栈停在回收器的 `scanTable` 里）；跳过它之后 `TestDiff_WeakTables` 也失败 |
-| `clearWeakTable` 里哈希部分弱侧的字符串值不算死，但不标活 | `TestDiff_WeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` |
-| `clearWeakTable` 里数组部分的字符串值不算死，但不标活 | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables` |
+| `clearWeakTable` 里弱侧的字符串键不算死，但不标活 | `TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestWeak_StringsAreNotCleared`；`TestRemovedStringKeysOfWeakTables` 不结束（到 120 秒的超时；单独运行两次也都不结束，打印出来的调用栈停在回收器的 `scanTable` 里）；跳过它之后 `TestDiff_WeakTables` 也失败 |
+| `clearWeakTable` 里哈希部分弱侧的字符串值不算死，但不标活 | `TestDiff_WeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringsAreNotCleared` |
+| `clearWeakTable` 里数组部分的字符串值不算死，但不标活 | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestWeak_StringsAreNotCleared` |
 | `sweep` 里留下来的对象不清回收器专用的三位（去掉 `ClearScratchFlags`） | `TestDiff_WeakTables`、`TestMarkMetatable_LooksOncePerCollection`、`TestWeakMode_NothingLeftInTheHeaders`、`TestWeakMode_SetAfterTheMetatable` |
 | `markMetatable` 里不置 `TableFlagModeKnown`（每张表都重新读元表的 `__mode`） | `TestMarkMetatable_LooksOncePerCollection` |
 | `markMetatable` 里读到的模式不写进元表的表头（去掉 `h = object.SetFlags(h, flags)`） | `TestMarkMetatable_LooksOncePerCollection` |
-| `markMetatable` 里不标记元表（不改颜色、不进灰色栈） | 21 个：`TestMarkMetatable_LooksOncePerCollection`、`TestWeakMode_NothingLeftInTheHeaders`、`TestWeakMode_SetAfterTheMetatable`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestGCStress_AllocHeavy`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestTableForeach_PanicInCallbackReleasesTheValue`，其余 13 个是用到元表的差分测试（`TestDiff_WeakTables`、`TestDiff_ClearWhileTraversing` 等） |
+| `markMetatable` 里不标记元表（不改颜色、不进灰色栈） | 22 个：`TestMarkMetatable_LooksOncePerCollection`、`TestWeakMode_NothingLeftInTheHeaders`、`TestWeakMode_SetAfterTheMetatable`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_StringsAreNotCleared`、`TestGCStress_AllocHeavy`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestTableForeach_PanicInCallbackReleasesTheValue`，其余 13 个是用到元表的差分测试（`TestDiff_WeakTables`、`TestDiff_ClearWhileTraversing` 等） |
 | `markMetatable` 里元表进了灰色栈，但改过的表头不写回（去掉末尾的 `SetHeader`） | `TestMarkMetatable_LooksOncePerCollection` |
 | `markMetatable` 里 `__mode` 不是 nil 也不是字符串时把两位都置上 | `TestDiff_WeakTables`、`TestWeakMode_Values` |
 | `object.FlagScratchMask` 从 `0xE` 改成 `0xF`（把各类型私有的第 0 位也算成回收器专用） | 34 个：回收过一次之后，留下来的对象的第 0 位都被清掉（表和 userdata 的「有元表」、闭包的「宿主函数」、upvalue 的「已关闭」），用到这些对象的差分、压力、API 和官方套件测试都失败（`TestGC_CollectMidExecution`、`TestDiff_RandomScripts`、`TestGCStress_SeedCorpus`、`TestOfficialSuite` 等）；`internal/crescent` 在 `TestFinalizer_GCRunsUserDataGC` 上 panic，这个包里排在它后面的测试没有执行。`table.go` 里的编译期断言只管模式位在不在掩码里，拦不住这一种 |
-| `markRoots` 里把 `c.modeKey = c.findInterned(modeName)` 改成 `c.modeKey = 0` | 34 个：`TestWeakMode_*` 5 个、`TestWeak_*` 13 个、`TestMarkMetatable_LooksOncePerCollection`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`，其余是用到弱表的差分和 API 测试（`TestDiff_WeakTables` 等），以及 `internal/crescent` 里用一张弱值表作探针的 `TestDeadKey_ObjectDiesAndKeyIsReplaced`；另外 `TestOfficialSuite` 的 `closure.lua` 不结束（到 120 秒的超时，同一个包里排在它后面的测试因此没有执行） |
+| `markRoots` 里把 `c.modeKey = c.findInterned(modeName)` 改成 `c.modeKey = 0` | 35 个：`TestWeakMode_*` 5 个、`TestWeak_*` 13 个、`TestMarkMetatable_LooksOncePerCollection`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`，其余是用到弱表的差分和 API 测试（`TestDiff_WeakTables` 等），以及 `internal/crescent` 里用一张弱值表作探针的 `TestDeadKey_ObjectDiesAndKeyIsReplaced`；另外 `TestOfficialSuite` 的 `closure.lua` 不结束（到 120 秒的超时，同一个包里排在它后面的测试因此没有执行） |
 | `object.TableGetStr` 里把沿冲突链前进的 `i = int32(a.WordAt(base + 16))` 改成 `i = -1` | `TestDiff_WeakTables`、`TestTableGetStr` |
 | `object.TableGetStr` 里把比较键的条件改成恒真 | `TestDiff_WeakTables`、`TestTableGetStr` |
 | `Collect` 结尾去掉 `c.stopped = false` | `TestCollect_EndsAScriptsStop`、`TestCollect_EndsAStop`、`TestCollect_EndsAStopInTheGCPendingWord`、`TestDiff_GCStopEndedByCollectOrStep` |
