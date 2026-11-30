@@ -38,8 +38,9 @@ type Compiler struct {
 	// helper callbacks operate on CallInfo / value stack / upvalues through it, breaking the crescent⇄gibbous cycle.
 	host HostState
 
-	// hostModInstantiated marks whether the env host module (with memory + helpers) has
-	// been registered to the runtime. Registered once on the first Compile, reused by later Protos.
+	// hostModReady marks whether the "host" module (the helpers) has been registered to the
+	// runtime. Registered once on the first Compile, reused by later Protos. Memory and the
+	// call table come from the memadapter's "env" module.
 	hostModReady bool
 
 	// supported[op] = whether this opcode already has a Wasm translation.
