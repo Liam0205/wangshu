@@ -268,16 +268,19 @@ func (c *Collector) clearDeadStringKeys(dead uint8) {
 		}
 	}
 	// The backing array is kept for the collections to come, unless it is larger than
-	// minKeptUnsettledKeys and neither this collection nor the one before used a quarter
-	// of it. One collection that records little says nothing yet: the collection after one
-	// that cleared many entries records their nodes, and the one after that records none.
-	n, quarter := len(c.unsettledKeys), cap(c.unsettledKeys)/4
-	if cap(c.unsettledKeys) > minKeptUnsettledKeys && n < quarter && c.prevUnsettledKeys < quarter {
+	// minKeptUnsettledKeys and this is the unsettledKeysIdleRounds-th collection in a row
+	// to use less than a quarter of it.
+	if len(c.unsettledKeys) < cap(c.unsettledKeys)/4 {
+		c.unsettledKeysIdle++
+	} else {
+		c.unsettledKeysIdle = 0
+	}
+	if cap(c.unsettledKeys) > minKeptUnsettledKeys && c.unsettledKeysIdle >= unsettledKeysIdleRounds {
 		c.unsettledKeys = nil
+		c.unsettledKeysIdle = 0
 	} else {
 		c.unsettledKeys = c.unsettledKeys[:0]
 	}
-	c.prevUnsettledKeys = n
 }
 
 // deadOnWeakSide is 5.1's iscleared for the key or the value of a weak table's entry: it
