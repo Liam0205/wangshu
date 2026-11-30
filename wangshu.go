@@ -407,8 +407,9 @@ func (st *State) MarkGlobalsBaseline() { st.core.MarkGlobalsBaseline() }
 // is the same table as before. Everything else a script changed on the State stays for the next
 // Borrow. That includes the fields of the library tables (string.format = nil; issue #337),
 // metatables (of _G, of the library tables, the one all strings share), non-string keys of _G,
-// and the collector's settings (collectgarbage("stop"), collectgarbage("setpause", n) -- a
-// negative ratio means no automatic collection; issue #353).
+// and the collector's settings (collectgarbage("setpause", n) -- a negative ratio means no
+// automatic collection; issue #353 -- and collectgarbage("stop"), which lasts until the next
+// full collection, State.Collect() included).
 //
 // When `MarkGlobalsBaseline` was never called (empty baseline), this is
 // equivalent to "clear all string-key globals" — use with care, it clears stdlib
