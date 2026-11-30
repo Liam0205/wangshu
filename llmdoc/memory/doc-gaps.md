@@ -91,19 +91,23 @@
   模板的写帧、加一、减一和宿主一侧配平的两步可以一起去掉。见 [#386](https://github.com/Liam0205/wangshu/issues/386)。
 
 - **【已完成 2026-11-30，#388】P4：原生的 `==` / `~=` 对两张表、两个 userdata 不查 `__eq`** — 两个架构的内联 EQ 按位比较，位不同就判为不相等；
-  升层之后的函数里比较两个带 `__eq` 的不同对象，结果是不相等，默认阈值下就出现。现在两个操作数都是表或都是 userdata、第一个有元表时交给宿主的比较函数。
+  升层之后的函数里比较两个带 `__eq` 的不同对象，结果是不相等，默认阈值下就出现。现在两个操作数都是表或都是 userdata、两个都有元表时交给宿主的比较函数。
   记录在 [P4 implementation-progress §33](../../docs/design/p4-method-jit/implementation-progress.md)。
 
 - **【已完成 2026-11-30，#389、#390、#391】元方法的三处查找和调用与官方不同** — `==` 对两个 userdata 不查 `__eq`、`__eq` 不是函数时被当成没有；
   算术元方法的处理器是带 `__call` 的表时报错；`#userdata` 不调用 `__len`。三处都在解释器里，P3、P4 经宿主助手走同一段代码。
   规则在 [07](../../docs/design/p1-interpreter/07-metatables-metamethods.md) §2.4、§7、§9.1，记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 2026-11-30 一节。
 
+- **【已完成 2026-11-30，#410】字符串的元表没有 `__index` 时取下标返回 nil** — `getmetatable("").__index = nil` 之后 `s.y` 返回 nil，官方报 `attempt to index`。
+  `indexWithMeta` 字符串那一支查不到处理器时现在报错，与 userdata 一支相同。三种构建都有，master 上就有。
+  记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 2026-11-30 一节。
+
 - **【已完成 2026-11-30，#396】P4（arm64）：`x and y` 在 `x` 为假时结果寄存器没有被赋值** — arm64 的 TESTSET 发射不看 `C`，总在「为真」的分支里赋值；`and` 需要在「为假」的分支里赋值。
   默认阈值下就出现，只影响 arm64。现在与 amd64 一样按 `C` 决定。原有的 `and` / `or` 白盒测试只在 amd64 上构建；新加的差分测试没有架构限制。
   记录在 [P4 implementation-progress §34](../../docs/design/p4-method-jit/implementation-progress.md)。
 
-- **【未做，只影响耗时】P4：比较两个带元表的不同对象每次都回宿主** — #388 的修复之后，第一个操作数有元表的两个不同对象之间的 `==` 每次离开原生代码查一次 `__eq`，
-  元表里没有 `__eq` 时也是。比较直接写在循环里时与解释器一样慢（200 万次 15 ms 变成 108 ms）；写在被循环调用的小函数里时每次还要把整个调用退回去重做，比解释器慢四成（200 万次 23 ms 变成 319 ms，解释器 228 ms）。
+- **【未做，只影响耗时】P4：比较两个带元表的不同对象每次都回宿主** — #388 的修复之后，两个都有元表的不同对象之间的 `==` 每次离开原生代码查一次 `__eq`，
+  元表里没有 `__eq` 时也是。比较直接写在循环里时与解释器一样慢（200 万次 15 ms 变成 108 ms）；写在被循环调用的小函数里时每次还要把整个调用退回去重做，比解释器慢四成（200 万次 23 ms 变成 319 ms，解释器 229 ms）。只有一个操作数有元表的比较留在原生代码里。
   要留在原生代码里，需要一个随元表的写入失效的「没有 `__eq`」标记。
   见 [#392](https://github.com/Liam0205/wangshu/issues/392)。
 
