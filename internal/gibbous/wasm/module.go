@@ -6,7 +6,7 @@ package wasm
 //
 // Wraps the translation output (function body bytes, translate.go) into a
 // complete Wasm module binary: import memory (the block adopted by the shared
-// arena) + import helpers (host.h_*) + one exported entry function proto_entry.
+// arena) + import helpers (host.h_*) + one exported entry function, "run".
 //
 // module structure (section order per the Wasm spec):
 //   Type(1)     : function signatures (entry + each helper)

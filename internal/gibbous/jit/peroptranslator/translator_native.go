@@ -463,10 +463,11 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 					return false
 				}
 				// A BB boundary strictly inside the pseudo run would make
-				// the next BB start mid-pseudo and decode data as ops.
-				// Well-formed luac bytecode never jumps into pseudo words
-				// (a boundary exactly after the run is fine); reject
-				// defensively.
+				// the next BB start mid-pseudo and decode data as ops
+				// (a boundary exactly after the run is fine). No jump of
+				// well-formed bytecode lands there, but buildCFG puts one
+				// there itself for a CLOSURE right after a LOADBOOL with
+				// C = 0 (cfg.go, issue #383): such a function is rejected.
 				if pc+1+closurePseudoSkip(proto, ins) > bb.endPC {
 					return false
 				}

@@ -217,7 +217,7 @@ type State struct {
 	gibbousEntries int64
 
 	// ctx is the cancellation signal injected by SetContext (issue #4): the same
-	// preempt points (back edge / frame entry / CALL) do a ctx.Err() check. The
+	// preempt points (back edge / frame entry) do a ctx.Err() check. The
 	// atomic wrapper is because of the common cross-goroutine cancellation
 	// pattern: the VM runs in goroutine A while the timer/ctx calls cancel() in
 	// goroutine B — the context implementation is itself race-safe, but our reads
