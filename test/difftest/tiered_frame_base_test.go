@@ -104,6 +104,8 @@ return s, p`
 // compile: the kernel is then the only compiled function, and the number of entries tells
 // whether it was compiled (stackMoveKernelEntries). DEPTH394 is 1 until the last call of the
 // run chunk and 300 in that one, so the stack moves when the kernel is already compiled. The
+// last case has no handler: its iterator is the host function unpack, and the stack moves
+// when unpack returns the 6000 values of BIG394, which it is given in that last call. The
 // kernel's parameters are the globals ARG394 and ARG394B. After stmt it writes four more
 // locals and returns a sum over old and new ones together with z, the result of stmt. The
 // two kernels that put a metatable on the globals table give every global the chunks use a
@@ -173,6 +175,15 @@ ARG394, ARG394B = setmetatable({}, mt), setmetatable({}, mt)`,
 		`ARG394 = function(...) local s, c = ... if c < 2 then return c + 1 end rec(DEPTH394) end`,
 		`local z = 0
   for i in o, nil, 0 do z = z + i end`, false, false},
+	// The same with a host function as the iterator. Its last call returns nil followed by
+	// 5999 values, and the stack moves to make room for them.
+	{"a_generic_for_whose_host_iterator_moves_the_stack",
+		`ARG394 = {}
+BIG394 = {}
+for i = 1, 6000 do BIG394[i] = i end
+BIG394[1] = nil`,
+		`local z = 0
+  for a, b, c in unpack, (DEPTH394 > 1 and BIG394 or o) do z = z + 1 end`, false, false},
 }
 
 // TestTiered_ValueStackMovesInAMetamethod runs each kernel the four ways
