@@ -1984,6 +1984,20 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   - 把三处修改都去掉（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 七段 panic
     （链上有第三个节点的七种；只有两个 `break`、`if` 语句后面接 `break`、`if` 的分支、两个操作数的 `or` 四段修改前就报错，通过）；`TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；
     `TestDiff_OperandLimits` 十段失败（数值 for、函数字面量、常量、七种跳转链）。
+- **变异**（默认构建，`./internal/frontend/... ./test/difftest/ ./test/api/ ./test/regression/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | `FORLOOP` 的偏移直接写、不经 `fixJump` | `TestNumericForBodyAtTheJumpLimit` 的 131071，`TestDiff_OperandLimits` 的数值 for |
+  | `FORLOOP` 跳到 `FORPREP` 上（少跳一条） | `TestNumericForBodyAtTheJumpLimit` 的 131070、`TestGolden_SumOfSquares`；每个数值 for 都不结束，其余各包的测试超时 |
+  | `concat` 直接写链接 | `TestJumpListMembersTooFarApart` 和 `TestDiff_OperandLimits` 里链上有第三个节点的各七段 |
+  | `exprFunc` 不检查个数 | `TestFunctionLiteralAndConstantCounts` 的 262144 个函数字面量，`TestDiff_OperandLimits` 的函数字面量 |
+  | 函数字面量的上限多一个 | 同上 |
+  | 函数字面量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个函数字面量，`TestDiff_OperandLimits` 的函数字面量 |
+  | 常量的上限多一个 | `TestFunctionLiteralAndConstantCounts` 的 262144 个常量，`TestDiff_OperandLimits` 的常量 |
+  | 常量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个常量，`TestDiff_OperandLimits` 的常量 |
+  | `fixJump` 的范围两头各放宽一个 | `TestNumericForBodyAtTheJumpLimit` 的 131071，`TestDiff_OperandLimits` 里八种跳转的写法 |
+  | `fixJump` 的范围两头各收紧一个 | `TestNumericForBodyAtTheJumpLimit` 的 131070，`TestDiff_OperandLimits` 里八种跳转的写法 |
 
 ## 相关
 
