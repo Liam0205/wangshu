@@ -613,8 +613,9 @@ func (fs *funcState) dischargeVars(e *expDesc)  // 把 EGlobal/EUpval/ELocal/EIn
 需放函数+1参)。
 
 **`exp2RK` 的常量折叠**(直接兑现 [02](./02-bytecode-isa.md) §2 的 RK 编码):
-- `ENil/ETrue/EFalse/EKNum/EK` → 调 `addConst` 取得 K 索引 `kidx`;若 `kidx < 256` 则返回
+- `EKNum/EK` → 调 `addConst` 取得 K 索引 `kidx`;若 `kidx < 256` 则返回
   `256+kidx`(RK 常量形式),算术/比较/SETTABLE 等可直接使用常量,省一条 LOADK。
+- `ENil/ETrue/EFalse` 不进常量表，先装进寄存器（官方把它们也放进常量表作 RK 操作数，见 [#407](https://github.com/Liam0205/wangshu/issues/407)）。
 - 若 `kidx ≥ 256`(常量太多)→ 退化为 `exp2AnyReg` 先 `LOADK` 进寄存器再用(见
   [02](./02-bytecode-isa.md) §5「超出部分改用 LOADK」)。
 - 非常量(变量/调用结果)→ `exp2AnyReg`。
@@ -718,7 +719,9 @@ e = e2
 - 结果已经确定「不跳」的常量不发指令：`goIfTrue` 遇到恒真的常量（数字、字符串、`true`），`goIfFalse` 遇到 `nil`、`false`；
 - 其余的常量与变量一样走下面的 `TESTSET`，包括 `goIfTrue` 遇到的 `false`、`nil` 和 `goIfFalse` 遇到的 `true`。不能只发一条 `JMP`：
   前面的操作数留下的待定跳转落在这个操作数开始的地方，要靠它的 `LOADBOOL` / `LOADNIL` 和测试把寄存器写成这个操作数的值
-  （`((1 or false) and true) or false` 是 `true`，不是 `1`；5.1.4 在这里只发 `JMP`，5.1.5 改掉了）；
+  （`((1 or false) and true) or false` 是 `true`，不是 `1`；5.1.4 在这里只发 `JMP`，5.1.5 改掉了）。
+  语句的条件（§6.3、§6.4）也经过 `goIfTrue`，所以条件整个就是字面量 `false` 时（`repeat … until false`、`while false do`、`if false then`）同样是 `LOADBOOL`、`TEST`、`JMP` 三条，
+  与 `luac5.1` 相同；要不要给这三种语句另外生成一条 `JMP` 记在 [#413](https://github.com/Liam0205/wangshu/issues/413)；
 - 若 `e` 已是比较(`EJmp`),直接用其 JMP;
 - 否则发 `TESTSET R=结果reg, B=源, C=期望布尔` + `JMP`,把这条 JMP 链入 `e.t`(或 `e.f`)。
   `TESTSET` 在最终物化时若发现"无处存值/值已就位"会被 `patchTestReg` 退化为 `TEST`(§5.4)。
@@ -840,13 +843,14 @@ patch falseJmp2 to here
   block b3                        ; else(无则空)
 patch endList to here            ; 所有分支汇合
 ```
-"作条件"= `codegenCondExpr(cond)`:对 cond 求 expdesc 后 `goIfFalse`(§5.6),取其 `f` 链作为
+"作条件"= 对 cond 求 expdesc 后 `goIfTrue`(§5.6),取其 `f` 链作为
 "假则跳"的待回填链;`t` 链 `patchToHere`(真则落入分支体)。`endList` 用 `concat` 累积各
 分支末尾的无条件 JMP。最后一个分支(else 或末 elseif 体)后**不发** JMP。
 
 没有 `else` 时，最后一个条件的假跳转也去语句末尾：把它接在 `endList` 的链尾（`concat(&endList, falseList)`）再一起回填，
 与 `ifstat` 的 `luaK_concat(fs, &escapelist, flist)` 相同。先回填它、再回填 `endList` 生成的指令一样，但链上相邻的两个节点变成
-「最后一个条件的假跳转」和「第一个分支末尾的 JMP」，中间隔着所有分支；链接是节点之间的偏移（§5.4），分支很长时这种接法比官方早一条指令放不下。
+「最后一个条件的假跳转」和「第一个分支末尾的 JMP」，中间隔着所有分支；链接是节点之间的偏移（§5.4），分支很长时这种接法的上限与官方差一条指令，差在哪一边取决于最后一个分支以什么结尾
+（最后一个分支是空的时少容纳一条，以一条 `if` 语句结尾时多容纳一条）。
 
 ### 6.4 while 与 repeat-until
 

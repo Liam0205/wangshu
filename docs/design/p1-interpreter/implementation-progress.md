@@ -1922,7 +1922,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   P4 编译它们，`SELF` 经宿主助手执行，助手读 `RK(C)` 的顺序与解释器相同。
 - **验证**：
   - `internal/frontend/compile` 的 `TestMethodNameBeyondRKRange` 六段：方法名是第 256 个常量（还放得进）、第 257 个、第 301 个，带实参，接收者是字符串常量，接收者是另一次调用的结果。
-    断言 `SELF` 的 `A` 和 `C`、方法名在寄存器里时它前面那条 `LOADK` 的目标寄存器和常量、后面 `CALL` 的 `A` 和 `B`、函数的寄存器个数；期望值是 `luac5.1 -l` 在同样的源码上给出的。
+    断言 `SELF` 的 `A` 和 `C`、方法名在寄存器里时它前面那条 `LOADK` 的目标寄存器和常量、实参各自放进哪个寄存器（第一个实参接着用方法名用过的 `R(A+2)`）、后面 `CALL` 的 `A` 和 `B`、函数的寄存器个数；期望值是 `luac5.1 -l` 在同样的源码上给出的。
+    源码前面垫的常量只占一个寄存器，所以寄存器个数由方法调用决定（六段是 4、5、5、6、4、5）；方法名的寄存器不释放时带实参的两段失败。
   - `test/difftest` 的 `TestDiff_MethodNameBeyondRKRange`（每种构建）：十二种方法调用、三种在函数里出错的方法调用、九种别的带常量操作数的写法，各在 200、255、256、300 个数字常量后面执行，共 96 段，
     与 `lua5.1` 比较（没有装 `lua5.1` 时与记下来的官方输出比较）。255 个时第一个常量还放得进、第二个放不进。
   - `test/difftest` 的 `TestTiered_MethodNameBeyondRKRange`（P3、P4）五个内核：内核开头有 300 个数字常量，循环体里是一条方法调用，方法是宿主函数或者由 `__index` 处理函数给出；
@@ -2029,7 +2030,36 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   字面量与别的值一样先装进寄存器、再由 `jumpOnCond` 发 `TESTSET` 和 `JMP`。区别在前面的操作数留下的待定跳转去哪里：它们的落点是「这个操作数开始的地方」，
   有 `LOADBOOL` 和测试时，跳过来的执行先把寄存器写成这个字面量再往下走；只有一条 `JMP` 时，跳过来的执行直接被带到整个表达式的出口，寄存器里还是前一个操作数的值。
   前一条语句留下的跳转更糟：`jump()` 把它们串到这条 `JMP` 所在的链上，取值时被当成「带着值的测试」回填，前一条语句的条件用的 `TEST` 被改写成往结果寄存器里存值的 `TESTSET`。
-- **修法**：`goIfTrue` / `goIfFalse` 去掉这两个分支，与 5.1.5 的 `lcode.c` 一致。常用的写法里受影响的是 `x and true or false` 这一类：现在多一条 `LOADBOOL` 和一条 `TEST`，与 `luac5.1` 生成的相同。
+- **修法**：`goIfTrue` / `goIfFalse` 去掉这两个分支，与 5.1.5 的 `lcode.c` 一致。指令跟着变的写法有两类，现在都与 `luac5.1` 生成的逐条相同。
+  一类是含布尔字面量的 `and` / `or`。`x and true or false` 作条件时，从一条 `TEST`、三条 `JMP` 变成三条 `TEST`、三条 `JMP`、两条 `LOADBOOL`；
+  取值时，从一条 `TEST`、三条 `JMP`、三条 `LOADBOOL` 变成两条 `TEST`、两条 `JMP`、两条 `LOADBOOL`，少一条。
+  另一类是条件整个就是字面量 `false` 的语句，它们的条件也经过 `goIfTrue`：`repeat … until false`、`while false do … end`、`if false then`、`elseif false then`，
+  各从一条 `JMP` 变成 `LOADBOOL`、`TEST`、`JMP` 三条。`while true do … end`、`repeat … until true`、`if true then` 和条件是 `nil` 的写法没有变。
+- **耗时**：结果没有变，多出来的指令在循环体很短的循环上量得到。每个版本六个函数排列（`-ldflags=-randlayout=1..6`），每个排列一个进程，进程里建 9 个新的 State 各执行一遍脚本取中位数，
+  两个版本交替、独占执行（`GOMAXPROCS=1`），量的时候 1 分钟 load 在 6.6 到 12.9 之间。每段脚本把内核调 20 次、每次 100 万轮；表里是六个排列的最小值 / 中位数 / 最大值，单位毫秒。
+
+  | 内核 | 构建 | 修改前 | 修改后 | 中位数之比 |
+  |---|---|---|---|---|
+  | `repeat i = i + 1 if i > n then break end until false` | 默认 | 194.94 / 196.10 / 196.62 | 318.33 / 320.05 / 324.02 | 1.63 |
+  | 同上 | P4 | 83.91 / 84.16 / 84.18 | 90.72 / 90.83 / 90.89 | 1.08 |
+  | 同上 | P3 | 364.02 / 367.24 / 370.11（没有升层） | 116.33 / 116.46 / 116.79（升层了） | 0.32 |
+  | 循环体多两条加法的同一种循环 | 默认 | 386.74 / 387.62 / 404.54 | 492.32 / 494.51 / 557.94 | 1.28 |
+  | 同上 | P3 | 165.76 / 166.36 / 166.63 | 192.57 / 192.93 / 193.54 | 1.16 |
+  | 同上 | P4 | 99.65 / 99.78 / 100.41 | 106.53 / 107.02 / 107.26 | 1.07 |
+  | 第一行的循环改用 `while true do … end` 写 | 默认 | 195.25 / 195.51 / 196.25 | 195.65 / 196.24 / 197.90 | 1.00（重叠） |
+  | 同上 | P3 | 364.60 / 368.28 / 369.36 | 363.01 / 364.15 / 368.33 | 0.99（重叠） |
+  | 同上 | P4 | 83.93 / 84.03 / 84.67 | 83.89 / 83.93 / 84.22 | 1.00（重叠） |
+  | `if i > 5 and true or false then c = c + 1 end` 放在数值 for 里 | 默认 | 287.40 / 306.46 / 318.75 | 385.35 / 387.25 / 387.88 | 1.26 |
+  | 同上 | P3 | 127.16 / 127.31 / 127.50 | 149.04 / 149.69 / 150.21 | 1.18 |
+  | 同上 | P4 | 82.34 / 82.45 / 82.53 | 87.22 / 87.40 / 87.64 | 1.06 |
+  | `local v = (i > 5) and true or false if v then c = c + 1 end` 放在数值 for 里 | 默认 | 392.92 / 431.66 / 433.62 | 427.57 / 428.98 / 432.28 | 0.99（重叠） |
+  | 同上 | P3 | 143.20 / 143.38 / 143.48 | 154.81 / 155.18 / 155.55 | 1.08 |
+  | 同上 | P4 | 88.68 / 88.70 / 88.79 | 90.44 / 90.51 / 90.73 | 1.02 |
+
+  没有标「重叠」的行两组范围都是分开的。第三行的 0.32 不是修复带来的加速：这个内核修改前只有 8 条指令，不到升层的最短长度（`MinPromotableCodeLen`，10 条），留在解释器里；
+  多了两条指令之后正好 10 条，被 P3 编译了。循环体长一些、两边都升层的那一组（第四到六行）才是同样条件下的比较。量的只有这五段脚本；循环体越短，多出来的两条指令占的比例越大，第一行是最短的循环体。
+  要不要给条件是字面量 `false` 的三种语句另外生成一条 `JMP`（那样指令清单在这三种写法上与 `luac5.1` 不同）需要决定，记在 [#413](https://github.com/Liam0205/wangshu/issues/413)。
+  只在 `goIfTrue` 里判断「没有待定的跳转时发一条 `JMP`」的改法试过，下面的 `TestBooleanLiteralOperandIsTested`、`TestSetListBatchWordIsLeftAlone` 和 `TestDiff_ConstructorBeforeBooleanLiteral` 会失败。
 - **量过的范围**：七种叶子（`1`、`'hi'`、`nil`、`true`、`false`、一个非 nil 的局部变量、一个 nil 的局部变量）、`and` / `or` 两种运算符，四个叶子的全部五种括号方式，
   加上三个叶子、两个叶子和带 `not`、带 `==` 的几种，共 102998 个表达式，每个既取值又放进 `if`。修改前取值不同的有 980 个，全部含下面八种写法之一（`E` 是一个 `and` / `or` 表达式）：
   `(E and true) or Z`、`(E and false) and Z`、`(E or true) or Z`、`(E or false) and Z`、`E and (true or Z)`、`E and (false and Z)`、`E or (true or Z)`、`E or (false and Z)`；
@@ -2039,26 +2069,30 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 - **与 `luac5.1 -l` 逐条比较**：600 段随机生成的 `and` / `or` 表达式（叶子里有布尔字面量、比较、调用、表构造式；作局部变量的初值、条件、实参、表构造式的项）里，
   这次改动改变了 192 段的指令，其中 186 段现在与 `luac5.1` 的操作码序列相同（修改前 0 段）；600 段里与 `luac5.1` 相同的从 384 段变成 570 段。
   剩下的 30 段是另外两处与这次无关的差别（条件是字面量 `nil` 时官方按 `false` 装进寄存器、表构造式里记录字段的值是布尔或 nil 时官方把它放进常量表，登记在 [#407](https://github.com/Liam0205/wangshu/issues/407)）。
-  2240 段 `if` 语句的指令没有变；仓库现成的 86 个脚本里有 3 个变了（官方测试套的 `constructs.lua` 和两段带逻辑运算的脚本）。
+  上一节那 2240 段随机生成的 `if` 语句，条件里没有布尔字面量，指令没有变（条件是字面量 `false` 的 `if` 会变，见「修法」）；
+  仓库现成的 86 个脚本里有 3 个变了：官方测试套的 `constructs.lua`（第 14、15 行的 `and` / `or` 和第 32 行的 `while false do end`）和两段带逻辑运算的脚本。
 - **连带的一种表现**：多出来的那条 `JMP` 紧跟在一个很大的表构造式后面时，回填会把 `SETLIST` 放批号的那个字当成 `TESTSET` 改写：26901 个元素的表后面写 `local r = false and 1`，
-  官方得到 `26901  7`，望舒得到 `26900  nil`。现在这条 `JMP` 前面是字面量的测试，这条途径没有了。官方自己也有的另一条途径（比较后面紧跟这样的构造式）两边结果相同，见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
+  官方得到 `26901  7`，望舒得到 `26900  nil`；后面写 `while false do … end`、`if false then … end` 也一样。现在这条 `JMP` 前面是字面量的测试，这条途径没有了。官方自己也有的另一条途径（比较后面紧跟这样的构造式）两边结果相同，见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 - **升层**：新的指令序列（`LOADBOOL` 后面跟着对同一个寄存器的 `TEST`）P3、P4 都编译，`TestTiered_BooleanLiteralShortCircuit` 的内核在两个升层上都进入了升层代码，结果与解释器、与 `lua5.1` 相同。
 - **验证**：
   - `internal/frontend/compile` 的 `TestBooleanLiteralOperandIsTested`：三段源码（两段是表达式里前面有操作数，一段是前面有一条 `if` 语句）的指令与 `luac5.1 -l` 的清单逐条相同；
-    `TestSetListBatchWordIsLeftAlone`：批号 539 的构造式后面接四种布尔字面量的 `and` / `or`，批号字不变。
+    `TestBooleanLiteralConditionIsTested`：条件是字面量 `false` 的四段源码（`repeat … until false`、循环体里有被捕获的局部变量的同一种循环、`while false`、带 `elseif` 的 `if false`）的指令与 `luac5.1 -l` 的清单逐条相同；
+    `TestSetListBatchWordIsLeftAlone`：批号 539 的构造式后面接四种布尔字面量的 `and` / `or`、一个 `while false` 循环、一条 `if false` 语句，批号字不变。
   - `test/difftest` 的 `TestDiff_BooleanLiteralShortCircuit`（每种构建）：十四种写法乘七种叶子的三次方，共 4802 个表达式，各取值一次、作条件一次，
     与用 `if` 语句写的参照比较，并要求 `lua5.1` 给出同样的结果；`TestDiff_StatementBeforeBooleanLiteral`：上面的 816 次，参照是把字面量换成值为 `true` / `false` 的局部变量的同一段代码；
-    `TestDiff_ConstructorBeforeBooleanLiteral` 三段：26901 个元素的表后面接布尔字面量的 `and` / `or`，表不少元素。
+    `TestDiff_ConstructorBeforeBooleanLiteral` 五段：26901 个元素的表后面接布尔字面量的 `and` / `or`、`while false` 循环、`if false` 语句，表不少元素。
   - `test/difftest` 的 `TestTiered_BooleanLiteralShortCircuit`（P3、P4）：内核里是上面八种写法各一个、两个条件，以及一条 `if` 语句和一个 `while` 循环后面各接一个，四种执行方式互相比较并与 `lua5.1` 比较。
-  - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 三段、`TestSetListBatchWordIsLeftAlone` 四段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
-    `TestDiff_StatementBeforeBooleanLiteral` 失败（816 次里 84 次不同）；`TestDiff_ConstructorBeforeBooleanLiteral` 三段失败；`TestTiered_BooleanLiteralShortCircuit` 在 P3、P4 上失败。
+    `TestTiered_BooleanLiteralCondition`（P3、P4）：三个内核，分别是用 `break` 退出的 `repeat … until false`、用 `return` 退出的同一种循环、`while false` 循环加上放在数值 for 里的 `if false … elseif`；
+    三个内核单独执行时在 P3、P4 上都进入了升层代码。这些写法修改前的结果就是对的，这个测试在去掉修复时也通过，它看的是新的指令在升层代码里的结果。
+  - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 三段、`TestBooleanLiteralConditionIsTested` 四段、`TestSetListBatchWordIsLeftAlone` 六段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
+    `TestDiff_StatementBeforeBooleanLiteral` 失败（816 次里 84 次不同）；`TestDiff_ConstructorBeforeBooleanLiteral` 五段失败；`TestTiered_BooleanLiteralShortCircuit` 在 P3、P4 上失败。
 - **变异**（默认构建，包与上一节的表相同，每行改一处）：
 
   | 改法 | 失败的测试 |
   |---|---|
-  | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestSetListBatchWordIsLeftAlone` 里三段 `false and`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的两段 |
+  | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestSetListBatchWordIsLeftAlone` 里五段（三段 `false and`、`while false`、`if false`），`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的四段（`true or` 以外的） |
   | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 三段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
-  | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | `TestBooleanLiteralOperandIsTested` 的第一段，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的一段，另有 `TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
+  | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的三段（作条件的三种），另有 `TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
 
 ## 相关
 

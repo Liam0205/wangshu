@@ -16,8 +16,11 @@
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
 - **【已完成 2026-11-30，#406】布尔字面量作 `and` / `or` 的左操作数时取值与官方不同** — `((1 or false) and true) or false` 官方是 `true`，望舒是 `1`；`if a then end` 后面的 `local x = true or 1` 官方是 `true`，望舒拿到 `a` 的值。
-  `goIfTrue` / `goIfFalse` 对布尔字面量只发一条 `JMP`，是 5.1.4 的写法；5.1.5 改成先装进寄存器再测试，现在望舒也是。同样的表达式作条件时不受影响。
+  `goIfTrue` / `goIfFalse` 对布尔字面量只发一条 `JMP`，是 5.1.4 的写法；5.1.5 改成先装进寄存器再测试，现在望舒也是。同样的表达式作条件时走的分支修改前后相同。
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
+- **【未定，要决定】条件整个就是字面量 `false` 的语句多两条指令，短循环量得到变慢** — #406 的修复之后 `repeat … until false`、`while false do`、`if false then` 与 `luac5.1` 一样先装进寄存器再测试；
+  循环体最短的 `repeat … until false` 在解释器上慢 63%，P4 上慢 8%。见 [#413](https://github.com/Liam0205/wangshu/issues/413)。
 
 - **【未定，要决定】很大的表构造式后面紧跟一条补出来的跳转时少一批元素，官方 5.1.5 有同样的缺陷** — 见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 
