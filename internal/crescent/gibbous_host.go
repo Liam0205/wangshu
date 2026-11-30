@@ -178,8 +178,9 @@ func (st *State) gibCI(th *thread) *callInfo {
 // publishRegBase leaves the byte address of the top frame's registers in the
 // transfer word. A compiled Wasm frame keeps that address in a local and takes
 // it from this word whenever something outside it may have changed it: after a
-// callee it reached through call_indirect returned, and after a helper that
-// reported a moved value stack (okStatus).
+// callee it reached through call_indirect returned, after a helper that
+// reported a moved value stack (okStatus), and when a generic for ends
+// (TForLoop).
 func (st *State) publishRegBase(th *thread) {
 	st.arena.SetWordAt(st.ciTransferRef, uint64((th.stackBaseW+uint32(th.cur.base))*8))
 }
@@ -908,8 +909,9 @@ func (st *State) LoopBudgetAddr() uint32 {
 }
 
 // CITransferAddr returns the linear-memory byte address of the ci-transfer
-// relay word (P3 PW10 R3). A gibbous->gibbous call_indirect direct call passes
-// the callee/refreshed base byte offset through this word.
+// relay word (P3 PW10 R3), through which Go hands a compiled Wasm frame a
+// register base: the callee's before a call_indirect, and the frame's own
+// afterwards and wherever publishRegBase is called.
 func (st *State) CITransferAddr() uint32 {
 	return uint32(st.ciTransferRef)
 }
@@ -1277,9 +1279,10 @@ const (
 // SetGibbous(true) + reMirrorTop — field-for-field identical to the
 // crescent->gibbous entry's enterGibbous (gibbous_host.go), differing only in
 // "not doing code.Run here, running via the caller's call_indirect instead". The
-// callee RETURN pops this frame + writes the refreshed caller base to the
-// transfer word via DoReturn (symmetric to enterGibbous where the trampoline
-// pops the frame).
+// callee pops this frame when it returns and leaves the refreshed caller base
+// in the transfer word: its Wasm return fast path, DoReturn, or TailCall when it
+// ends in a Lua tail call (symmetric to enterGibbous where the trampoline pops
+// the frame).
 func (st *State) tryIndirectCallee(th *thread, ci *callInfo, a, b, c int32) (int64, bool) {
 	if !profileEnabled || th != st.mainTh {
 		return 0, false // coroutine threads do not tier up (§5); a non-profile build has no gibbous
@@ -1349,8 +1352,8 @@ func (st *State) tryIndirectCallee(th *thread, ci *callInfo, a, b, c int32) (int
 // **base refresh (PW6 core, fallback path)**: the callee frame may growStack,
 // relocating the value-stack segment in the arena, invalidating this frame's
 // $base. On return the fallback path recomputes the new base byte offset from
-// the current stackBaseW + ci.base (even); the R3 direct-call path's base
-// refresh is done by the callee RETURN via DoReturn writing the transfer word.
+// the current stackBaseW + ci.base (even); on the R3 direct-call path the
+// callee's return leaves it in the transfer word (see tryIndirectCallee).
 //
 // Returns (i64 tri-state, dispatched on the Wasm side; the negative check must
 // come before the odd/even check):

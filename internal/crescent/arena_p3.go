@@ -23,9 +23,9 @@ type p3Env struct {
 
 // wasmTier says whether compiled code in this build is P3's Wasm. Wasm code
 // keeps a frame's register base in a local and writes the top word itself, so
-// the Go boundary has two things to do for it that the other builds skip:
-// take th.top from the top word (syncCurFromSeg) and tell a frame when its
-// registers moved (okStatus).
+// the Go boundary has things to do for it that the other builds skip: take
+// th.top from the top word (syncCurFromSeg), and tell a frame when its
+// registers moved (okStatus, and TForLoop when the loop ends).
 const wasmTier = true
 
 // newStateArena builds the main State arena —— under the wangshu_p3 build it
