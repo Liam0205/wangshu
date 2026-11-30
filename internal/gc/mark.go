@@ -10,8 +10,9 @@ import (
 func (c *Collector) markRoots() {
 	c.gray = c.gray[:0]
 	// A collection ends with these three lists empty. One that did not reach its end (an
-	// internal fault, which the public API reports as an error and survives) leaves the
-	// tables and node indexes of a heap that has changed since.
+	// internal fault, which the public API reports as an error) leaves the tables and node
+	// indexes of a heap that has changed since. Emptying them does not make the heap after
+	// such a collection sound: the colors it left are still there.
 	c.weakList = c.weakList[:0]
 	c.unsettledKeys = c.unsettledKeys[:0]
 	c.deadKeyList = c.deadKeyList[:0]
