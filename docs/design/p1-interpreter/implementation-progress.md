@@ -1946,8 +1946,10 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 - **[#402](https://github.com/Liam0205/wangshu/issues/402) 跳转链的链接**：去同一个目标的待定跳转串成一条链，每个节点的 sBx 里放的是到下一个节点的偏移（[04](./04-frontend-parser-codegen.md) §5.4）。
   `concat` 把一条链接到另一条末尾时直接写这个偏移。两个节点相隔超过 131071 条指令时偏移回绕，之后沿着链走到一个不存在的位置，`wangshu.Compile` 里出 Go panic
   （`index out of range`），一直传到调用 `Compile` 的宿主；经 `loadstring` 编译时脚本得到的是 `wangshu: internal VM panic`。官方的 `luaK_concat` 用 `fixjump` 写链接，报 `control structure too long`。
-  量到会 panic 的写法：同一个 `while` 循环里相隔这么远的两个 `break`；`a or {很长的表构造式} or b`、`a and {…} and b`。
-  `if … elseif … else` 的分支相隔这么远时修改前报的就是 `control structure too long`（先在别处的检查上被发现）。现在 `concat` 也经 `fixJump` 写。
+  链上只有这两个节点时不 panic：回填时先读坏掉的链接、再给第一个节点写偏移，写偏移的范围检查先报了错。链上再加第三个节点时，`concat` 要从头走到链尾，走到坏掉的链接就越界。
+  逐个量过十三种写法（相隔 131080 条指令；官方全部报 `control structure too long`）。修改前 panic 的六种：`while`、`repeat`、数值 for 里的三个 `break`（前两个相隔这么远），
+  `local r = a or {很长的表构造式} or b`、`local r = a and {…} and b`，`if a and {…} and c then`。修改前就报 `control structure too long` 的七种：`while`、`repeat` 里只有两个 `break`，
+  `local r = a or {…}`，三个分支和四个分支的 `if … elseif … else`，`if a or {…} or c then`，`while a or {…} or c do`。现在 `concat` 也经 `fixJump` 写，十三种都报错。
 - **[#403](https://github.com/Liam0205/wangshu/issues/403) 内层函数的个数和常量的个数**：`CLOSURE` 用 Bx（18 位）放内层函数的下标，`exprFunc` 不检查个数。
   一个函数里直接写的函数字面量到第 262145 个时下标回绕，创建出来的是第 1 个函数字面量。官方两张表（内层函数、常量）用的是同一个上限和同一句报错：最多 262143 项，
   再多报 `constant table overflow`。望舒的常量表原来容纳 262144 项，比官方多一项。现在两张表都是最多 262143 项。
@@ -1962,7 +1964,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | `if` 的分支 | 131071 | 131071 | 131071 |
   | 后面有 `else` 的分支 | 131070 | 131070 | 131070 |
   | `repeat` 循环里的两个 `break` 之间 | 131070 | 131070 | 131070 |
-  | `while` 循环里的两个 `break` 之间 | 131066 | 131066 | 131066；再多一条不是报错，是 panic |
+  | `while` 循环里的两个 `break` 之间 | 131066 | 131066 | 131066 |
   | 一个函数里的函数字面量 | 262143 | 262143 | 262144 也编译通过；262145 个时最后一个是第 1 个 |
   | 一个函数里互不相同的常量 | 262143 | 262143 | 262144 |
 
@@ -1975,12 +1977,13 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   upvalue 下标不超过 60；`CLOSURE` 的 Bx 是这次补的；sBx 现在只有 `fixJump` 一处写偏移（`jump()` 和 `FORPREP` / `FORLOOP` 先写占位的 -1）。
 - **验证**：
   - `internal/frontend/compile` 的 `TestNumericForBodyAtTheJumpLimit`（循环体 131070、131071、131072 条指令；放得下的一种还断言两条指令的偏移是 N 和 -(N+1)）、
-    `TestJumpListMembersTooFarApart`（七种相隔太远的写法都报 `control structure too long`、不 panic，两种离得近的照常编译）、
+    `TestJumpListMembersTooFarApart`（十一种相隔太远的写法都报 `control structure too long`、不 panic，两种离得近的照常编译）、
     `TestFunctionLiteralAndConstantCounts`（262143 个通过，最后一条 `CLOSURE` 的下标是 262142；262144 个报错；常量同样两段）。
-  - `test/difftest` 的 `TestDiff_OperandLimits`（每种构建）：上表的十种写法各在上限处用 `loadstring` 编译并执行、在上限加 1 处要求编译不通过，五种相隔太远的跳转链要求 `loadstring` 返回 nil 和 `control structure too long`；
+  - `test/difftest` 的 `TestDiff_OperandLimits`（每种构建）：上表的十种写法各在上限处用 `loadstring` 编译并执行、在上限加 1 处要求编译不通过，七种相隔太远、链上有第三个节点的跳转链要求 `loadstring` 返回 nil 和 `control structure too long`；
     与 `lua5.1` 比较，没有装 `lua5.1` 时与记下来的结果比较。
-  - 把三处修改都去掉（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 五段 panic
-    （`if` 语句后面接 `break`、`if` 的分支两段修改前就报错，通过）；`TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；`TestDiff_OperandLimits` 八段失败（数值 for、函数字面量、常量、五种跳转链）。
+  - 把三处修改都去掉（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 七段 panic
+    （链上有第三个节点的七种；只有两个 `break`、`if` 语句后面接 `break`、`if` 的分支、两个操作数的 `or` 四段修改前就报错，通过）；`TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；
+    `TestDiff_OperandLimits` 十段失败（数值 for、函数字面量、常量、七种跳转链）。
 
 ## 相关
 

@@ -79,25 +79,35 @@ func TestNumericForBodyAtTheJumpLimit(t *testing.T) {
 // TestJumpListMembersTooFarApart is about the links of a jump list (#402). Pending jumps to one
 // target are chained through their own sBx fields, each holding the offset to the next member,
 // so two members more than 131071 instructions apart cannot be linked and the function is too
-// long, as it is for luaK_concat.
+// long, as it is for luaK_concat. A list of just those two members is turned away when it is
+// patched; a list that gets a third member is walked to its end first, across the link that
+// does not fit.
 func TestJumpListMembersTooFarApart(t *testing.T) {
 	far := strings.Repeat("x = 1\n", 131080)
 	for _, tc := range []struct{ name, src string }{
-		{"two breaks of one loop",
+		{"two breaks of a while",
+			"local x, y\nwhile true do\nif y then break end\n" + far + "break\nend\n"},
+		{"three breaks of a while",
 			"local x, y\nwhile true do\nif y then break end\n" + far + "if y then break end\nbreak\nend\n"},
-		{"three breaks of one loop",
-			"local x, y\nwhile true do\nif y then break end\n" + far + "if y then break end\nif y then break end\nbreak\nend\n"},
-		{"two breaks after other code",
+		{"three breaks of a repeat",
+			"local x, y\nrepeat\nif y then break end\n" + far + "if y then break end\nbreak\nuntil true\n"},
+		{"three breaks of a numeric for",
+			"local x, y\nfor i = 1, 2 do\nif y then break end\n" + far + "if y then break end\nbreak\nend\n"},
+		{"three breaks after other code",
 			"local x, y, z\n" + strings.Repeat("z = 5\n", 140000) +
 				"while true do\nif y then break end\n" + far + "if y then break end\nbreak\nend\n"},
 		{"an if statement before a break",
 			"local x, c\nwhile true do\nif c then\n" + far + "end\nbreak\nend\n"},
 		{"branches of an if statement",
 			"local x, a, b, c\nif a then x = 0 elseif b then\n" + far + "elseif c then x = 3 else x = 4 end\n"},
-		{"operands of or",
+		{"two operands of or",
+			"local a, x\nlocal r = a or {" + strings.Repeat("x,", 131080) + "}\n"},
+		{"three operands of or",
 			"local a, b, x\nlocal r = a or {" + strings.Repeat("x,", 131080) + "} or b\n"},
-		{"operands of and",
+		{"three operands of and",
 			"local a, b, x\nlocal r = a and {" + strings.Repeat("x,", 131080) + "} and b\n"},
+		{"three operands of and in a condition",
+			"local a, c, x\nif a and {" + strings.Repeat("x,", 131080) + "} and c then x = 1 end\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, msg := compileOrMessage(t, tc.src); msg != "control structure too long" {
@@ -108,9 +118,9 @@ func TestJumpListMembersTooFarApart(t *testing.T) {
 	// The same shapes compile when the members are close enough.
 	near := strings.Repeat("x = 1\n", 1000)
 	for _, tc := range []struct{ name, src string }{
-		{"two breaks of one loop, near",
+		{"three breaks of a while, near",
 			"local x, y\nwhile true do\nif y then break end\n" + near + "if y then break end\nbreak\nend\n"},
-		{"operands of or, near",
+		{"three operands of or, near",
 			"local a, b, x\nlocal r = a or {" + strings.Repeat("x,", 1000) + "} or b\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -32,15 +32,18 @@ var operandLimitCases = []struct {
 	{"constants", `"local a " .. numbers(n) .. " return a"`, 262143, "262143.5"},
 }
 
-// jumpListFarCases have two members of one jump list more than 131071 instructions apart: the
-// members are chained through their offset fields, so the link itself does not fit (#402).
-// loadstring has to return nil and "control structure too long", as it does in lua5.1.
+// jumpListFarCases have two members of one jump list more than 131071 instructions apart, and
+// a third member after them: the members are chained through their offset fields, so the link
+// between the first two does not fit (#402). loadstring has to return nil and "control
+// structure too long", as it does in lua5.1.
 var jumpListFarCases = []struct{ name, gen string }{
-	{"two_breaks_of_a_while", `"local x, y while true do if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end break end"`},
-	{"three_breaks_of_a_while", `"local x, y while true do if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end if y then break end break end"`},
-	{"two_breaks_after_other_code", `"local x, y, z " .. rep("z = 5 ", 140000) .. "while true do if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end break end"`},
-	{"operands_of_or", `"local a, b, x local r = a or {" .. rep("x,", 131080) .. "} or b"`},
-	{"operands_of_and", `"local a, b, x local r = a and {" .. rep("x,", 131080) .. "} and b"`},
+	{"three_breaks_of_a_while", `"local x, y while true do if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end break end"`},
+	{"three_breaks_of_a_repeat", `"local x, y repeat if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end break until true"`},
+	{"three_breaks_of_a_numeric_for", `"local x, y for i = 1, 2 do if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end break end"`},
+	{"three_breaks_after_other_code", `"local x, y, z " .. rep("z = 5 ", 140000) .. "while true do if y then break end " .. rep("x = 1 ", 131080) .. "if y then break end break end"`},
+	{"three_operands_of_or", `"local a, b, x local r = a or {" .. rep("x,", 131080) .. "} or b"`},
+	{"three_operands_of_and", `"local a, b, x local r = a and {" .. rep("x,", 131080) .. "} and b"`},
+	{"three_operands_of_and_in_a_condition", `"local a, c, x if a and {" .. rep("x,", 131080) .. "} and c then x = 1 end"`},
 }
 
 // TestDiff_OperandLimits compiles each source with loadstring at its limit and one past it, and
