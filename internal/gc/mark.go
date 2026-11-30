@@ -112,7 +112,8 @@ var modeName = []byte("__mode")
 // collector's scratch flags), which every later table that uses it reads, however many
 // metatables there are. The header is read here anyway, to mark the metatable, so a table
 // whose metatable has been looked at costs no memory access beyond that. The sweep clears
-// the bits on every object it keeps, and the metatable is one of those: it is marked here.
+// the bits on every object of its chain that it keeps, and the metatable is one of those:
+// it is marked here, and every table is linked to the chain when it is allocated.
 func (c *Collector) markMetatable(t arena.GCRef) (weakKey, weakVal bool) {
 	mt := object.TableMetaRef(c.a, t)
 	if mt.IsNull() {
