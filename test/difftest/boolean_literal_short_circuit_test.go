@@ -1,0 +1,104 @@
+package difftest
+
+import (
+	"strings"
+	"testing"
+)
+
+// booleanLiteralShortCircuitSrc evaluates and / or expressions that have a literal true or
+// false as a left operand, behind or ahead of another and / or (#406), and checks each against
+// a reference written with if statements. X, Y and Z run over seven operands: three constants
+// that are true or nil, the two boolean literals, a local that holds a number and one that
+// holds nil. Every expression is taken once as a value and once as a condition. The script
+// returns how many it evaluated, how many differed from the reference, and the first that did.
+const booleanLiteralShortCircuitSrc = `
+local function AND(x, y) if x then return y else return x end end
+local function OR(x, y) if x then return x else return y end end
+local leaves = {
+  {"1", 1}, {"'hi'", "hi"}, {"nil", nil}, {"true", true}, {"false", false}, {"a", 7}, {"b", nil},
+}
+local forms = {
+  {"((X or Y) and true) or Z", function(x, y, z) return OR(AND(OR(x, y), true), z) end},
+  {"((X or Y) and false) and Z", function(x, y, z) return AND(AND(OR(x, y), false), z) end},
+  {"((X and Y) or true) or Z", function(x, y, z) return OR(OR(AND(x, y), true), z) end},
+  {"((X and Y) or false) and Z", function(x, y, z) return AND(OR(AND(x, y), false), z) end},
+  {"(X or Y) and (true or Z)", function(x, y, z) return AND(OR(x, y), OR(true, z)) end},
+  {"(X or Y) and (false and Z)", function(x, y, z) return AND(OR(x, y), AND(false, z)) end},
+  {"(X and Y) or (true or Z)", function(x, y, z) return OR(AND(x, y), OR(true, z)) end},
+  {"(X and Y) or (false and Z)", function(x, y, z) return OR(AND(x, y), AND(false, z)) end},
+  {"(X or true) and Z", function(x, y, z) return AND(OR(x, true), z) end},
+  {"(X and false) or Z", function(x, y, z) return OR(AND(x, false), z) end},
+  {"true or (X and Y)", function(x, y, z) return true end},
+  {"false and (X or Y)", function(x, y, z) return false end},
+  {"not ((X or Y) and true) or Z", function(x, y, z) return OR(not AND(OR(x, y), true), z) end},
+  {"((X or Y) and true) == Z", function(x, y, z) return AND(OR(x, y), true) == z end},
+}
+local count, bad, first = 0, 0, ""
+local batch = {}
+local function flush()
+  if #batch == 0 then return end
+  local src = {"local a, b = 7, nil local r, c = {}, {}"}
+  for i, e in ipairs(batch) do
+    src[#src + 1] = "r[" .. i .. "] = " .. e[1]
+    src[#src + 1] = "if " .. e[1] .. " then c[" .. i .. "] = true else c[" .. i .. "] = false end"
+  end
+  src[#src + 1] = "return r, c"
+  local r, c = assert(loadstring(table.concat(src, "\n")))()
+  for i, e in ipairs(batch) do
+    count = count + 1
+    if r[i] ~= e[2] or c[i] ~= (e[2] and true or false) then
+      bad = bad + 1
+      if first == "" then first = e[1] .. " gave " .. tostring(r[i]) .. ", want " .. tostring(e[2]) end
+    end
+  end
+  batch = {}
+end
+for _, f in ipairs(forms) do
+  for _, x in ipairs(leaves) do for _, y in ipairs(leaves) do for _, z in ipairs(leaves) do
+    local e = f[1]:gsub("X", x[1]):gsub("Y", y[1]):gsub("Z", z[1])
+    batch[#batch + 1] = {e, f[2](x[2], y[2], z[2])}
+    if #batch == 60 then flush() end
+  end end end
+end
+flush()
+return count, bad, first`
+
+// TestDiff_BooleanLiteralShortCircuit requires every expression of
+// booleanLiteralShortCircuitSrc to match its reference, here and in lua5.1.
+func TestDiff_BooleanLiteralShortCircuit(t *testing.T) {
+	const want = "4802\t0\t"
+	if oracle := findOracle(); oracle != "" {
+		if got := strings.TrimSuffix(runOracle(t, oracle, wrapForOracle(booleanLiteralShortCircuitSrc)), "\n"); got != want {
+			t.Errorf("the recorded result is not lua5.1's:\n  recorded: %q\n  lua5.1:   %q", want, got)
+		}
+	}
+	if got := strings.TrimSuffix(runWangshu(t, booleanLiteralShortCircuitSrc), "\n"); got != want {
+		t.Errorf("wangshu:\n  got:  %q\n  want: %q", got, want)
+	}
+}
+
+// TestDiff_ConstructorBeforeBooleanLiteral builds a table whose last SETLIST carries batch
+// number 539 in the word after it, a word that reads as a TESTSET, and follows the
+// constructor with an and / or on a boolean literal (#406). The table has to keep its last
+// element.
+func TestDiff_ConstructorBeforeBooleanLiteral(t *testing.T) {
+	oracle := findOracle()
+	for _, c := range []struct{ name, tail string }{
+		{"false_and", "local r = false and 1"},
+		{"true_or", "local r = true or 1"},
+		{"in_a_condition", "if false and t then t = nil end"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := "local t = {" + strings.Repeat("7,", 26901) + "}\n" + c.tail + "\nreturn #t, t[26901]"
+			const want = "26901\t7"
+			if oracle != "" {
+				if got := strings.TrimSuffix(runOracle(t, oracle, wrapForOracle(src)), "\n"); got != want {
+					t.Errorf("the recorded result is not lua5.1's:\n  recorded: %q\n  lua5.1:   %q", want, got)
+				}
+			}
+			if got := strings.TrimSuffix(runWangshu(t, src), "\n"); got != want {
+				t.Errorf("wangshu:\n  got:  %q\n  want: %q", got, want)
+			}
+		})
+	}
+}
