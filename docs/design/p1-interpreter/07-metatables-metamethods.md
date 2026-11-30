@@ -99,7 +99,7 @@ func (vm *VM) getMetatable(v value.Value) value.GCRef {
 ```
 
 - `typeIndexOf(v)`:对 boxed 值取 `Tag(v)` 折叠;对 number(`IsNumber(v)`)返回 `NUMBER` 槽。这是唯一需要把「number 不是 boxed」纳入考量的地方([01](./01-value-object-model.md) §3.2)。
-- **`flags bit0` 快判位的价值**:table/userdata 绝大多数**没有**元表。`HasMetatable()` 是一次 `flags & 1` 位测,**不命中即零成本返回 0**,后续所有元方法查找直接判定「无元方法」。这是 §11 IC/快判优化的基石(对应 05 §6 的「无元方法快速短路」)。
+- **`flags bit0` 快判位的价值**:table/userdata 绝大多数**没有**元表。`HasMetatable()` 是一次 `flags & 1` 位测,**不命中即零成本返回 0**,后续所有元方法查找直接判定「无元方法」。这是 §14.3 快判的基石(对应 05 §6 的「无元方法快速短路」)。
 
 ### 1.3 `getmetatable` / `setmetatable` 语义(含 `__metatable` 保护)
 
@@ -184,9 +184,9 @@ const (
     EvLt                 // __lt
     EvLe                 // __le
     EvCall               // __call
-    EvToString           // __tostring (stdlib tostring/print 用,§10)
+    EvToString           // __tostring (stdlib tostring/print 用,§11)
     EvMetatable          // __metatable (保护,§1.3;非「调用型」事件)
-    EvMode               // __mode   (弱表,§12;非「调用型」事件)
+    EvMode               // __mode   (弱表,§13;非「调用型」事件)
     EvGC                 // __gc     (终结器,语义在 [06] §10;本文仅引用)
     numEvents
 )
@@ -213,8 +213,8 @@ const (
 | `__eq` | `EQ` 且同为 table 或同为 userdata 且 rawequal 假 | `(a,b)` | 真值 | ✅ | `equalMeta`(§9.1) |
 | `__lt` | `LT` 快路径失败 | `(a,b)` | 真值 | ✅ | `lessThan`(§9.2) |
 | `__le` | `LE` 快路径失败 | `(a,b)`(无 `__le` 回退 `__lt`,见 §9.3) | 真值 | ✅(**有 `__lt` 回退**) | `lessEqual`(§9.3) |
-| `__call` | `CALL`/`TAILCALL` callee 不可调用 | `(callee, args...)` | callee 的返回 | ✅ | `callMeta`(§11) |
-| `__tostring` | `tostring(v)` / `print` | `(v)` | string | ✅(stdlib) | §12 |
+| `__call` | `CALL`/`TAILCALL` callee 不可调用 | `(callee, args...)` | callee 的返回 | ✅ | `callMeta`(§10) |
+| `__tostring` | `tostring(v)` / `print` | `(v)` | string | ✅(stdlib) | §11 |
 | `__metatable` | `getmetatable`/`setmetatable` | —(字段,非调用) | — | ✅ | §1.3 |
 | `__mode` | GC mark/cleartable | —(字段 `"k"`/`"v"`/`"kv"`) | — | ✅ | §13 |
 | `__gc` | GC 终结(userdata 不可达) | `(ud)` | 无 | ✅(**仅 userdata**) | [06](./06-memory-gc.md) §10 |
@@ -382,7 +382,7 @@ func (vm *VM) indexMeta(f *frame, dst int32, t value.Value, key value.Value, slo
 4. `__index` 是 table(string 库表),转去 `string["upper"]` —— raw 命中 `string.upper`(host function)。
 5. 结果 `string.upper` 落 `R(A)`;随后 `CALL` 以 `(s)` 为参数调它(self 已在 `R(A+1)`)。
 
-**所以 string 方法链是「string 值 → string 元表 → `__index=string` 库表 → 方法」**,经一次 `indexMeta` 的 table-`__index` 分支完成。**IC 在此命中率极高**:string 元表与 string 库表常驻不变,`slot` 缓存后同一方法名直达(§11)。
+**所以 string 方法链是「string 值 → string 元表 → `__index=string` 库表 → 方法」**,经一次 `indexMeta` 的 table-`__index` 分支完成。**IC 在此命中率极高**:string 元表与 string 库表常驻不变,`slot` 缓存后同一方法名直达(05 §6)。
 
 ---
 
@@ -1066,7 +1066,7 @@ sweep 阶段(06 §8):
 2. **`cleartable` 阶段**(06 §8.2 GC 主流程,mark 后 sweep 前,原子):遍历 `weakList`,对每个弱表遍历 entry,移除「弱侧对象本轮死白」的 entry。这是 06 §11 所说「弱表 cleartable 是可观察行为」的实现点。**对 06 §8.2 主流程的修改**:在 mark 与 sweep 之间插入 `cleartable()` 步骤(也是 `separateFinalizers` 之后,因为 finalizer 复活的对象不应被弱表 cleartable 误清——**顺序:mark → separateFinalizers(复活)→ cleartable(清弱表死 entry)→ sweep → runFinalizers**,待 06 确认顺序)。
 3. **mark 算法**(06 §5.3)的 `scanObject(Table)` 分支需读 `__mode`:这要求 mark 能访问 table 的元表与其 `__mode` 字段(`rawget`)。本文的 `getMetamethod`/`getMetatable` 是 crescent 侧;06 的 mark 在 gc 侧——**需把按字符串键的原始查找下沉到 object 侧**(`object.TableGetStr`),gc 用它读元表,不跨包依赖 crescent。
 
-记入文档缺口(§15)与对 06 的回填请求。
+记入文档缺口(§16)与对 06 的回填请求。
 
 ### 13.5 弱键表的值:无条件标活(与 5.1 相同)
 
