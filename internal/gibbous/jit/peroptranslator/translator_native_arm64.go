@@ -330,7 +330,8 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 				}
 				// A BB boundary strictly inside the pseudo run would make
 				// the next BB start mid-pseudo and decode data as ops —
-				// reject defensively (same gate as amd64).
+				// reject (same gate as amd64, which says where such a
+				// boundary comes from).
 				if pc+1+closurePseudoSkip(proto, ins) > bb.endPC {
 					return false
 				}
