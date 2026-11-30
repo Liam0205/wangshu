@@ -1339,7 +1339,7 @@ func emitGetTable(em *emitter, pc int32, instr bytecode.Instruction) {
 ```go
 // internal/gibbous/wasm/helpers.go —— 助手注册
 func (c *Compiler) registerHelpers(rt wazero.Runtime) {
-    _, err := rt.NewHostModuleBuilder("env").
+    _, err := rt.NewHostModuleBuilder("host").
         NewFunctionBuilder().WithFunc(c.helpers.hArith).Export("h_arith").
         NewFunctionBuilder().WithFunc(c.helpers.hGetTable).Export("h_gettable").
         NewFunctionBuilder().WithFunc(c.helpers.hCall).Export("h_call").

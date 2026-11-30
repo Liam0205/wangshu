@@ -613,7 +613,7 @@ func (t *Trampoline) hCall(ctx context.Context, st *State, callBase, pc uint32) 
 | **`h_call`** | CALL / TAILCALL | 三向分派(§3.1) | [02-translation](./02-translation.md) §3.6 |
 | **`h_arith`** | 算术 opcode 慢路径 | 双 number 快路径(Wasm 内直发 f64,[02-translation](./02-translation.md) §3.2)失败 → 走元方法(`__add`/`__sub`/.../字符串强转 number) | [02-translation](./02-translation.md) §3.2 + [../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §4 |
 | **`h_gettable`** | GETTABLE / SETTABLE / SELF 的 IC miss | IC 快照命中(同表同代次,加上下标在表内和节点的键,[06-ic-feedback-consume](./06-ic-feedback-consume.md) §1.3)直发;miss → 走完整哈希查找 + `__index`/`__newindex` 元方法链 | [02-translation](./02-translation.md) §3.4 + [06-ic-feedback-consume](./06-ic-feedback-consume.md) §3 |
-| **`h_safepoint`** | back edge(FORLOOP/JMP 回跳) | gcPending 检查 + 触发 GC([05-safepoint-gc](./05-safepoint-gc.md) §3);几乎恒不跳的分支 | [02-translation](./02-translation.md) §3.5 + [05-safepoint-gc](./05-safepoint-gc.md) §3 |
+| **`h_safepoint`** | back edge(FORLOOP/JMP 回跳) | gcPending 检查 + 触发 GC([05-safepoint-gc](./05-safepoint-gc.md) §3);循环配额的记账、步数预算和 context 取消的检查([02-translation](./02-translation.md) §3.5.2);几乎恒不跳的分支 | [02-translation](./02-translation.md) §3.5 + [05-safepoint-gc](./05-safepoint-gc.md) §3 |
 | **`h_alloc`** | NEWTABLE / CLOSURE / CONCAT / SETLIST(可能 rehash) | 分配对象(table/closure/string)——gibbous 代码自身从不分配([05-safepoint-gc](./05-safepoint-gc.md) §1),分配与 GC 都在助手内同步发生 | [02-translation](./02-translation.md) §3.4/§3.7 + [05-safepoint-gc](./05-safepoint-gc.md) §1 |
 | **`h_raise`** | 解释器内在错误点(对 nil 算术、table index is nil/NaN 等翻译产物检出错误) | 构造 `*LuaError` 设 `state.pendingErr`,返回非 0(让 Wasm 帧 status 链冒泡,§4) | [../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §9.4 |
 | **`h_concat`** | CONCAT(多值字符串拼接) | 拼接 + `__concat` 元方法;分配新字符串(经 h_alloc 语义) | [../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §4 |
@@ -651,7 +651,7 @@ func (t *Trampoline) hArith(ctx context.Context, st *State, op, base, pc uint32)
 // internal/gibbous/wasm/helpers.go —— h_safepoint 回边 GC 检查助手
 //
 // 触发:FORLOOP/JMP 回跳([02-translation] §3.5)处,周期性回 Go 检查 GC。
-//   Wasm 侧先 i32.load gcPending 标志,非 0 才 call $h_safepoint(几乎恒不跳)。
+//   Wasm 侧先把循环配额字减一,配额用完或 gcPending 标志非 0 才 call $h_safepoint(几乎恒不跳)。
 // 入参:pc(物化 + context 取消检查用)。
 func (t *Trampoline) hSafepoint(ctx context.Context, st *State, pc uint32) uint32 {
     th := st.runningThread
@@ -675,7 +675,7 @@ func (t *Trampoline) hSafepoint(ctx context.Context, st *State, pc uint32) uint3
 
 要点(两个骨架共同体现的纪律):
 
-- **快路径在 Wasm 侧,慢路径才回 Go**:`h_arith` 只在双 number 快路径失败时才被调(Wasm 侧先尝试 f64 直算,[02-translation](./02-translation.md) §3.2);`h_safepoint` 只在 gcPending 标志非 0 时才被调(Wasm 侧先 `i32.load` 标志)。这是「helper 是慢路径出口」的兑现——热路径(双 number 算术、无 GC 的 back edge)根本不跨层。
+- **快路径在 Wasm 侧,慢路径才回 Go**:`h_arith` 只在双 number 快路径失败时才被调(Wasm 侧先尝试 f64 直算,[02-translation](./02-translation.md) §3.2);`h_safepoint` 只在循环配额用完或 gcPending 标志非 0 时才被调(Wasm 侧先把配额字减一,再 `i32.load` 标志)。这是「helper 是慢路径出口」的兑现——热路径(双 number 算术、配额没有用完也没有 pending 的 back edge)根本不跨层。
 - **慢路径复用 crescent helper**:`h_arith` 调 `st.arithMeta`(crescent 的 arith 元方法 helper,[../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §4)——**不另写一份元方法逻辑**,保证 gibbous 慢路径与 crescent 逐字节同构。这是「正确性优先」的工程手法:慢路径不是性能瓶颈(罕见),复用 crescent 实现既省代码又保证一致。
 - **`h_safepoint` 是 context 取消 + GC 的双职责点**:back edge 是 gibbous 代码周期性回 Go 的唯一点,所以 context 取消检查(§6.2)与 GC 触发([05-safepoint-gc](./05-safepoint-gc.md) §3)都在这里顺带做——与解释器主循环的 opcode 末尾 safepoint([../p1-interpreter/05](../p1-interpreter/05-interpreter-loop.md) §5)同位。
 

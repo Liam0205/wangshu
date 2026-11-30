@@ -818,6 +818,8 @@ end
   1. `CLOSURE` 的最后一条伪指令后面那条指令是跳转目标（伪指令是基本块的最后一个字）。被执行的只有最后一条伪指令，0 号寄存器变成最后一个被捕获的变量的值。
   2. `CLOSURE` 前面紧挨着一条 `C` 为 0 的 `LOADBOOL`。伪指令逐条被执行，0 号寄存器变成最后一条「来源不是 0 号寄存器」的伪指令的值。
 
+  两个条件同时成立时按条件 2：块从第一条伪指令开始、一直到跳转目标之前，伪指令逐条被执行。下面说「条件 1」的地方都指只符合条件 1。
+
   被执行的伪指令的来源就是 0 号寄存器时（闭包捕获的是第一个参数），执行的是 `R(0) := R(0)`，结果不变：条件 1 下最后一个被捕获的变量是第一个参数、条件 2 下只捕获第一个参数的闭包，修改前结果也是对的。
   同时捕获 `b` 和第一个参数 `a`、`a` 在后的闭包，条件 1 下不出错，条件 2 下第一个参数变成 `b` 的值。
 
@@ -847,8 +849,9 @@ end
   - 把闭包赋给局部变量的语句后面紧跟一个 `while` 循环、一个 `repeat … until i >= 3` 循环（循环的第一条指令是跳回的目标）；
   - 上面说的 `if … end` 后面紧跟 `while true do break end`、紧跟 `repeat break until true`。
 
-  符合条件 2、修改前出错的（六个内核）：`local done = false` 后面接 `local function f() … end`，`local less = a < b` 后面接闭包，`x = true` 后面接 `f = function() … end`，
-  表构造式 `{true, function() return b end}`，循环里的 `local done = false` 后面接闭包，以及 `local done = false` 后面接同时捕获 `b` 和第一个参数的闭包（第一个参数变成 `b` 的值）。
+  符合条件 2、修改前出错的（七个内核）：`local done = false` 后面接 `local function f() … end`，`local less = a < b` 后面接闭包，`x = true` 后面接 `f = function() … end`，
+  表构造式 `{true, function() return b end}`，循环里的 `local done = false` 后面接闭包，`local done = false` 后面接同时捕获 `b` 和第一个参数的闭包（第一个参数变成 `b` 的值），
+  以及两个条件同时成立的一个：`if` 分支的最后两条语句是 `x = true` 和 `f = function() return b + a end`（同样捕获 `b` 和第一个参数、第一个参数在后；只符合条件 1 时这种闭包不出错，这里第一个参数变成 `b` 的值）。
 
   两个条件都不符合、修改前结果就是对的（十六个内核；这一组是对照，说明伪指令后面块还没有结束时原来就没有问题）：
   - 语句右边直接写闭包（`f = function … end`），后面那条指令不是跳转目标：`while`、`repeat` 循环体的最后一条语句，后面还有 `else` 的分支，`if` 分支末尾赋给全局变量、表的字段、upvalue（后面是 SETGLOBAL、SETTABLE、SETUPVAL），捕获循环变量（后面是 CLOSE）；
@@ -877,22 +880,22 @@ end
 - **P4**：P4 的 `buildCFG`（`internal/gibbous/jit/peroptranslator/cfg.go`）对 `LOADBOOL` 是同一条规则，但 `AnalyzeNative` 拒绝「基本块边界落在伪指令中间」的函数，
   所以结果是对的，只是这类函数不被原生翻译：amd64 上其中一部分经逐指令重放执行，arm64 上留在解释器里。没有在这里改，见 [#383](https://github.com/Liam0205/wangshu/issues/383)。
 - **验证**：
-  - `test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）四十六个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
+  - `test/difftest` 的 `TestTiered_ClosureAtTheEndOfABlock`（P3、P4 都构建）四十七个内核，每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」
     四种方式执行，互相比较并与 `lua5.1` 比较；预热后强制升层的那一遍还要求正好进入升层代码两次（内核的第二、第三次调用），内核被拒绝升层时这一条失败。
-    条件 2 的七个内核（出错的六个和只捕获第一个参数的一个）在 P4 上只比较结果，不要求进入升层代码（`closureAfterLoadBoolRunsCompiled`，按构建分两个文件）。
+    条件 2 的八个内核（出错的七个和只捕获第一个参数的一个）在 P4 上只比较结果，不要求进入升层代码（`closureAfterLoadBoolRunsCompiled`，按构建分两个文件）。
   - `internal/gibbous/wasm` 的三个单元测试：`TestCFG_LoadBoolThatSkipsNothingEndsNoBlock`、`TestCFG_LoadBoolThatSkips`（各自的块边界和后继），
     `TestCompiler_BlockBoundaryInsidePseudoInstructions`（手工构造跳进伪指令的字节码，两种位置；`SupportsAllOpcodes` 拒绝，`translate` 报错；边界正好在伪指令之后的照常接受）。
-  - 把 `internal/gibbous/wasm` 的 `translate.go`、`cfg.go`、`compiler.go` 换回修改前的内容（`go test -overlay`），P3 上四十六段里二十五段失败：
+  - 把 `internal/gibbous/wasm` 的 `translate.go`、`cfg.go`、`compiler.go` 换回修改前的内容（`go test -overlay`），P3 上四十七段里二十六段失败：
     条件 1 的十九段（捕获一个局部变量、两个局部变量、一个 upvalue 的 `if` 分支，数值 for 和泛型 for 的循环体末尾，`while` 和 `repeat` 里的 `if` 分支，
     `or` 的右操作数、`and` 的右操作数、`or` 的结果存进 upvalue、存进全局变量、前面有一个通向闭包的比较式的 `or`，
     `f = f or function … end` 作 `while` 循环体的最后一条语句、写在后面还有 `else` 的分支里，普通操作数后面隔着一个常量的 `or`，
-    紧跟 `while` 和紧跟 `repeat` 的闭包，`if … end` 后面紧跟 `while true do break end`、紧跟 `repeat break until true`）和条件 2 的六段。
+    紧跟 `while` 和紧跟 `repeat` 的闭包，`if … end` 后面紧跟 `while true do break end`、紧跟 `repeat break until true`）和条件 2 的七段。
     通过的二十一段是对照，其中十六段不符合条件：不捕获变量的闭包，`while` 和 `repeat` 循环体的最后一条语句，`while` 循环体末尾的 `if` 分支，后面还有 `else` 的分支，
     外层后面还有 `else` 的分支里最后一条 `if` 语句的分支，后面紧跟 `break` 的 `if` 语句的分支，`if` 分支末尾赋给全局变量、表的字段、upvalue 的闭包，
     捕获循环变量的闭包，左操作数是比较式的 `and`、左操作数是 `not` 的 `or`、隔着一个普通操作数的比较式的 `or`、左操作数是 `false` 的 `or`，用作 `if` 条件的 `and`；
     两段指令上符合条件 1、但创建闭包的块执行不到：左操作数是 `1` 的 `or`、左操作数是 `nil` 的 `and`；
     三段被执行的伪指令的来源是 0 号寄存器。
-    P4 不编译这三个文件，修改前后四十六段都通过。
+    P4 不编译这三个文件，修改前后四十七段都通过。
   - linux/arm64 上用 `qemu-aarch64` 执行过 `TestTiered_ClosureAtTheEndOfABlock`，P3、P4 两种构建都通过。
 - **变异**（P3 构建，`./test/difftest/ ./internal/gibbous/wasm/ ./internal/crescent/ ./test/regression/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
 
@@ -900,7 +903,7 @@ end
   |---|---|
   | `emitBlockBody` 不做「越过最后一个字」的判断 | `TestTiered_ClosureAtTheEndOfABlock` 里条件 1 的十九段 |
   | 同一处，判断成立时直接返回，不发射到后继的边 | `TestTiered_ClosureAtTheEndOfABlock` 的两段：数值 for、泛型 for 的循环体末尾 |
-  | `buildCFG` 对 `C` 为 0 的 `LOADBOOL` 也把后面两个字记成块的开头（两处检查保留） | `TestCFG_LoadBoolThatSkipsNothingEndsNoBlock`、`TestCFG_LoadBoolThatSkips`、`TestTiered_ClosureAtTheEndOfABlock` 里条件 2 的七段 |
+  | `buildCFG` 对 `C` 为 0 的 `LOADBOOL` 也把后面两个字记成块的开头（两处检查保留） | `TestCFG_LoadBoolThatSkipsNothingEndsNoBlock`、`TestCFG_LoadBoolThatSkips`、`TestTiered_ClosureAtTheEndOfABlock` 里条件 2 的八段 |
   | 同上，并且去掉两处检查 | 上面三个，加上 `TestCompiler_BlockBoundaryInsidePseudoInstructions` |
   | `buildCFG` 把判断写反（`C` 不为 0 的不结束基本块，为 0 的结束） | 与第三行相同 |
   | `buildCFG` 里任何 `LOADBOOL` 都不结束基本块 | `TestCFG_LoadBoolThatSkips`、`TestP3_Tiered` 的 `p3_unm_not` 一段 |
@@ -909,6 +912,6 @@ end
   | `emitBlockBody` 里作为块最后一个字的 `CLOSURE` 不检查后面有没有伪指令 | `TestCompiler_BlockBoundaryInsidePseudoInstructions` |
 
   第二种改法在条件 1 的其余十七段上看不出来：那些块的后继就是紧接着发射的下一个块，不发射边也会顺着执行下去；for 循环体末尾的块要跳回循环头，少了这条边就不对。
-  第三行里条件 2 的七段（出错的六段和只捕获第一个参数的一段）失败在「进入升层代码的次数」上，不是结果上：`SupportsAllOpcodes` 的检查把这些函数挡在了升层之外，结果与解释器相同；
-  第四行去掉检查之后它们升了层，出错的六段失败在结果上，只捕获第一个参数的一段通过。
+  第三行里条件 2 的八段（出错的七段和只捕获第一个参数的一段）失败在「进入升层代码的次数」上，不是结果上：`SupportsAllOpcodes` 的检查把这些函数挡在了升层之外，结果与解释器相同；
+  第四行去掉检查之后它们升了层，出错的七段失败在结果上，只捕获第一个参数的一段通过。
 - **过程记录**：§16、§17 两节的审查经过见 [#357、#382 复盘](../../../llmdoc/memory/reflections/2026-11-29-issue357-382-p3-backedge-pc-closure-pseudo-words.md)。
