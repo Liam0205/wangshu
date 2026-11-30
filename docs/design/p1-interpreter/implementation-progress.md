@@ -2018,19 +2018,24 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 
 ## 2026-11-30：布尔字面量作 `and` / `or` 的左操作数时取值与官方不同（#406）
 
-- **现象**：字面量 `true` 作 `or` 的左操作数、或者字面量 `false` 作 `and` 的左操作数，并且它前面的子表达式留有待定的跳转时，取出来的值与官方 5.1.5 不同：
-  `((1 or false) and true) or false` 官方是 `true`、望舒是 `1`，`(1 or 1) and (false and 1)` 官方是 `false`、望舒是 `1`，`(nil and 1) or (true or 1)` 官方是 `true`、望舒是 `nil`。
+- **现象**：字面量 `true` 作 `or` 的左操作数、或者字面量 `false` 作 `and` 的左操作数，并且这个字面量开始的地方还有待定的跳转时，取出来的值与官方 5.1.5 不同。待定的跳转有两种来源。
+  一种是同一个表达式里前面的操作数：`((1 or false) and true) or false` 官方是 `true`、望舒是 `1`，`(1 or 1) and (false and 1)` 官方是 `false`、望舒是 `1`，`(nil and 1) or (true or 1)` 官方是 `true`、望舒是 `nil`。
+  另一种是表达式前面的那条语句：没有 `else` 的 `if`、`while` 循环这类语句结束时，条件为假的跳转落在「下一条指令」上，下一条语句以这样的字面量开头时同样出错：
+  `local a  if a then end  local x = true or 1` 之后官方的 `x` 是 `true`，望舒是 `nil`（拿到的是 `a` 的值）。
   同样的表达式放在 `if` 的条件里走的分支相同，不同的只是取出来的值。三种构建相同，从 2026-06-11 前端的第一个提交起就有。[#406](https://github.com/Liam0205/wangshu/issues/406)，
   是审查 #400 到 #403 的修复时独立审查者找到的。
 - **原因**：`goIfTrue` 对字面量 `false`、`goIfFalse` 对字面量 `true` 各发一条不带测试的 `JMP`。这是 Lua 5.1.4 的 `luaK_goiftrue` / `luaK_goiffalse` 的写法；
   5.1.5 删掉了这两个分支（官方缺陷列表里 5.1.4 的 wrong code generation for some particular boolean expressions involving constants，例子就是上面第一个表达式），
   字面量与别的值一样先装进寄存器、再由 `jumpOnCond` 发 `TESTSET` 和 `JMP`。区别在前面的操作数留下的待定跳转去哪里：它们的落点是「这个操作数开始的地方」，
   有 `LOADBOOL` 和测试时，跳过来的执行先把寄存器写成这个字面量再往下走；只有一条 `JMP` 时，跳过来的执行直接被带到整个表达式的出口，寄存器里还是前一个操作数的值。
+  前一条语句留下的跳转更糟：`jump()` 把它们串到这条 `JMP` 所在的链上，取值时被当成「带着值的测试」回填，前一条语句的条件用的 `TEST` 被改写成往结果寄存器里存值的 `TESTSET`。
 - **修法**：`goIfTrue` / `goIfFalse` 去掉这两个分支，与 5.1.5 的 `lcode.c` 一致。常用的写法里受影响的是 `x and true or false` 这一类：现在多一条 `LOADBOOL` 和一条 `TEST`，与 `luac5.1` 生成的相同。
 - **量过的范围**：七种叶子（`1`、`'hi'`、`nil`、`true`、`false`、一个非 nil 的局部变量、一个 nil 的局部变量）、`and` / `or` 两种运算符，四个叶子的全部五种括号方式，
   加上三个叶子、两个叶子和带 `not`、带 `==` 的几种，共 102998 个表达式，每个既取值又放进 `if`。修改前取值不同的有 980 个，全部含下面八种写法之一（`E` 是一个 `and` / `or` 表达式）：
   `(E and true) or Z`、`(E and false) and Z`、`(E or true) or Z`、`(E or false) and Z`、`E and (true or Z)`、`E and (false and Z)`、`E or (true or Z)`、`E or (false and Z)`；
   放进 `if` 的没有不同。修改后默认构建下 205996 个结果全部与 `lua5.1` 相同。
+  前面有语句的那一种另外量过：12 种语句（各种 `if`、四种循环、把 `and` / `or` 赋给变量）乘 17 种以布尔字面量开头的 `and` / `or` 写法，各用 4 组实参执行，共 816 次。
+  修改前 84 次与 `lua5.1` 不同，都在 `if a then end`、`if a then b = 1 end`、`while a do a = nil end`、`repeat if a then break end until true` 这四种语句后面；修改后 0 次。
 - **与 `luac5.1 -l` 逐条比较**：600 段随机生成的 `and` / `or` 表达式（叶子里有布尔字面量、比较、调用、表构造式；作局部变量的初值、条件、实参、表构造式的项）里，
   这次改动改变了 192 段的指令，其中 186 段现在与 `luac5.1` 的操作码序列相同（修改前 0 段）；600 段里与 `luac5.1` 相同的从 384 段变成 570 段。
   剩下的 30 段是另外两处与这次无关的差别（条件是字面量 `nil` 时官方按 `false` 装进寄存器、表构造式里记录字段的值是布尔或 nil 时官方把它放进常量表，登记在 [#407](https://github.com/Liam0205/wangshu/issues/407)）。
@@ -2039,20 +2044,21 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   官方得到 `26901  7`，望舒得到 `26900  nil`。现在这条 `JMP` 前面是字面量的测试，这条途径没有了。官方自己也有的另一条途径（比较后面紧跟这样的构造式）两边结果相同，见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 - **升层**：新的指令序列（`LOADBOOL` 后面跟着对同一个寄存器的 `TEST`）P3、P4 都编译，`TestTiered_BooleanLiteralShortCircuit` 的内核在两个升层上都进入了升层代码，结果与解释器、与 `lua5.1` 相同。
 - **验证**：
-  - `internal/frontend/compile` 的 `TestBooleanLiteralOperandIsTested`：两段源码的指令与 `luac5.1 -l` 的清单逐条相同；
+  - `internal/frontend/compile` 的 `TestBooleanLiteralOperandIsTested`：三段源码（两段是表达式里前面有操作数，一段是前面有一条 `if` 语句）的指令与 `luac5.1 -l` 的清单逐条相同；
     `TestSetListBatchWordIsLeftAlone`：批号 539 的构造式后面接四种布尔字面量的 `and` / `or`，批号字不变。
   - `test/difftest` 的 `TestDiff_BooleanLiteralShortCircuit`（每种构建）：十四种写法乘七种叶子的三次方，共 4802 个表达式，各取值一次、作条件一次，
-    与用 `if` 语句写的参照比较，并要求 `lua5.1` 给出同样的结果；`TestDiff_ConstructorBeforeBooleanLiteral` 三段：26901 个元素的表后面接布尔字面量的 `and` / `or`，表不少元素。
-  - `test/difftest` 的 `TestTiered_BooleanLiteralShortCircuit`（P3、P4）：内核里是上面八种写法各一个和两个条件，四种执行方式互相比较并与 `lua5.1` 比较。
-  - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 两段、`TestSetListBatchWordIsLeftAlone` 四段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
-    `TestDiff_ConstructorBeforeBooleanLiteral` 三段失败；`TestTiered_BooleanLiteralShortCircuit` 在 P3、P4 上失败。
+    与用 `if` 语句写的参照比较，并要求 `lua5.1` 给出同样的结果；`TestDiff_StatementBeforeBooleanLiteral`：上面的 816 次，参照是把字面量换成值为 `true` / `false` 的局部变量的同一段代码；
+    `TestDiff_ConstructorBeforeBooleanLiteral` 三段：26901 个元素的表后面接布尔字面量的 `and` / `or`，表不少元素。
+  - `test/difftest` 的 `TestTiered_BooleanLiteralShortCircuit`（P3、P4）：内核里是上面八种写法各一个、两个条件，以及一条 `if` 语句和一个 `while` 循环后面各接一个，四种执行方式互相比较并与 `lua5.1` 比较。
+  - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 三段、`TestSetListBatchWordIsLeftAlone` 四段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
+    `TestDiff_StatementBeforeBooleanLiteral` 失败（816 次里 84 次不同）；`TestDiff_ConstructorBeforeBooleanLiteral` 三段失败；`TestTiered_BooleanLiteralShortCircuit` 在 P3、P4 上失败。
 - **变异**（默认构建，包与上一节的表相同，每行改一处）：
 
   | 改法 | 失败的测试 |
   |---|---|
-  | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestSetListBatchWordIsLeftAlone` 里三段 `false and`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_ConstructorBeforeBooleanLiteral` 的两段 |
-  | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 两段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
-  | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | 上面第一行的测试之外，`TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
+  | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestSetListBatchWordIsLeftAlone` 里三段 `false and`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的两段 |
+  | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 三段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
+  | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | `TestBooleanLiteralOperandIsTested` 的第一段，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的一段，另有 `TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
 
 ## 相关
 

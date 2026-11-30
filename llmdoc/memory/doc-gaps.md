@@ -15,7 +15,7 @@
   没有 `else` 的 `if` 语句链接跳转的顺序也改成与官方相同，中间有很长的分支时两边在同一个长度上报错。
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
-- **【已完成 2026-11-30，#406】布尔字面量作 `and` / `or` 的左操作数时取值与官方不同** — `((1 or false) and true) or false` 官方是 `true`，望舒是 `1`。
+- **【已完成 2026-11-30，#406】布尔字面量作 `and` / `or` 的左操作数时取值与官方不同** — `((1 or false) and true) or false` 官方是 `true`，望舒是 `1`；`if a then end` 后面的 `local x = true or 1` 官方是 `true`，望舒拿到 `a` 的值。
   `goIfTrue` / `goIfFalse` 对布尔字面量只发一条 `JMP`，是 5.1.4 的写法；5.1.5 改成先装进寄存器再测试，现在望舒也是。同样的表达式作条件时不受影响。
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
