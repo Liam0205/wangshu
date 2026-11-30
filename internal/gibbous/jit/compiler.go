@@ -5375,20 +5375,11 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		ciSegBaseAddrOff := int32(JITContextCISegBaseAddrOffset)
 		exitReasonOff := int32(JITContextExitReasonOffset)
 		exitArg0Off := int32(JITContextExitArg0Offset)
-		// **CI frame 5 words burned at compile time** (per §9.20.5 P3 PW10 same
-		// source + 9.20.4 gating callee.NumParams=0 + !IsVararg + MaxStack≤32):
-		//   word0 = base (callA + caller.base)
-		//   word1 = top (base + callee.MaxStack)
-		//   word2 = protoID (callee.protoID) | nresults<<32 | flags<<48
-		//   word3 = closure GCRef (loaded at runtime by LoadClosureGCRef,
-		//           computed inline within the Build segment)
-		//   word4 = nVarargs (0, the callee is not vararg)
-		//
-		// **Spike 1 simplified shape**: word0/1/2/4 imm are computed at compile
-		// time from quantities known to the caller proto; the real values need
-		// callee.Proto metadata (MaxStack + protoID). They stay 0
-		// placeholders: the host does not read the frame the segment writes
-		// (ExecuteCalleeFromInlineFrame takes it off again and builds its own).
+		// The five words the segment writes at CallInfo[depth]: words 0, 1, 2
+		// and 4 are the immediates below, all 0, and word 3 is the payload of
+		// R(callA), read at run time. The callee is not known at compile time,
+		// and the host does not read this frame: ExecuteCalleeFromInlineFrame
+		// takes it off again and builds its own.
 		var word0, word1, word2, word4 uint64
 		buf = archEmitFrameInlineBuildVoid0ArgSkeleton(buf,
 			ciDepthAddrOff, ciSegBaseAddrOff, info.callA,

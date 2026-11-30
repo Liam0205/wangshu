@@ -991,10 +991,10 @@ func (st *State) TForLoop(base, pc, a, c int32) int64 {
 // as it is: there is no implicit self, unlike ExecuteCalleeFromInlineFrame.
 //
 // Segment protocol: the segment checked that R(callA) is a Lua closure with
-// the proto the call site's inline cache holds, then RETs with
-// jitCtx.exitReason = ExitInlineHelper + exitArg0 = HelperExecutePlainCall
-// packed with (callA, nargs, nresults). It writes no CallInfo and does not
-// touch ciDepth.
+// the proto the call site's inline cache holds, then writes jitCtx.exitArg0 =
+// HelperExecutePlainCall packed with (callA, nargs, nresults, pc) and RETs with
+// ExitInlineHelper in the return register (RAX / X0). It writes no CallInfo
+// and does not touch ciDepth.
 //
 // Helper flow:
 //

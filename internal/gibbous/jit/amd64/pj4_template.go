@@ -1157,9 +1157,8 @@ func EmitSpecArgLoadReg(buf []byte, dstReg uint8, srcReg uint8) []byte {
 // compile-time constant; this function does not depend on the jit package
 // directly (to avoid a circular dependency).
 //
-// **§9.20 Spike 1 gating**: this template is only emitted in the callee.NumParams=0
-// + !IsVararg + !NeedsArg shape; the callee frame build tears down the other 4
-// word writes + popCallInfo the same way (EmitFrameInlineCIDepthDec is coming).
+// It is the last step of the frame-inline build sequence;
+// EmitFrameInlineCIDepthDec is its reverse.
 //
 // **arena grow risk**: ciDepthAddr is computed fresh and injected at each Run
 // entry by jitContext.SetCIDepthAddr (wired in at code.go::Run lines 268-271);
@@ -1340,18 +1339,9 @@ type FrameInlineCISlotWords struct {
 // break callers; v2 uses runtime cl loading, word3 is computed fresh by
 // unpacking callA's NaN-box for the GCRef payload).
 //
-// **Gating** (the Spike 1 stage caller must guarantee):
-//   - callee.NumParams=0 + !IsVararg + !NeedsArg + MaxStack≤32
-//   - words.Word0/1/2/4 are burned in by the caller at compile time (base /
-//     funcIdx / top / pc / protoID / nresults=0 / nVarargs=0; the word3 cl field
-//     is ignored)
-//   - at the template exit rax is the CallInfo[depth] frame address (for the
-//     subsequent helper call / popCallInfo)
-//
-// **Still-remaining Spike 1 follow-up work** (not implemented in this batch):
-//   - jump to the helper to enter callee execution (executeFrom or callee P4 segment)
-//   - popCallInfo reverse (LoadCISlotAddr + CIDepthDec) + multi-return handling
-//   - Compile/Run side wiring + e2e prove-the-path
+// words.Word0/1/2/4 are written as immediates. This variant addresses the frame
+// by its offset inside the arena; the compiler emits
+// EmitFrameInlineBuildVoid0ArgSkeletonAbsolute, which adds the arena base.
 func EmitFrameInlineBuildVoid0ArgSkeleton(buf []byte,
 	ciDepthAddrOffset, ciSegBaseAddrOffset int32,
 	callARecv uint8, // the SELF-segment callee is placed in the R(callARecv) slot
