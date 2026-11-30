@@ -62,6 +62,10 @@
   升层代码往段外写五个字，写坏 arena 里排在段后面的对象；默认阈值、只用公开 API 就能碰到（方法递归调用回这个函数 33 层时报内部 panic）。
   现在 `enterLuaFrame` 始终在新帧上面再留出一帧。记录在 [P4 implementation-progress §32](../../docs/design/p4-method-jit/implementation-progress.md)。
 
+- **【未做，优化】P4：#380 的检查让每个调用点的生成代码长 12 字节，一部分递归脚本慢 1.6% 到 3%** — 量过的十二段脚本里六段修改前后的范围分开
+  （递归 150 层的三段，三个参数的二叉递归两段，多带一个参数的 fib），另外六段重叠。把检查换成同样长度的空指令一样慢，所以代价跟着代码长度走，不是检查本身；
+  具体机制没有查，arm64 上没有量。登记在 [#398](https://github.com/Liam0205/wangshu/issues/398)，数字在 [P4 implementation-progress §31.1](../../docs/design/p4-method-jit/implementation-progress.md)。
+
 - **【未做，不影响结果】P4：帧建立内联的模板里写帧和帧深度加减已经没有使用者** — #381 的修复之后宿主一侧不读模板写的那个帧，
   模板的写帧、加一、减一和宿主一侧配平的两步可以一起去掉。见 [#386](https://github.com/Liam0205/wangshu/issues/386)。
 
