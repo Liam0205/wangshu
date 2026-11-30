@@ -629,8 +629,9 @@ func (st *State) Concat(base, pc, a, b, c int32) int32 {
 	return 0
 }
 
-// Compare is the LT/LE slow path (string comparison / __lt/__le metamethods;
-// reuses doCompare). Returns packed: bit0=comparison result, bit1=error flag.
+// Compare is the slow path of LT, LE and EQ (string comparison, __lt / __le,
+// and the __eq lookup for two tables or two userdata; reuses doCompare).
+// Returns packed: bit0=comparison result, bit1=error flag.
 func (st *State) Compare(base, pc, op, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)

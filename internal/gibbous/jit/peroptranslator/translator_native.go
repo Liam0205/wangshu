@@ -588,7 +588,9 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 //	MOD/POW (plain HelperArithSlow exit-reason; no inline emit),
 //	NOT, UNM (inline sign-flip with IsNumber guard),
 //	LEN (HelperLen exit-reason),
-//	EQ (raw 64-bit cmp + canonNaN/±0 IEEE arms #103, any-K #56),
+//	EQ (raw 64-bit cmp + canonNaN/±0 IEEE arms #103, any-K #56;
+//	  two tables or two userdata that both have a metatable leave
+//	  through the HelperCompareSlow exit-reason),
 //	LT/LE (inline UCOMISd + IsNumber guards + jp unordered pre-branch #103),
 //	TEST, TESTSET (inline Nil/False bit-compare),
 //	JMP, FORPREP, FORLOOP,
