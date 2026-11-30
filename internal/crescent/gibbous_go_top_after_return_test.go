@@ -201,3 +201,101 @@ return g, f, work, count, ` + c.handler
 		})
 	}
 }
+
+// TestAllocatingHelpers_FinalizerMovesTheStack: NEWTABLE, SETLIST and CLOSURE go through
+// helpers that end in a collection, and a finalizer that collection calls can move the value
+// stack just as the one of the back-edge safepoint can. f has no loop, so the statement under
+// test is the only place where the stress mode collects before f sums up its locals, and the
+// __gc handler of the userdata registered below recurses three hundred levels deep.
+//
+// In the first and the last case the userdata is dead from the start and the handler runs in
+// the first collection, the one of the helper under test. A table constructor with elements
+// runs NEWTABLE before SETLIST, so there the userdata is held by an upvalue until drop, called
+// in the middle of the constructor, lets go of it: storing to an upvalue and returning reach no
+// safepoint, and the next collection is the one in the SETLIST helper.
+//
+// No script reaches this yet, because nothing registers a finalizer outside tests.
+func TestAllocatingHelpers_FinalizerMovesTheStack(t *testing.T) {
+	for _, c := range []struct {
+		name, stmt string
+		held       bool
+	}{
+		{"newtable", "local tt = {}", false},
+		{"setlist", "local tt = {b, drop(), b}", true},
+		{"closure", "local tt = function() return b end", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := `
+local ran = 0
+local hold
+local function sethold(u) hold = u end
+local function drop() hold = nil return 0 end
+local function rec(n)
+  if n == 0 then return 0 end
+  local a, b, c, d, e, f = 1, 2, 3, 4, 5, 6
+  return 1 + rec(n - 1)
+end
+local function deep(u) ran = ran + rec(300) end
+local function f(b)
+  local l1, l2, l3, l4, l5, l6, l7, l8 = 1, 2, 3, 4, 5, 6, 7, 8
+  local l9, l10, l11, l12, l13, l14, l15, l16 = 9, 10, 11, 12, 13, 14, 15, 16
+  ` + c.stmt + `
+  local m1, m2 = l1 + 100, l2 + 200
+  return l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10 + l11 + l12 + l13 + l14 + l15 + l16 + b + m1 + m2
+end
+local function g(b) return f(b) + 1000 end
+local function count() return ran end
+return g, f, count, deep, sethold`
+			st, mainCl := loadFn(t, src)
+			rets, err := st.Call(value.GCRefOf(mainCl), nil, 5)
+			if err != nil {
+				t.Fatalf("run main: %v", err)
+			}
+			gVal, fVal, countVal, handler, setHold := rets[0], rets[1], rets[2], rets[3], rets[4]
+			args := []value.Value{value.NumberValue(20)}
+			// 136 for the locals, 20, 101 and 202, 1000 from g.
+			const want = 1459
+			got, e := st.Call(value.GCRefOf(gVal), args, 1)
+			if e != nil || value.AsNumber(got[0]) != want {
+				t.Fatalf("interpreted g(20) = %v, %v; want %d", got, e, want)
+			}
+			if !promoteProto(st, object.ClosureProtoID(st.arena, value.GCRefOf(fVal))) {
+				t.Fatal("f was not promoted")
+			}
+
+			ud := object.AllocUserdata(st.arena, 8)
+			st.gc.LinkSweep(ud)
+			meta := st.allocTable(0, 8)
+			gcKey := value.MakeGC(value.TagString, st.gc.Intern([]byte("__gc")))
+			if e := st.tableSet(meta, gcKey, handler); e != nil {
+				t.Fatalf("set __gc: %v", e)
+			}
+			object.SetUserdataMeta(st.arena, ud, meta)
+			st.SetGlobal("meta395", value.MakeGC(value.TagTable, meta))
+			st.gc.RegisterFinalizer(ud)
+			if c.held {
+				if _, e := st.Call(value.GCRefOf(setHold), []value.Value{value.MakeGC(value.TagUserdata, ud)}, 0); e != nil {
+					t.Fatalf("sethold: %v", e)
+				}
+			}
+
+			st.SetGCStressMode(true)
+			before := st.GibbousEntries()
+			got, e = st.Call(value.GCRefOf(gVal), args, 1)
+			st.SetGCStressMode(false)
+			if e != nil {
+				t.Fatalf("g(20) with f promoted: %v", e)
+			}
+			if value.AsNumber(got[0]) != want {
+				t.Errorf("g(20) with f promoted = %v, want %d", value.AsNumber(got[0]), want)
+			}
+			if n := st.GibbousEntries() - before; n != 1 {
+				t.Errorf("compiled code was entered %d times, want 1: f did not run compiled", n)
+			}
+			ran, e := st.Call(value.GCRefOf(countVal), nil, 1)
+			if e != nil || value.AsNumber(ran[0]) != 300 {
+				t.Errorf("the handler left %v, %v; want 300: it did not run exactly once", ran, e)
+			}
+		})
+	}
+}

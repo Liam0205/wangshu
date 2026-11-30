@@ -53,8 +53,7 @@ local function inner(x) count = count + x return count end`,
   work(b)
   local p = b`},
 	// The callee of the tail call is a host function. The helper leaves the frame in place for
-	// that and the function returns through DoReturn, which writes the transfer word: this
-	// kernel was right before the fix as well.
+	// that and the function returns through DoReturn, which writes the transfer word itself.
 	{"to_a_host_function",
 		`local floor = math.floor`,
 		`return floor(x + s)`,
@@ -112,7 +111,7 @@ return s, p`
 var tieredStackMoveCases = []struct {
 	name, setup, stmt string
 	eq                bool // the metamethod is __eq, see eqMetamethodRunsCompiled
-	control           bool // right before the fix: this instruction always took the base anew
+	control           bool // the helper hands the new base back as its result, not through a status
 }{
 	{"add",
 		`ARG394 = setmetatable({}, {__add = function(...) return rec(DEPTH394) end})`,
@@ -167,6 +166,13 @@ ARG394, ARG394B = setmetatable({}, mt), setmetatable({}, mt)`,
 		`ARG394 = function(...) local s, c = ... if c < 2 then return c + rec(DEPTH394) end end`,
 		`local z = 0
   for i in o, nil, 0 do z = z + i end`, false, true},
+	// The stack moves in the iterator's last call, the one that returns nil and ends the
+	// loop. That result of the helper has no room for an address; the kernel takes its base
+	// from the transfer word.
+	{"a_generic_for_whose_last_call_moves_the_stack",
+		`ARG394 = function(...) local s, c = ... if c < 2 then return c + 1 end rec(DEPTH394) end`,
+		`local z = 0
+  for i in o, nil, 0 do z = z + i end`, false, false},
 }
 
 // TestTiered_ValueStackMovesInAMetamethod runs each kernel the four ways
