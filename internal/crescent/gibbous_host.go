@@ -476,7 +476,8 @@ const loopFuelUnlimited = 1 << 30
 
 // Safepoint is the back-edge checkpoint (h_safepoint, 04 §3.3): GC + loop
 // step-budget accounting. Returns 0 for normal / 1 for raise (budget exceeded
-// or ctx canceled, same semantics as the interpreter's preempt).
+// or ctx canceled, same semantics as the interpreter's preempt) / 2 for normal
+// with the value stack moved (okStatus: a finalizer the collection ran).
 //
 // A gibbous back-edge inline-decrements the loopBudget word, and only crosses
 // the tier boundary here when it hits zero (or gcPending is set). Dual of P4's
@@ -855,13 +856,14 @@ func (st *State) Self(base, pc, a, b, c int32) int32 {
 func (st *State) NewTable(base, pc, a, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	asz := bytecode.Fb2Int(uint32(b))
 	hsz := bytecode.Fb2Int(uint32(c))
 	t := st.allocTable(asz, roundUpPow2(hsz))
 	setReg(th, ci, int(a), value.MakeGC(value.TagTable, t))
 	st.safepoint(th, ci)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // SetList handles SETLIST A B C (same as execute.go :385-386 / doSetList +
@@ -872,6 +874,7 @@ func (st *State) NewTable(base, pc, a, b, c int32) int32 {
 func (st *State) SetList(base, pc, a, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	ins := bytecode.EncodeABC(bytecode.SETLIST, int(a), int(b), int(c))
 	if e := st.doSetList(th, ci, ins); e != nil {
@@ -879,7 +882,7 @@ func (st *State) SetList(base, pc, a, b, c int32) int32 {
 	}
 	ci = st.gibCI(th)
 	st.safepoint(th, ci)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // GlobalsRaw returns the globals table's NaN-box u64 (burned as an immediate at
@@ -971,17 +974,18 @@ func (st *State) FastCallHitsAddr() uint32 {
 // Closure handles CLOSURE A Bx (same as execute.go:394-397). After makeClosure
 // reads it, the following pseudo-instructions (MOVE/GETUPVAL at ci.pc) consume
 // the upvalue captures — so we must first set ci.pc to just past CLOSURE (pc+1),
-// consistent with the interpreter's post-fetch state. No base refresh needed
-// (does not enter a nested frame, does not growStack).
+// consistent with the interpreter's post-fetch state. makeClosure runs no Lua
+// code; the collection at the end can (a finalizer), hence okStatus.
 func (st *State) Closure(base, pc, a, bx int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
+	stack := th.stackBaseW
 	ci.pc = pc + 1
 	ins := bytecode.EncodeABx(bytecode.CLOSURE, int(a), int(bx))
 	cl := st.makeClosure(th, ci, ins)
 	setReg(th, ci, int(a), value.MakeGC(value.TagFunction, cl))
 	st.safepoint(th, ci)
-	return 0
+	return st.okStatus(th, stack)
 }
 
 // Close handles CLOSE A (same as execute.go:391-392): closes all open upvalues
@@ -1004,7 +1008,8 @@ func (st *State) Close(base, pc, a int32) int32 {
 // design-claims-vs-codebase-physics §2). Returns i64:
 //
 //	>=0 = the refreshed base byte offset for this frame (continue the loop) /
-//	-1 = ERR / -2 = exit (first value nil).
+//	-1 = ERR / -2 = exit (first value nil; the refreshed base is in the
+//	transfer word then).
 func (st *State) TForLoop(base, pc, a, c int32) int64 {
 	th := st.runningThread
 	ci := st.gibCI(th)
@@ -1033,7 +1038,13 @@ func (st *State) TForLoop(base, pc, a, c int32) int64 {
 		setReg(th, ci, ra+2, results[0]) // control variable = first return value, continue the loop
 		return int64((th.stackBaseW + uint32(ci.base)) * 8)
 	}
-	return -2 // first value nil: exit the loop
+	// First value nil: exit the loop. The iterator's last call may have moved the value
+	// stack too, and -2 has no room for an address: the Wasm tier takes it from the
+	// transfer word (P4 computes it anew when it comes back).
+	if wasmTier {
+		st.publishRegBase(th)
+	}
+	return -2
 }
 
 // ExecutePlainCallInlineFrame makes the call of a plain CALL whose segment
