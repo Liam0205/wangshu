@@ -355,14 +355,21 @@ func (fs *funcState) stmtIf(s *ast.IfStmt) {
 		fs.enterBlock(false)
 		fs.block(cl.Body)
 		fs.leaveBlock(orLine(cl.Body.EndLine, s.Line))
-		// not the last clause (there is an else or more elseif) needs to jump to the end
+		// A clause with another clause or an else after it ends in a jump to the end of the
+		// statement, and its condition's false exits land on what follows. The false exits of a
+		// last clause without an else go to the end of the statement themselves, so they join
+		// that list behind the escapes (ifstat's luaK_concat(&escapelist, flist)): linked in this
+		// order, the members of one list are as far apart as in luac's, and the statement is
+		// too long for both at the same size.
 		hasElse := s.Else != nil
 		isLast := i == len(s.Clauses)-1
 		if !isLast || hasElse {
 			j := fs.jump(orLine(cl.Body.EndLine, s.Line))
 			fs.concat(&endList, j)
+			fs.patchToHere(falseList)
+		} else {
+			fs.concat(&endList, falseList)
 		}
-		fs.patchToHere(falseList)
 	}
 	if s.Else != nil {
 		fs.enterBlock(false)
