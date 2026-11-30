@@ -3002,7 +3002,7 @@ State 池化复用、不断加载新代码块时原型编号一直增长，也�
 -- fib：约 705 万次段间直接调用
 local function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end
 return fib(32)
--- 递归 30 层：全部是段间直接调用
+-- 递归 30 层：每轮 31 次调用里 30 次是段间直接调用，最外层一次经宿主进入升层代码（每次运行 10 万次）
 local function down(n) if n == 0 then return 0 end return 1 + down(n - 1) end
 local s = 0
 for r = 1, 100000 do s = s + down(30) end
@@ -3034,7 +3034,7 @@ return r
 | 递归 150 层，`return down(n - 1) + 1` | 452.49 / 457.37 / 460.82 | 469.54 / 470.57 / 477.17 | 467.64 / 468.75 / 470.93 | 473.63 / 476.05 / 478.25 | 472.85 / 475.48 / 480.44 |
 | 递归 150 层，两个参数（`walk(n - 1, acc + n) + 0`） | 493.17 / 494.50 / 499.82 | 507.26 / 509.07 / 522.41 | 504.91 / 506.97 / 516.39 | 498.50 / 501.06 / 504.13 | 496.75 / 498.74 / 505.30 |
 
-fib 和递归 30 层（都只走段间直接调用）五列的范围互相重叠。递归 150 层的三段上，不做检查、只多出 12 字节空指令的那一列与修改后的范围重叠，两列比修改前慢 2.5% 到 3.2%；
+fib 和递归 30 层（fib 只走段间直接调用；递归 30 层每轮另有最外层的一次经宿主进入）五列的范围互相重叠。递归 150 层的三段上，不做检查、只多出 12 字节空指令的那一列与修改后的范围重叠，两列比修改前慢 2.5% 到 3.2%；
 再多垫 4 或 8 字节，前两段变成慢 4%，第三段变成慢 1%（范围与修改前重叠）。所以这三段上的 3% 跟着生成代码的长度走，不是 `test` 加 `jnz` 的代价。
 函数排列不同的程序里生成的机器码是相同的，所以这种影响不会被排列平均掉。
 
@@ -3158,7 +3158,7 @@ return u4(32, 1, 2, 3)
 | `TestTiered_CallSiteGetsAHostFunction` 经宿主建帧的八段 | 全部失败，每段在一个垫数上（`tonumber` 2、`tostring` 1、`type` 3、`math.sin` 26、`math.random` 42、`os.time` 72、`os.clock` 73、`gcinfo` 95） |
 | `TestTiered_CallSiteGetsAHostFunction` 直接调用的六段 | 每段单独执行都使测试进程崩溃 |
 | `TestTiered_MethodCalleeKinds` | 十五段里十三段失败；通过的两段是换成另一个 Lua 函数（定参和变参） |
-| `TestInlineFrameCalleeThatIsNotALuaFunction` | 八段里通过的只有换成另一个 Lua 函数的一段；数字那一段是内部 panic |
+| `TestInlineFrameCalleeThatIsNotALuaFunction` | 逐段单独执行：八段里通过的只有换成另一个 Lua 函数的一段；数字那一段是内部 panic（整个测试一起执行时进程在这一段结束，后面三段不执行） |
 
 **变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./internal/gc/ ./test/difftest/ ./test/regression/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
 
