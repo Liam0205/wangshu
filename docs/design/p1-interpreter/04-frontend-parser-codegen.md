@@ -953,14 +953,21 @@ freereg = fnReg + 1               ; 调用结果默认占 R(fnReg) 起 1 个(单
 ```
 baseReg := fs.freereg
 exp2NextReg(obj)                  ; R(baseReg) = obj(临时)
-emit SELF A=baseReg B=baseReg C=rk("m")
-   ; 语义:R(baseReg+1) := R(baseReg)(self);R(baseReg) := R(baseReg)["m"](方法)
-reserveRegs(1)                    ; SELF 额外占了 R(baseReg+1)
+reserveRegs(1)                    ; SELF 要写 R(baseReg+1),先占住
+c := exp2RK("m")                  ; 常量下标 < 256 时是 RK 常量,否则 LOADK 到 R(baseReg+2)
+emit SELF A=baseReg B=baseReg C=c
+   ; 语义:R(baseReg+1) := R(baseReg)(self);R(baseReg) := R(baseReg)[RK(C)](方法)
+freeExp("m")                      ; 方法名占过寄存器的话还回去
 adjust(args → ...)                ; 实参从 R(baseReg+2) 起(self 已在 +1)
 emit CALL A=baseReg B=(1+1+nargs 或 0) C=...
 ```
 `SELF` 把 `obj` 既作 receiver(自动成为第 1 实参 self)又取出方法,省一条 GETTABLE + 一条
 MOVE。方法名 `"m"` 走 RK 常量(`rk("m")`)。
+
+`SELF` 是唯一一条「先写寄存器、再读 RK 操作数」的指令：它先把接收者写进 `R(A+1)`，再用 `RK(C)` 去查方法。所以 `R(baseReg+1)` 必须在方法名取操作数之前占住：
+一个函数的常量超过 256 个之后，后面的常量下标放不进 RK 操作数，方法名要先 `LOADK` 进寄存器，这个寄存器不能是 `R(baseReg+1)`。
+顺序与 `lcode.c` 的 `luaK_self` 相同（先 `luaK_reserveregs(fs, 2)`，再 `luaK_exp2RK(fs, key)`，最后 `freeexp(fs, key)`）。
+`TestMethodNameBeyondRKRange`（`internal/frontend/compile`）断言 `SELF` 的 `C`、它前面的 `LOADK` 和后面的 `CALL`。
 
 ### 7.3 多返回值 / vararg 的 B/C=0 传播
 
