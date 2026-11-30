@@ -15,30 +15,44 @@ import (
 // "attempt to index a userdata value" for these (luaG_typeerror finds no name for a value that
 // is not in the frame); an operand that cannot be indexed itself keeps its name.
 //
-// Scripts cannot build the userdata case: every userdata they can reach has a metatable, and
-// nothing they call makes one without. The test makes the objects from Go.
+// The handler here is a userdata that cannot be indexed, with the operand's type. Scripts cannot
+// build that: the userdata they can reach are the io library's file handles, which share one
+// metatable, so a handle used as the handler of another carries the same __index and the lookup
+// ends in "loop in gettable". The test makes the objects from Go; a handler without a metatable
+// and one whose metatable has no __index take the same path.
 func TestIndexErrorAboutAHandlerHasNoVariableName(t *testing.T) {
 	for _, tc := range []struct {
 		name, event, src, want string
+		handlerHasMeta         bool
 	}{
 		{"read, the handler is a userdata", "__index", `local a = UD return a.x`,
-			"attempt to index a userdata value"},
+			"attempt to index a userdata value", false},
 		{"write, the handler is a userdata", "__newindex", `local a = UD a.x = 1`,
-			"attempt to index a userdata value"},
+			"attempt to index a userdata value", false},
 		{"method lookup, the handler is a userdata", "__index", `local a = UD return a:m()`,
-			"attempt to index a userdata value"},
+			"attempt to index a userdata value", false},
+		{"read, the handler is a userdata with an empty metatable", "__index", `local a = UD return a.x`,
+			"attempt to index a userdata value", true},
+		{"write, the handler is a userdata with an empty metatable", "__newindex", `local a = UD a.x = 1`,
+			"attempt to index a userdata value", true},
+		{"method lookup, the handler is a userdata with an empty metatable", "__index", `local a = UD return a:m()`,
+			"attempt to index a userdata value", true},
 		{"read, the operand itself", "", `local a = BARE return a.x`,
-			"attempt to index local 'a' (a userdata value)"},
+			"attempt to index local 'a' (a userdata value)", false},
 		{"write, the operand itself", "", `local a = BARE a.x = 1`,
-			"attempt to index local 'a' (a userdata value)"},
+			"attempt to index local 'a' (a userdata value)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := New()
 			bare := st.NewUserdata(1, 0)
 			st.SetGlobal("BARE", value.MakeGC(value.TagUserdata, bare))
 			if tc.event != "" {
+				handler := bare
+				if tc.handlerHasMeta {
+					handler = st.NewUserdata(1, st.NewLibTable(1))
+				}
 				meta := st.NewLibTable(2)
-				st.SetTableField(meta, tc.event, value.MakeGC(value.TagUserdata, bare))
+				st.SetTableField(meta, tc.event, value.MakeGC(value.TagUserdata, handler))
 				ud := st.NewUserdata(1, meta)
 				st.SetGlobal("UD", value.MakeGC(value.TagUserdata, ud))
 				if object.UserdataMetaRef(st.arena, ud) != meta {
