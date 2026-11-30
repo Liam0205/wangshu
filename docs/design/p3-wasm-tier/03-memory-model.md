@@ -264,7 +264,7 @@ func ceilDiv(a, b uint32) uint32 { return (a + b - 1) / b }
 
 `$INIT_PAGE` 与 `$MAX_PAGE` 在编码 binary 时经常量替换;wazero 实例化此 module 时分配 `$INIT_PAGE * 64KiB` 的 linear memory,其底层 buffer 即 arena 的 backing 来源。
 
-> **设计澄清**:这个 stub module 只是 wazero 持有 memory 的容器,不参与翻译。真正的 gibbous 翻译产物(每 Proto 一个 module,[02-translation](./02-translation.md) §1.1)经 `(import "wangshu" "memory" (memory $INIT_PAGE))` 共享同一块 memory(详见 §3.1 与 [04-trampoline](./04-trampoline.md) §2)。
+> **设计澄清**:这个 stub module 只是 wazero 持有 memory 的容器,不参与翻译。真正的 gibbous 翻译产物(每 Proto 一个 module,[02-translation](./02-translation.md) §1.1)经 `(import "env" "memory" (memory $INIT_PAGE))` 共享同一块 memory(详见 §3.1 与 [04-trampoline](./04-trampoline.md) §2)。
 
 ### 1.6 `memory.grow` 协议:grow 后视图重取,偏移寻址不变
 
@@ -476,9 +476,9 @@ func NumberValue(f float64) Value {
 ```wat
 ;; gibbous 生成 module
 (module
-  (import "wangshu" "memory" (memory $mem 1 65536))   ;; 共享 holder 的 memory
-  (import "wangshu" "h_call"  (func $h_call ...))     ;; 慢路径助手
-  (import "wangshu" "h_arith" (func $h_arith ...))
+  (import "env" "memory" (memory $mem 1 65536))       ;; 共享 holder 的 memory
+  (import "host" "h_call"  (func $h_call ...))        ;; 慢路径助手
+  (import "host" "h_arith" (func $h_arith ...))
   ;; ...
   (func $proto_N (param $base i32) (result i32)
     ;; 翻译产物经 i64.load offset=8*K (local.get $base) 读取共享 memory 的栈槽

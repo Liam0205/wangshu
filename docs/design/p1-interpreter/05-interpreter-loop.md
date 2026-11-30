@@ -1044,7 +1044,7 @@ case bytecode.FORLOOP:
     step := value.AsNumber(f.stk[f.base+a+2])
     limit:= value.AsNumber(f.stk[f.base+a+1])
     idx += step                                  // 加 step
-    // 判界:step>0 用 idx<=limit;step<0 用 idx>=limit(方向敏感)
+    // 判界:step>0 用 idx<=limit;否则用 idx>=limit(step 为 0 也走这一支)
     cont := false
     if step > 0 { cont = idx <= limit } else { cont = idx >= limit }
     if cont {
@@ -1237,7 +1237,7 @@ func (vm *VM) safepoint(f *frame) {
 
 - **dispatch spike 定稿**:closure-threading 的具体闭包签名、操作数捕获策略、与 IC slot 指针绑定方式,留到 P1 提速 spike 阶段(§2.2)。基线 (a) 已可实现;(b)/(c) 的 A/B 口径见 [12](./12-testing-difftest.md)。
 - ~~对 [01](./01-value-object-model.md) / [02](./02-bytecode-isa.md) 的回填~~:**已兑现**(§6.6/§8.6)——01 §5.2 gen、01 §5.4 nextOpen、02 §7 tableRef 均已写进对应布局。
-- **`step==0` 数值 for**:当前按 Lua 5.1「未定义/可能死循环」处理(§10.1),是否改为友好报错待定(影响差分一致性——官方不报错,改了会与官方差分不一致,**倾向保持不报错**)。
+- ~~`step==0` 数值 for~~:**已定**(§10.1)——不特判、不报错,行为与官方相同:`for i = 1, 10, 0` 一次都不执行,`for i = 10, 1, 0` 不结束。
 - **字符串→数字 coercion 的精确边界**:已由 [07](./07-metatables-metamethods.md) §5.2 统一处理(算术/数值 for/tonumber 共用一套 `parseLuaNumber`),精确边界(十六进制、空白)由差分基准锁定。
 - **`%.14g` 数字格式**:CONCAT/tostring 的数字→字符串格式(§4.6)需与 gopher-lua/官方逐字节核对,口径已锁定在 [12](./12-testing-difftest.md) 验收口径总表。
 - **mono IC 是否够用**:P1 用 mono IC(§6.3),频繁多态访问点退化为无 IC。是否需要 P1 就上 2-4 路 polymorphic IC,待性能 spike(多数列内核负载是 mono,**倾向 P1 只做 mono**,polymorphic 留 P2 反馈驱动)。
