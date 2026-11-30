@@ -1519,27 +1519,14 @@ const EncodedFrameInlinePopVoid0ArgSkeletonLen = EncodedFrameInlineCIDepthIncDec
 // make the call (jitCtx.exitArg0 = HelperRunCallee) and then enters the segment
 // again at the code page's start + p4Code.frameInlineResumeOff, on PopVoid0Arg.
 //
-// **Byte sequence** (amd64, total 27 bytes):
-//
-//	; write jitCtx.exitReasonCode = ExitInlineHelper (3)
-//	mov rax, imm32        ; 5 bytes (B8 imm32): rax = ExitInlineHelper
-//	mov [r15+exitReason], eax ; 4 bytes (41 89 47 disp8): write the 32-bit field
-//	; write jitCtx.exitArg0 = HelperRunCallee (1)
-//	mov rax, imm64        ; 10 bytes (48 B8 imm64): rax = helperCode
-//	mov [r15+exitArg0], rax ; 4 bytes (49 89 47 disp8): write the 64-bit field
-//	; finally mov rax, ExitInlineHelper to set the return value (Run checks it)
-//	mov rax, imm32        ; 5 bytes (B8 imm32): rax = ExitInlineHelper
-//	ret                    ; 1 byte (c3)
-//	; total: 5 + 4 + 10 + 4 + 5 + 1 = 29 (but the duplicate mov rax can be optimized to 27, see below)
-//
-// **Optimization** (this implementation): exitReasonCode and the final rax
-// return value are the same imm32 = ExitInlineHelper, so reorder to:
+// **Byte sequence** (amd64, 24 bytes). exitReasonCode and the return value
+// are the same imm32 = ExitInlineHelper, so one load of it serves both:
 //
 //	mov rax, helperCode  ; 10 bytes (48 B8 imm64)
 //	mov [r15+exitArg0], rax ; 4 bytes
 //	mov eax, ExitInlineHelper ; 5 bytes (B8 imm32)
 //	mov [r15+exitReason], eax ; 4 bytes
-//	; rax is now ExitInlineHelper (3), used as the return value
+//	; rax is now ExitInlineHelper (3), used as the return value (Run checks it)
 //	ret                  ; 1 byte
 //	; total: 10 + 4 + 5 + 4 + 1 = 24 bytes
 //
