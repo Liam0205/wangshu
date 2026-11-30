@@ -62,7 +62,7 @@ P1 解释器 [05 §5.1](../p1-interpreter/05-interpreter-loop.md) 的 safepoint 
 
 ## 1. 三类 safepoint 在 P3 的形式(本节核心,扩原 §6.1)
 
-[06 §7.1](../p1-interpreter/06-memory-gc.md) 的两类 safepoint(分配点 + 层边界)在 P3 完成为**三类**:分配点、层边界、back edge。多出来的「back edge」(§1.3)正是用来解决 [06 §12](../p1-interpreter/06-memory-gc.md) 关心的「长时间不分配的循环如何周期 GC」——但 P3 的 back edge 只在「确有 pending」时才介入,不是无条件 GC(§1.4 论证)。
+[06 §7.1](../p1-interpreter/06-memory-gc.md) 的两类 safepoint(分配点 + 层边界)在 P3 完成为**三类**:分配点、层边界、back edge。多出来的「back edge」(§1.3)正是用来解决 [06 §12](../p1-interpreter/06-memory-gc.md) 关心的「长时间不分配的循环如何周期 GC」——但 P3 的 back edge 只在「确有 pending」时才收集,不是无条件 GC(§1.4 论证)。
 
 总览表(详见各小节):
 
@@ -70,7 +70,7 @@ P1 解释器 [05 §5.1](../p1-interpreter/05-interpreter-loop.md) 的 safepoint 
 |---|---|---|---|---|
 | **§1.1 分配点** | gibbous 代码**自身从不分配**;分配全在 imported 助手内 | 助手回 Go,助手末尾的 `safepoint` 按阈值同步 collect(同 [06 §7.1](../p1-interpreter/06-memory-gc.md) 分配 opcode 结束时的检查点) | 与 P1 同(分配频率) | [05 §5.2](../p1-interpreter/05-interpreter-loop.md) 分配点清单 |
 | **§1.2 层边界** | crescent↔gibbous 的 trampoline([04 §2/§3](./04-trampoline.md)) | trampoline 进出时两侧栈一致,可以放检查点;基线不在这里主动检查(§1.2.2),调 host function 的那一种在它返回后检查 | 跨层调用频率 | [05 §5.1](../p1-interpreter/05-interpreter-loop.md) 调用 host function 的边界 |
-| **§1.3 back edge** | 循环 back edge(FORLOOP/TFORLOOP/JMP 向后) | `(if (i32.load $gcPending) (call $h_safepoint))` | 每迭代一次(分支几乎恒不跳) | [05 §5.3](../p1-interpreter/05-interpreter-loop.md) opcode 末尾检查 |
+| **§1.3 back edge** | 循环 back edge(FORLOOP/TFORLOOP/JMP 向后) | `(if (i32.load $gcPending) (call $h_safepoint))`(实际发射的检查还带循环配额,§1.3.2) | 每迭代一次(分支几乎恒不跳) | [05 §5.3](../p1-interpreter/05-interpreter-loop.md) opcode 末尾检查 |
 
 ### 1.1 分配点:gibbous 代码自身从不分配
 
@@ -288,12 +288,12 @@ end
 
 翻译后,循环体是**纯直线 f64/i64 指令**(§1.1 列举的分配 opcode 一个都没有),没有任何助手调用。所以:
 
-- **没有任何分配** ⇒ 没有人置 `gcPending` ⇒ back edge 的 `(i32.load $gcPending)` 恒为 0 ⇒ `$h_safepoint` **永不被调** ⇒ **整个循环跑完不触发一次 GC**。
+- **没有任何分配** ⇒ 没有人置 `gcPending` ⇒ back edge 的 `(i32.load $gcPending)` 恒为 0 ⇒ `$h_safepoint` **不会因为 gcPending 被调**(循环配额用完时仍会进去一次,§1.3.2;那一次没有越过阈值,不收集) ⇒ **整个循环跑完不触发一次 GC**。
 - 这是**正确的**:循环没产生垃圾,没有需要回收的死对象,GC 跑了也是空转(全堆 mark 全部存活,sweep 回收零字节)。**不 GC 不是 bug,是省。**
 
 **与 [06 §12](../p1-interpreter/06-memory-gc.md) 的结论完全一致**。06 §12 的缺口原话:「无分配的死循环不会 GC(也无需,因没产生垃圾)」——P3 的 back edge safepoint **保持这个结论**:back edge 只检查 `gcPending`,不无条件 GC。纯计算循环的 `gcPending` 恒 0,所以「不会 GC 也无需 GC」在 P3 原样成立。**这正是 §1.3.2「分支几乎恒不跳」的语义根据**:纯计算循环里这个分支永远不跳。
 
-> **对比错误设计(反面教材)**:若 back edge 设计为「每迭代无条件调一次 `$h_safepoint`」或「每 N 迭代强制 GC」,则纯计算循环会被无意义的 GC 拖垮(每次 collect 全堆 mark 全存活、零回收)。**P3 不这么做**——back edge 只在确有 pending 时介入,纯计算循环零 GC 开销。这是「受控位置才允许 runtime 介入」哲学的直接收益:**不是「到了 back edge 就 GC」,而是「到了 back edge 且有垃圾待收才 GC」**。
+> **对比错误设计(反面教材)**:若 back edge 设计为「每迭代无条件调一次 `$h_safepoint`」或「每 N 迭代强制 GC」,则纯计算循环会被无意义的 GC 拖垮(每次 collect 全堆 mark 全存活、零回收)。**P3 不这么做**——back edge 只在确有 pending 时收集(循环配额用完的那一次跨层也不收集),纯计算循环零 GC 开销。这是「受控位置才允许 runtime 介入」哲学的直接收益:**不是「到了 back edge 就 GC」,而是「到了 back edge 且有垃圾待收才 GC」**。
 
 ### 1.5 Go 调度器异步抢占是另一回事
 

@@ -81,7 +81,7 @@
 
 ## 四、同一个改正分五个提交才扫完
 
-解释器的预算检查点是负向 JMP、继续循环的 FORLOOP 和进入 Lua 帧三处，TFORLOOP 不是。把 TFORLOOP 列为检查点的说法，第二轮改了 2 处（`state.go` 的一条注释和 `docs/embedding-tiers.md`），
+解释器的预算检查点是负向 JMP、继续循环的 FORLOOP 和进入 Lua 帧三处，TFORLOOP 不是。把 TFORLOOP 列为检查点的说法，第二轮改了 3 处（`state.go` 的一条注释和 `docs/embedding-tiers.md` 里的两句），
 第三轮被指出 `state.go` 里另外三处和 `wangshu.go` 的 godoc 两处（`SetStepBudget`、`SetContext`），第四轮又找到另外两份文档里的 2 处，再后来又在 P1 的 implementation-progress 里找到一处。
 按提交数是五个提交、十一处。每次我都是按被指出的那句话去搜。
 
