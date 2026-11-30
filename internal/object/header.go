@@ -98,8 +98,8 @@ func SetColor(h uint64, c uint8) uint64 {
 // FlagScratchMask is the part of the flags field that belongs to the collector while a
 // collection runs. Whatever it writes there for an object type (a table's mode bits:
 // TableFlagModeKnown, TableFlagWeakKey, TableFlagWeakVal) the sweep clears on every object
-// it keeps, with ClearScratchFlags, so these bits are zero whenever a script runs. No object
-// type may keep a lasting flag here. The sweep only reaches objects on its chain: a table
+// it keeps, with ClearScratchFlags, so these bits are zero whenever a script runs, as long as
+// every collection reached its sweep. No object type may keep a lasting flag here. The sweep only reaches objects on its chain: a table
 // that can become a metatable has to be linked there (every table is today), or the mode
 // read in one collection would stay in its header for the next. The same holds for a
 // collection that an internal fault stops before its sweep: the next one uses the modes it

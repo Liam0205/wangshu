@@ -61,7 +61,8 @@ const (
 // The collector's scratch flags (FlagScratchMask) say, on a table, what it makes
 // of the tables that have it as their metatable: TableFlagModeKnown that its
 // __mode was read in this collection, the other two what it said (06 §8.4). The
-// sweep clears them, so they are zero whenever a script runs.
+// sweep clears them, so they are zero whenever a script runs, as long as every
+// collection reached its sweep (FlagScratchMask).
 const (
 	TableFlagModeKnown uint8 = 1 << 1
 	TableFlagWeakKey   uint8 = 1 << 2

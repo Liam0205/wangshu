@@ -159,7 +159,7 @@ word0 = GCHeader:
   bits [10]     fixed   : 1=永不回收(如被 intern 固定 / Proto 引用的常量串可标 fixed)
   bits [11]     hasGCNext: 链表标志(sweep 全对象链)
   bits [15:12]  flags   : 第 0 位是类型私有小标志(如 table 有无 metatable 的快判位);
-                          第 1 到 3 位归回收器在一轮回收期间使用,sweep 清零,脚本执行期间恒为 0(06 §8.4)
+                          第 1 到 3 位归回收器在一轮回收期间使用,sweep 清零,每轮回收都走到 sweep 时脚本执行期间恒为 0(06 §8.4)
   bits [63:16]  gcnext  : 48-bit 字节偏移,指向 sweep 链下一对象(0=链尾)
 ```
 

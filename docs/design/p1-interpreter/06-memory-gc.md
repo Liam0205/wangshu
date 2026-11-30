@@ -702,7 +702,7 @@ type Collector struct {
    是回收器在一轮回收期间专用的（`object.FlagScratchMask`，[01](./01-value-object-model.md) §4），表对象上的含义是「这一轮读过 `__mode` 了」
    （`TableFlagModeKnown`）、键弱（`TableFlagWeakKey`）、值弱（`TableFlagWeakVal`）。标记元表本来就要读它的表头看颜色，这三位在同一个字里，
    所以元表查过之后，后面每张用它的表不多一次内存访问，不同的元表有多少个都一样。sweep 给每个留下来的对象换颜色时顺手把这三位清零
-   （`object.ClearScratchFlags`，不分对象类型，没有分支）；元表在这里被标记过，一定留下来，所以脚本执行期间这三位恒为 0，下一轮回收重新读。
+   （`object.ClearScratchFlags`，不分对象类型，没有分支）；元表在这里被标记过，一定留下来，所以每一轮回收都走到 sweep 时，脚本执行期间这三位恒为 0，下一轮回收重新读（没有走完的一轮见第 2 点末尾）。
    这里有一个前提：sweep 只走它自己的链，能作元表的表必须挂在这条链上。现在每张表在分配时都挂上去（`allocTable` 和建全局表两处）；以后如果有不上链的表又拿来作元表，它头上这三位会留到下一轮。
    这三位不能给任何对象类型放长期的标志。量过的堆和耗时在 [implementation-progress](./implementation-progress.md) 的 2026-11-29 一节。
    `TestWeakMode_*`（`internal/crescent`）、`TestMarkMetatable_LooksOncePerCollection`（`internal/gc`）和 `TestDiff_WeakTables` 的 `mode_*` 各段断言。
@@ -716,9 +716,12 @@ type Collector struct {
    标活是边清边做的，一张表只走一遍，所以一个字符串活没活要等全部弱表走完才定。只有一种节点的处理依赖这个最终结果：
    回收器以前清掉的条目留下的节点，它还拿一个字符串当键、又不让它存活（第 3 点）。走到这种节点而它的字符串键还没被标活时，先不动它，
    把这个节点记下来（表和节点下标），全部弱表走完之后再回来把其中仍然死白的键换成 `object.DeadKey`（`clearDeadStringKeys`）；这样结果与表在 `weakList` 里的先后无关。
-   回看的只是记下来的节点，不重走它们所在的表；从记下到回看之间没有分配、没有 rehash，下标一直有效。记录用的数组在两次回收之间留着；它的容量超过 1024 项、而一轮回收只用了不到四分之一时释放，没有弱表的回收也算一轮（用了 0 项），所以脚本丢掉一张大的缓存之后数组不会一直占着。
+   回看的只是记下来的节点，不重走它们所在的表；从记下到回看之间没有分配、没有 rehash，下标一直有效。记录用的数组在两次回收之间留着；它的容量超过 1024 项、并且连续 8 轮回收都只用了不到四分之一时释放，没有弱表的回收也算一轮（用了 0 项），所以脚本丢掉一张大的缓存之后数组不会一直占着。
+   要连续几轮才释放，是因为记得多的一轮和一个都不记的一轮本来就交替出现：清掉大量条目的那一轮之后，下一轮要记下它们留下的全部节点，再往后的各轮在下一次清理之前什么都不记。
    一轮回收正常结束时 `weakList`、这份记录和 `clearDeadKeys` 用的列表都是空的；`markRoots` 在开头再清空一次，因为内部缺陷而没有走完的一轮
-   （公开 API 把它变成错误，State 还能继续用）留下的表和节点下标属于已经变了的堆，不带进下一轮。那样的一轮写进元表表头的三位要到下一次 sweep 才清，下一轮沿用它读到的模式。
+   （公开 API 把它变成错误返回）留下的表和节点下标属于已经变了的堆，不带进下一轮。那样的一轮写进元表表头的三位要到下一次 sweep 才清，下一轮沿用它读到的模式。
+   清空列表只去掉这一种隐患，不等于没有走完的一轮之后这个堆还可靠：它留下的对象颜色还在，下一轮会把那些对象当成已经处理过，它们引用的对象可能被释放
+   （[#409](https://github.com/Liam0205/wangshu/issues/409)，修改前就是这样；收到这类错误之后 State 还能不能用是那里要决定的事）。
    变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
    `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
    `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前三段断言；官方测试套件 `gc.lua` 的弱表一段
