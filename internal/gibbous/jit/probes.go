@@ -61,8 +61,7 @@ var specSelfCallSpecHits uint64
 
 // specFrameInlineHits is the Compile hit count for PJ5 Option B Spike 1 frame
 // building inline (per §9.20). Incremented when the useFrameInline=true path
-// emits BuildVoid0ArgSkeleton + archEmitHelperCall(HelperRunCalleeAfterFrameInline)
-// + PopVoid0ArgSkeleton.
+// emits BuildVoid0ArgSkeleton + the ExitInlineHelper request + PopVoid0ArgSkeleton.
 //
 // It stays 0 on an architecture where archSupportsFrameInline is false (neither
 // amd64 nor arm64); elsewhere it is the prove-the-path evidence that the
@@ -122,8 +121,8 @@ func SpecSelfCallHits() uint64 { return atomic.LoadUint64(&specSelfCallHits) }
 func SpecSelfCallSpecHits() uint64 { return atomic.LoadUint64(&specSelfCallSpecHits) }
 
 // SpecFrameInlineHits returns the cumulative PJ5 Option B Spike 1 frame
-// building inline Compile hit count (BuildVoid0ArgSkeleton + helper call +
-// PopVoid0ArgSkeleton). Test use only. Always 0 where archSupportsFrameInline
+// building inline Compile hit count (BuildVoid0ArgSkeleton + the ExitInlineHelper
+// request + PopVoid0ArgSkeleton). Test use only. Always 0 where archSupportsFrameInline
 // is false.
 func SpecFrameInlineHits() uint64 { return atomic.LoadUint64(&specFrameInlineHits) }
 

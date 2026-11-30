@@ -5347,7 +5347,7 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 	// compileSpecSelfCall emit rework): when useFrameInline=true:
 	//   1. the SELF NodeHit segment uses the NoRet variant (success
 	//      falls through; the deopt path rets)
-	//   2. BuildVoid0ArgSkeleton (amd64 120B / arm64 164B): enterLuaFrame
+	//   2. BuildVoid0ArgSkeleton (amd64 130B / arm64 172B): enterLuaFrame
 	//      byte-level inline, writing CallInfo[depth] 5 words + ciDepth++.
 	//      The segment has no capacity check: CallInfo[depth] exists because
 	//      crescent's enterLuaFrame keeps one free frame above the running

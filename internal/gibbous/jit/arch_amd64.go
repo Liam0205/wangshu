@@ -287,11 +287,10 @@ func archEmitHelperCall(buf []byte, helperAddr uint64) []byte {
 const archEncodedHelperCallLen = jitamd64.EncodedHelperCallLen
 
 // archEmitFrameInlineBuildVoid0ArgSkeleton splices the amd64 Spike 1
-// enterLuaFrame byte-level inline skeleton (120 bytes, Absolute variant,
+// enterLuaFrame byte-level inline skeleton (130 bytes, Absolute variant,
 // per section 9.20.9 commit-5l bug fix + jitamd64.EmitFrameInlineBuild
-// Void0ArgSkeletonAbsolute; authoritative length constant is
-// jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonLen exposed below as
-// archEncodedFrameInlineBuildVoid0ArgSkeletonLen). Used by the Compile-side
+// Void0ArgSkeletonAbsolute; its length constant is
+// jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonAbsoluteLen). Used by the Compile-side
 // useFrameInline branch. The Absolute variant appends r14=arenaBase +
 // add rax, r14 inside LoadCISlotAddr so rax becomes an absolute address,
 // avoiding the "word offset cannot be dereferenced" bug.
@@ -320,8 +319,9 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 }
 
 // archEncodedFrameInlineBuildVoid0ArgSkeletonLen is the byte length of the amd64
-// Spike 1 enterLuaFrame skeleton (120).
-const archEncodedFrameInlineBuildVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonLen
+// Spike 1 enterLuaFrame skeleton that archEmitFrameInlineBuildVoid0ArgSkeleton
+// emits (130 for the Absolute variant, = the original 120 + 10).
+const archEncodedFrameInlineBuildVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonAbsoluteLen
 
 // archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte length of the amd64
 // Spike 1 popCallInfo skeleton (10).
@@ -335,7 +335,7 @@ const archEncodedFrameInlineExitHelperRequestLen = jitamd64.EncodedFrameInlineEx
 // Option B frame-build inlining path (per §9.20 Spike 1). It does on amd64 and
 // on arm64 (arch_arm64.go).
 //
-// The byte-level templates (BuildVoid0ArgSkeleton 120B + ExitHelperRequest 24B +
+// The byte-level templates (BuildVoid0ArgSkeleton 130B + ExitHelperRequest 24B +
 // PopVoid0ArgSkeleton 10B + LoadClosureGCRef 20B + WriteCIWord 14B +
 // CIDepth++/-- 10B) are emitted by Compile's useFrameInline branch; at run time
 // the segment leaves with an ExitInlineHelper request, runFrameInlineDispatcher
