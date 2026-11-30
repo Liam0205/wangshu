@@ -10,9 +10,18 @@
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
 - **【已完成 2026-11-30，#401、#402、#403】前端有三处把放不进指令字段的值直接写了进去** — 数值 for 的循环体正好 131071 条指令时 `FORLOOP` 的偏移回绕，编译通过、循环体不执行；
-  同一条跳转链上两个节点相隔超过 131071 条指令时（同一个循环里的两个 `break`、`and` / `or` 的操作数），链内的链接回绕，`wangshu.Compile` 里出 Go panic；
+  同一条跳转链上两个节点相隔超过 131071 条指令时（同一个循环里的两个 `break`、`and` / `or` 的操作数、很长的 `if` 后面接 `break`），链内的链接回绕，回绕的链接之后被读出来接着用就在 `wangshu.Compile` 里出 Go panic；
   一个函数里的函数字面量超过 262144 个时 `CLOSURE` 的下标回绕，创建出来的是别的函数。官方分别报 `control structure too long` 和 `constant table overflow`，现在望舒也报。
+  没有 `else` 的 `if` 语句链接跳转的顺序也改成与官方相同，中间有很长的分支时两边在同一个长度上报错。
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
+- **【已完成 2026-11-30，#406】布尔字面量作 `and` / `or` 的左操作数时取值与官方不同** — `((1 or false) and true) or false` 官方是 `true`，望舒是 `1`。
+  `goIfTrue` / `goIfFalse` 对布尔字面量只发一条 `JMP`，是 5.1.4 的写法；5.1.5 改成先装进寄存器再测试，现在望舒也是。同样的表达式作条件时不受影响。
+  记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
+- **【未定，要决定】很大的表构造式后面紧跟一条补出来的跳转时少一批元素，官方 5.1.5 有同样的缺陷** — 见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
+
+- **【未做，不影响结果】前端生成的指令与 `luac5.1` 的几处不同** — 见 [#407](https://github.com/Liam0205/wangshu/issues/407)。
 
 - **【未做，测试】随机脚本生成器不生成方法调用，也不生成常量超过 256 个的函数** — `test/difftest/generator.go` 的 `generateScript` 里没有 `obj:name(...)` 这种写法，
   生成的函数用到的常量远少于 256 个，所以每晚的差分测试看不到「操作数放不进 RK」之后的字节码（#400 因此五个多月没有被发现）。给生成器加写法会改变每个种子生成的脚本，

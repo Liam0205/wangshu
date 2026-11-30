@@ -1946,16 +1946,23 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 - **[#402](https://github.com/Liam0205/wangshu/issues/402) 跳转链的链接**：去同一个目标的待定跳转串成一条链，每个节点的 sBx 里放的是到下一个节点的偏移（[04](./04-frontend-parser-codegen.md) §5.4）。
   `concat` 把一条链接到另一条末尾时直接写这个偏移。两个节点相隔超过 131071 条指令时偏移回绕，之后沿着链走到一个不存在的位置，`wangshu.Compile` 里出 Go panic
   （`index out of range`），一直传到调用 `Compile` 的宿主；经 `loadstring` 编译时脚本得到的是 `wangshu: internal VM panic`。官方的 `luaK_concat` 用 `fixjump` 写链接，报 `control structure too long`。
-  链上只有这两个节点时不 panic：回填时先读坏掉的链接、再给第一个节点写偏移，写偏移的范围检查先报了错。链上再加第三个节点时，`concat` 要从头走到链尾，走到坏掉的链接就越界。
-  逐个量过十三种写法（相隔 131080 条指令；官方全部报 `control structure too long`）。修改前 panic 的六种：`while`、`repeat`、数值 for 里的三个 `break`（前两个相隔这么远），
-  `local r = a or {很长的表构造式} or b`、`local r = a and {…} and b`，`if a and {…} and c then`。修改前就报 `control structure too long` 的七种：`while`、`repeat` 里只有两个 `break`，
-  `local r = a or {…}`，三个分支和四个分支的 `if … elseif … else`，`if a or {…} or c then`，`while a or {…} or c do`。现在 `concat` 也经 `fixJump` 写，十三种都报错。
+  会不会 panic 取决于回绕的链接之后有没有被读出来接着用，与链上有几个节点无关。两种情况会读：链上再加节点时 `concat` 从头走到链尾；回填（`patchListAux`）先读下一个节点的位置、再给当前节点写偏移，
+  回填的目标离当前节点近时写偏移通过检查，下一步就用读到的那个不存在的位置。回填的目标离第一个节点也超过 131071 条指令时，写偏移的检查先报了错，不 panic。
+  逐个量过十八种写法（相隔 131080 条指令；官方全部报 `control structure too long`）。修改前 panic 的十一种：`while`、`repeat`、数值 for 里的三个 `break`（前两个相隔这么远），
+  `local r = a or {很长的表构造式} or b`、`local r = a and {…} and b`，`if a and {…} and c then`；链上只有两个节点的五种：`repeat if c then 很长 end break until true`，
+  `if a then … else 很长 if b then … end end`，`local r = a and ({…} and b)`，`local r = a or ({…} or b)`，`local r = a or {…} == b`。
+  修改前就报 `control structure too long` 的七种：`while`、`repeat` 里只有两个 `break`，`local r = a or {…}`，三个分支和四个分支的 `if … elseif … else`，`if a or {…} or c then`，`while a or {…} or c do`。
+  现在 `concat` 也经 `fixJump` 写，链接放不下时在写的地方就报错，十八种都报错。
+- **没有 `else` 的 `if` 语句把哪两个节点链在一起**：`if` 语句结束处要回填两类跳转，前面各分支末尾跳到语句末尾的 `JMP`，和最后一个分支的条件为假时的跳转。
+  官方的 `ifstat` 把后一类接在前一类的链尾（`luaK_concat(fs, &escapelist, flist)`），再一起回填。`stmtIf` 原来先回填后一类、再回填前一类，
+  结果是把「最后一个条件的假跳转」链到「第一个分支末尾的 `JMP`」上，中间隔着所有分支。两种顺序生成的指令相同，链接的远近不同，所以中间有一个很长的分支时两边的上限差一条指令（下表后三行）。
+  现在 `stmtIf` 按 `ifstat` 的顺序链接。2240 段随机生成的 `if` 语句（一到四个分支、带和不带 `else`、放在各种循环和函数里）加上仓库现成的 86 个脚本，改动前后生成的指令逐条相同。
 - **[#403](https://github.com/Liam0205/wangshu/issues/403) 内层函数的个数和常量的个数**：`CLOSURE` 用 Bx（18 位）放内层函数的下标，`exprFunc` 不检查个数。
   一个函数里直接写的函数字面量到第 262145 个时下标回绕，创建出来的是第 1 个函数字面量。官方两张表（内层函数、常量）用的是同一个上限和同一句报错：最多 262143 项，
   再多报 `constant table overflow`。望舒的常量表原来容纳 262144 项，比官方多一项。现在两张表都是最多 262143 项。
 - **修改前后每种写法最多能写多长**（脚本在循环里用 `loadstring` 从小到大试，记下最后一个编译通过的 n，并执行它）：
 
-  | 写法（n 是循环体或分支里 `x = 1` 的条数，最后两行是个数） | `lua5.1` | 修改后 | 修改前 |
+  | 写法（n 是循环体或分支里 `x = 1` 的条数；函数字面量和常量两行是个数） | `lua5.1` | 修改后 | 修改前 |
   |---|---|---|---|
   | 数值 for | 131069 | 131069 | 131070 也编译通过，执行时报 `pc out of range` |
   | 泛型 for | 131068 | 131068 | 131068 |
@@ -1965,6 +1972,9 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | 后面有 `else` 的分支 | 131070 | 131070 | 131070 |
   | `repeat` 循环里的两个 `break` 之间 | 131070 | 131070 | 131070 |
   | `while` 循环里的两个 `break` 之间 | 131066 | 131066 | 131066 |
+  | `if a then … elseif b then n 条 elseif c then end` | 131066 | 131066 | 131065；131066 起 panic |
+  | 同上，两个长分支（前一个 65000 条，n 是两个之和） | 131063 | 131063 | 131062；131063 起 panic |
+  | `if a then … elseif b then n 条 elseif c then if d then end end` | 131063 | 131063 | 131064（比官方多容纳一条，执行结果正确） |
   | 一个函数里的函数字面量 | 262143 | 262143 | 262144 也编译通过；262145 个时最后一个是第 1 个 |
   | 一个函数里互不相同的常量 | 262143 | 262143 | 262144 |
 
@@ -1975,29 +1985,74 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   寄存器（A，以及 B、C 里的寄存器）不超过 249（`checkStack`）；RK 操作数经 `exp2RK`，常量下标不小于 256 时改用寄存器；`LOADK` / `GETGLOBAL` / `SETGLOBAL` 的 Bx 是常量下标，受常量表上限约束；
   `CALL` / `RETURN` / `SETLIST` / `VARARG` 的个数不超过寄存器个数加 1；`NEWTABLE` 的两个大小用浮点字节编码；`SETLIST` 的批号超过 511 时放进下一个字（`TestSetListBatchOverflow`）；
   upvalue 下标不超过 60；`CLOSURE` 的 Bx 是这次补的；sBx 现在只有 `fixJump` 一处写偏移（`jump()` 和 `FORPREP` / `FORLOOP` 先写占位的 -1）。
+  另有四处按「前一个字是一条指令」去读或改写 `Code[pc-1]`：`needValue` 和 `patchTestReg` 看跳转前面是不是 `TESTSET`，`invertJmp` 翻转比较指令的 A，`jumpOnCond` 删掉前面的 `NOT`。
+  后两处动的是刚发射的那条指令。前两处看的是链上每个跳转的前一个字，这个字有一种情况不是指令：`SETLIST` 放批号的字。批号的低 6 位等于 `TESTSET` 的操作码时它会被改写，
+  官方的 `patchtestreg` 有同样的问题，两边结果相同，登记在 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 - **验证**：
   - `internal/frontend/compile` 的 `TestNumericForBodyAtTheJumpLimit`（循环体 131070、131071、131072 条指令；放得下的一种还断言两条指令的偏移是 N 和 -(N+1)）、
-    `TestJumpListMembersTooFarApart`（十一种相隔太远的写法都报 `control structure too long`、不 panic，两种离得近的照常编译）、
+    `TestJumpListMembersTooFarApart`（十六种相隔太远的写法都报 `control structure too long`、不 panic，两种离得近的照常编译）、
+    `TestIfWithoutElseAtTheJumpLimit`（上表后三行，各在上限处编译通过、多一条时报错）、
     `TestFunctionLiteralAndConstantCounts`（262143 个通过，最后一条 `CLOSURE` 的下标是 262142；262144 个报错；常量同样两段）。
-  - `test/difftest` 的 `TestDiff_OperandLimits`（每种构建）：上表的十种写法各在上限处用 `loadstring` 编译并执行、在上限加 1 处要求编译不通过，七种相隔太远、链上有第三个节点的跳转链要求 `loadstring` 返回 nil 和 `control structure too long`；
+  - `test/difftest` 的 `TestDiff_OperandLimits`（每种构建）：上表的十三种写法各在上限处用 `loadstring` 编译并执行、在上限加 1 处要求编译不通过；十二种相隔太远的跳转链
+    （七种链上有第三个节点，五种只有两个节点、回填的目标离后一个节点近）要求 `loadstring` 返回 nil 和 `control structure too long`；
     与 `lua5.1` 比较，没有装 `lua5.1` 时与记下来的结果比较。
-  - 把三处修改都去掉（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 七段 panic
-    （链上有第三个节点的七种；只有两个 `break`、`if` 语句后面接 `break`、`if` 的分支、两个操作数的 `or` 四段修改前就报错，通过）；`TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；
-    `TestDiff_OperandLimits` 十段失败（数值 for、函数字面量、常量、七种跳转链）。
+  - 把 `stmt.go`、`funcstate.go`、`codegen.go` 换回修改前（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 十二段 panic
+    （只有两个 `break`、`if` 语句后面接 `while` 的 `break`、`if` 的分支、两个操作数的 `or` 四段修改前就报错，通过）；`TestIfWithoutElseAtTheJumpLimit` 三段失败；
+    `TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；`TestDiff_OperandLimits` 十八段失败（数值 for、三种没有 `else` 的 `if`、函数字面量、常量、十二种跳转链）。
 - **变异**（默认构建，`./internal/frontend/... ./test/difftest/ ./test/api/ ./test/regression/ ./test/luasuite/ ./test/conformance/`，每行改一处，经 `go test -overlay` 施加）：
 
   | 改法 | 失败的测试 |
   |---|---|
   | `FORLOOP` 的偏移直接写、不经 `fixJump` | `TestNumericForBodyAtTheJumpLimit` 的 131071，`TestDiff_OperandLimits` 的数值 for |
   | `FORLOOP` 跳到 `FORPREP` 上（少跳一条） | `TestNumericForBodyAtTheJumpLimit` 的 131070、`TestGolden_SumOfSquares`；每个数值 for 都不结束，其余各包的测试超时 |
-  | `concat` 直接写链接 | `TestJumpListMembersTooFarApart` 和 `TestDiff_OperandLimits` 里链上有第三个节点的各七段 |
+  | `concat` 直接写链接 | `TestJumpListMembersTooFarApart` 的十二段和 `TestDiff_OperandLimits` 的十二种跳转链（修改前 panic 的那些）；两个测试里「最后一个分支以 `if` 语句结尾」的一段（多容纳了一条） |
+  | `stmtIf` 先回填最后一个条件的假跳转、再回填各分支末尾的跳转 | `TestIfWithoutElseAtTheJumpLimit` 三段，`TestDiff_OperandLimits` 里三种没有 `else` 的 `if` |
+  | `stmtIf` 把各分支末尾的跳转接在假跳转后面（顺序反过来） | 同上 |
   | `exprFunc` 不检查个数 | `TestFunctionLiteralAndConstantCounts` 的 262144 个函数字面量，`TestDiff_OperandLimits` 的函数字面量 |
   | 函数字面量的上限多一个 | 同上 |
   | 函数字面量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个函数字面量，`TestDiff_OperandLimits` 的函数字面量 |
   | 常量的上限多一个 | `TestFunctionLiteralAndConstantCounts` 的 262144 个常量，`TestDiff_OperandLimits` 的常量 |
   | 常量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个常量，`TestDiff_OperandLimits` 的常量 |
-  | `fixJump` 的范围两头各放宽一个 | `TestNumericForBodyAtTheJumpLimit` 的 131071，`TestDiff_OperandLimits` 里八种跳转的写法 |
-  | `fixJump` 的范围两头各收紧一个 | `TestNumericForBodyAtTheJumpLimit` 的 131070，`TestDiff_OperandLimits` 里八种跳转的写法 |
+  | `fixJump` 的范围两头各放宽一个 | `TestNumericForBodyAtTheJumpLimit` 的 131071，`TestIfWithoutElseAtTheJumpLimit` 三段，`TestDiff_OperandLimits` 里十一种跳转的写法 |
+  | `fixJump` 的范围两头各收紧一个 | `TestNumericForBodyAtTheJumpLimit` 的 131070，`TestIfWithoutElseAtTheJumpLimit` 三段，`TestDiff_OperandLimits` 里十一种跳转的写法 |
+
+## 2026-11-30：布尔字面量作 `and` / `or` 的左操作数时取值与官方不同（#406）
+
+- **现象**：字面量 `true` 作 `or` 的左操作数、或者字面量 `false` 作 `and` 的左操作数，并且它前面的子表达式留有待定的跳转时，取出来的值与官方 5.1.5 不同：
+  `((1 or false) and true) or false` 官方是 `true`、望舒是 `1`，`(1 or 1) and (false and 1)` 官方是 `false`、望舒是 `1`，`(nil and 1) or (true or 1)` 官方是 `true`、望舒是 `nil`。
+  同样的表达式放在 `if` 的条件里走的分支相同，不同的只是取出来的值。三种构建相同，从 2026-06-11 前端的第一个提交起就有。[#406](https://github.com/Liam0205/wangshu/issues/406)，
+  是审查 #400 到 #403 的修复时独立审查者找到的。
+- **原因**：`goIfTrue` 对字面量 `false`、`goIfFalse` 对字面量 `true` 各发一条不带测试的 `JMP`。这是 Lua 5.1.4 的 `luaK_goiftrue` / `luaK_goiffalse` 的写法；
+  5.1.5 删掉了这两个分支（官方缺陷列表里 5.1.4 的 wrong code generation for some particular boolean expressions involving constants，例子就是上面第一个表达式），
+  字面量与别的值一样先装进寄存器、再由 `jumpOnCond` 发 `TESTSET` 和 `JMP`。区别在前面的操作数留下的待定跳转去哪里：它们的落点是「这个操作数开始的地方」，
+  有 `LOADBOOL` 和测试时，跳过来的执行先把寄存器写成这个字面量再往下走；只有一条 `JMP` 时，跳过来的执行直接被带到整个表达式的出口，寄存器里还是前一个操作数的值。
+- **修法**：`goIfTrue` / `goIfFalse` 去掉这两个分支，与 5.1.5 的 `lcode.c` 一致。常用的写法里受影响的是 `x and true or false` 这一类：现在多一条 `LOADBOOL` 和一条 `TEST`，与 `luac5.1` 生成的相同。
+- **量过的范围**：七种叶子（`1`、`'hi'`、`nil`、`true`、`false`、一个非 nil 的局部变量、一个 nil 的局部变量）、`and` / `or` 两种运算符，四个叶子的全部五种括号方式，
+  加上三个叶子、两个叶子和带 `not`、带 `==` 的几种，共 102998 个表达式，每个既取值又放进 `if`。修改前取值不同的有 980 个，全部含下面八种写法之一（`E` 是一个 `and` / `or` 表达式）：
+  `(E and true) or Z`、`(E and false) and Z`、`(E or true) or Z`、`(E or false) and Z`、`E and (true or Z)`、`E and (false and Z)`、`E or (true or Z)`、`E or (false and Z)`；
+  放进 `if` 的没有不同。修改后默认构建下 205996 个结果全部与 `lua5.1` 相同。
+- **与 `luac5.1 -l` 逐条比较**：600 段随机生成的 `and` / `or` 表达式（叶子里有布尔字面量、比较、调用、表构造式；作局部变量的初值、条件、实参、表构造式的项）里，
+  这次改动改变了 192 段的指令，其中 186 段现在与 `luac5.1` 的操作码序列相同（修改前 0 段）；600 段里与 `luac5.1` 相同的从 384 段变成 570 段。
+  剩下的 30 段是另外两处与这次无关的差别（条件是字面量 `nil` 时官方按 `false` 装进寄存器、表构造式里记录字段的值是布尔或 nil 时官方把它放进常量表，登记在 [#407](https://github.com/Liam0205/wangshu/issues/407)）。
+  2240 段 `if` 语句的指令没有变；仓库现成的 86 个脚本里有 3 个变了（官方测试套的 `constructs.lua` 和两段带逻辑运算的脚本）。
+- **连带的一种表现**：多出来的那条 `JMP` 紧跟在一个很大的表构造式后面时，回填会把 `SETLIST` 放批号的那个字当成 `TESTSET` 改写：26901 个元素的表后面写 `local r = false and 1`，
+  官方得到 `26901  7`，望舒得到 `26900  nil`。现在这条 `JMP` 前面是字面量的测试，这条途径没有了。官方自己也有的另一条途径（比较后面紧跟这样的构造式）两边结果相同，见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
+- **升层**：新的指令序列（`LOADBOOL` 后面跟着对同一个寄存器的 `TEST`）P3、P4 都编译，`TestTiered_BooleanLiteralShortCircuit` 的内核在两个升层上都进入了升层代码，结果与解释器、与 `lua5.1` 相同。
+- **验证**：
+  - `internal/frontend/compile` 的 `TestBooleanLiteralOperandIsTested`：两段源码的指令与 `luac5.1 -l` 的清单逐条相同；
+    `TestSetListBatchWordIsLeftAlone`：批号 539 的构造式后面接四种布尔字面量的 `and` / `or`，批号字不变。
+  - `test/difftest` 的 `TestDiff_BooleanLiteralShortCircuit`（每种构建）：十四种写法乘七种叶子的三次方，共 4802 个表达式，各取值一次、作条件一次，
+    与用 `if` 语句写的参照比较，并要求 `lua5.1` 给出同样的结果；`TestDiff_ConstructorBeforeBooleanLiteral` 三段：26901 个元素的表后面接布尔字面量的 `and` / `or`，表不少元素。
+  - `test/difftest` 的 `TestTiered_BooleanLiteralShortCircuit`（P3、P4）：内核里是上面八种写法各一个和两个条件，四种执行方式互相比较并与 `lua5.1` 比较。
+  - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 两段、`TestSetListBatchWordIsLeftAlone` 四段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
+    `TestDiff_ConstructorBeforeBooleanLiteral` 三段失败；`TestTiered_BooleanLiteralShortCircuit` 在 P3、P4 上失败。
+- **变异**（默认构建，包与上一节的表相同，每行改一处）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestSetListBatchWordIsLeftAlone` 里三段 `false and`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_ConstructorBeforeBooleanLiteral` 的两段 |
+  | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 两段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
+  | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | 上面第一行的测试之外，`TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
 
 ## 相关
 

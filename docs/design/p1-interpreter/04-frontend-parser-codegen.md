@@ -714,7 +714,11 @@ concat(&e2.t, e.t)
 e = e2
 ```
 
-`goIfTrue(e)`/`goIfFalse(e)`(对齐 `luaK_goiftrue`/`goiffalse`):
+`goIfTrue(e)`/`goIfFalse(e)`(对齐 5.1.5 的 `luaK_goiftrue`/`goiffalse`):
+- 结果已经确定「不跳」的常量不发指令：`goIfTrue` 遇到恒真的常量（数字、字符串、`true`），`goIfFalse` 遇到 `nil`、`false`；
+- 其余的常量与变量一样走下面的 `TESTSET`，包括 `goIfTrue` 遇到的 `false`、`nil` 和 `goIfFalse` 遇到的 `true`。不能只发一条 `JMP`：
+  前面的操作数留下的待定跳转落在这个操作数开始的地方，要靠它的 `LOADBOOL` / `LOADNIL` 和测试把寄存器写成这个操作数的值
+  （`((1 or false) and true) or false` 是 `true`，不是 `1`；5.1.4 在这里只发 `JMP`，5.1.5 改掉了）；
 - 若 `e` 已是比较(`EJmp`),直接用其 JMP;
 - 否则发 `TESTSET R=结果reg, B=源, C=期望布尔` + `JMP`,把这条 JMP 链入 `e.t`(或 `e.f`)。
   `TESTSET` 在最终物化时若发现"无处存值/值已就位"会被 `patchTestReg` 退化为 `TEST`(§5.4)。
@@ -839,6 +843,10 @@ patch endList to here            ; 所有分支汇合
 "作条件"= `codegenCondExpr(cond)`:对 cond 求 expdesc 后 `goIfFalse`(§5.6),取其 `f` 链作为
 "假则跳"的待回填链;`t` 链 `patchToHere`(真则落入分支体)。`endList` 用 `concat` 累积各
 分支末尾的无条件 JMP。最后一个分支(else 或末 elseif 体)后**不发** JMP。
+
+没有 `else` 时，最后一个条件的假跳转也去语句末尾：把它接在 `endList` 的链尾（`concat(&endList, falseList)`）再一起回填，
+与 `ifstat` 的 `luaK_concat(fs, &escapelist, flist)` 相同。先回填它、再回填 `endList` 生成的指令一样，但链上相邻的两个节点变成
+「最后一个条件的假跳转」和「第一个分支末尾的 JMP」，中间隔着所有分支；链接是节点之间的偏移（§5.4），分支很长时这种接法比官方早一条指令放不下。
 
 ### 6.4 while 与 repeat-until
 
@@ -1099,7 +1107,7 @@ codegen 阶段的错误均为**资源/结构类**(语法错误已在 parse 阶�
 
 - `function or expression too complex` 和 `control structure too long` 在 lua5.1 里是 `luaX_syntaxerror`,带
   ` near '<当前记号>'`,行号是报错那一刻扫描器所在的行。望舒先建完整个 AST 再生成代码,codegen 运行时已经不知道
-  当时的当前记号,所以这两条不带 `near`,行号取 codegen 手里的行(`control structure too long` 目前报 0)。只有
+  当时的当前记号,所以这两条不带 `near`,行号取 codegen 手里的行(`control structure too long` 在数值 for 上报 `for` 所在的行,其余报 0)。只有
   寄存器用到 249 个以上、或单个跳转超过 131071 条指令的代码才会遇到。
 - 常量或内层函数超过 262143 个、局部变量调试表超过 32767 条时,lua5.1 由 `luaM_growvector` 按**运行期错误**抛出:消息不带
   位置(`constant table overflow`、`too many local variables`),`xpcall` 的处理函数会运行,未被捕获时还附带
