@@ -24,7 +24,8 @@
 
 - **【未定，要决定】很大的表构造式后面紧跟一条补出来的跳转时少一批元素，官方 5.1.5 有同样的缺陷** — 见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 
-- **【未做，不影响结果】前端生成的指令与 `luac5.1` 的几处不同** — 见 [#407](https://github.com/Liam0205/wangshu/issues/407)。
+- **【未做，执行结果相同】前端生成的指令与 `luac5.1` 的几处不同** — 见 [#407](https://github.com/Liam0205/wangshu/issues/407)。看得见的后果有两种：个别上限差一两条指令（或者一项常量）；
+  `not` 作用在常量上时不折叠，`((not true) or c) .. 'x'` 这类写法的报错文字里少了变量名（官方是 `attempt to concatenate local 'c'`，望舒不带名字）。
 
 - **【未做，测试】随机脚本生成器不生成方法调用，也不生成常量超过 256 个的函数** — `test/difftest/generator.go` 的 `generateScript` 里没有 `obj:name(...)` 这种写法，
   生成的函数用到的常量远少于 256 个，所以每晚的差分测试看不到「操作数放不进 RK」之后的字节码（#400 因此五个多月没有被发现）。给生成器加写法会改变每个种子生成的脚本，
@@ -187,7 +188,7 @@
   的问题，不是 #177 的修复失效。见 [#334](https://github.com/Liam0205/wangshu/issues/334)。全量 P4 测试偶尔红一次时先看是不是它。
 
 - **【未做，等维护者决定】`debug.getinfo` 与官方的几处差异** — 接受 `>` 选项（官方在函数参数形式下、以及栈层级形式下 `>` 不在首位时报
-  `invalid option`）；一部分查询形式下缺 `func` / `lastlinedefined` / `activelines`；负的栈层级返回 nil；第一个参数不能是协程。按查询形式
+  `invalid option`）；一部分查询形式下缺 `func` / `lastlinedefined` / `activelines`；主代码块最后那条隐含的 `RETURN` 行号是 0，最后一个 token 独占一行时 `activelines` 少这一行；负的栈层级返回 nil；第一个参数不能是协程。按查询形式
   列出的字段清单在 09 §13.4，那里写的是实际行为。`name` / `namewhat` / `nups` 是有意不返回的，但差分 fuzz 的 prelude 没有处理，
   读这些字段的脚本在 `FuzzOracleDiff` 里两侧不同。另外 `debug.getinfo(1, ">S")` 会让官方实现段错误，在差分 fuzz 里是整个测试进程
   崩溃，nightly 撞到会报成一次崩溃而不是差异。见
