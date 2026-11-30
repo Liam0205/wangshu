@@ -463,7 +463,9 @@ func (fs *funcState) stmtNumFor(s *ast.NumForStmt) {
 	fs.leaveBlock(orLine(s.Body.EndLine, s.Line)) // close v's scope (before FORLOOP)
 	loopPC := fs.pc()
 	fs.fixJump(s.Line, prep, loopPC)
-	fs.emitAsBx(s.Line, bytecode.FORLOOP, base, prep+1-(loopPC+1))
+	// FORLOOP jumps one instruction farther than FORPREP does, so its offset is checked too.
+	fs.emitAsBx(s.Line, bytecode.FORLOOP, base, NoJump)
+	fs.fixJump(s.Line, loopPC, prep+1)
 	fs.leaveBlock(s.Line) // outer: break lands after FORLOOP; pop the three control slots
 }
 
