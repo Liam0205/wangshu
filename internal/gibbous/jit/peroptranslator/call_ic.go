@@ -589,15 +589,22 @@ func (ic *CallIC) PopulateHostIntrinsic(kind uint8, calleeVal uint64) {
 
 // ForgetIntrinsicCallee takes the slot off the intrinsic fast path if it
 // caches callee: the closure is being collected, so its value no longer
-// identifies it. The slot goes Stuck, like any site whose callee changed,
-// and every later call takes the exit-reason path. Reports whether the slot
-// held callee.
+// identifies it. The slot goes back to empty, as if the site had seen no
+// callee yet, and the next callee it sees is recorded as a first observation:
+// a script that replaces a math function with a Lua function, and has the old
+// one collected, gets a site that calls the new function directly. A slot that
+// was Stuck already stays Stuck. Reports whether the slot held callee.
 func (ic *CallIC) ForgetIntrinsicCallee(callee uint64) bool {
 	flags := loadByte(&ic.Flags)
 	if flags&CallICFlagIsIntrinsic == 0 || ic.IntrinsicCalleeVal != callee {
 		return false
 	}
-	storeByte(&ic.Flags, flags|CallICFlagStuck)
+	if flags&CallICFlagStuck == 0 {
+		// The flags go first: without CallICFlagIsIntrinsic nothing reads
+		// the two fields below.
+		storeByte(&ic.Flags, 0)
+		ic.IntrinsicID = 0
+	}
 	ic.IntrinsicCalleeVal = 0
 	return true
 }

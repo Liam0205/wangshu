@@ -103,6 +103,67 @@ return G372(4)`)
 	}
 }
 
+// TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt warms a call site on
+// math.floor, replaces math.floor with a Lua function and collects, so that the site hears
+// that its callee is gone. The site then has to treat the Lua function as the first callee
+// it sees and call its segment directly, as a site does that met the function without a
+// collection in between: left off the fast paths for good, it would go through the host on
+// every one of the calls.
+func TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt(t *testing.T) {
+	const kernel = `
+function K372R(n)
+  local s = 0
+  for i = 1, n do
+    local t = i + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10
+    s = s + math.floor(i + 0.5) + t
+  end
+  return s
+end
+function MY372R(x) if x < 0 then return 0 end return x - 0.5 end
+local a = 0
+for w = 1, 400 do a = a + K372R(3) + MY372R(w) end
+return a`
+	const calls = 20 * 1000
+	for _, tier := range intrinsicTiers {
+		for _, collect := range []bool{true, false} {
+			name := tier.name + "/the_old_function_is_collected"
+			if !collect {
+				name = tier.name + "/no_collection"
+			}
+			t.Run(name, func(t *testing.T) {
+				st := wangshu.NewState(wangshu.Options{})
+				tier.setup(st)
+				hits := peroptranslator.IntrinsicHitCount.Load()
+				if got := runOn(t, st, kernel); got != "150800" {
+					t.Fatalf("warm-up returned %s, want 150800", got)
+				}
+				if peroptranslator.IntrinsicHitCount.Load() == hits {
+					t.Fatalf("the inline floor never ran: the call site is not on the intrinsic fast path")
+				}
+
+				src := "math.floor = MY372R\n"
+				if collect {
+					src += "collectgarbage() collectgarbage()\n"
+				}
+				src += "local b = 0\nfor w = 1, 20 do b = b + K372R(1000) end\nreturn b"
+				hits = peroptranslator.IntrinsicHitCount.Load()
+				direct := peroptranslator.SegToSegHitCount.Load()
+				if got := runOn(t, st, src); got != "21120000" {
+					t.Errorf("after the replacement the kernel returned %s, want 21120000", got)
+				}
+				if n := peroptranslator.IntrinsicHitCount.Load() - hits; n != 0 {
+					t.Errorf("the inline floor ran %d times for a Lua function", n)
+				}
+				// The first call after the replacement goes through the host and records
+				// the Lua function; the others enter its segment from the kernel's.
+				if n := peroptranslator.SegToSegHitCount.Load() - direct; n < calls-1 {
+					t.Errorf("%d of the %d calls entered the Lua function's segment directly, want all but the first", n, calls)
+				}
+			})
+		}
+	}
+}
+
 // TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff is the first test with the tier
 // switched off around the collection. The compiled kernel stays installed while the tier is
 // off and runs again once it is back on, so its call site has to hear of the collection all
