@@ -43,6 +43,9 @@ type LuaError struct {
 	Traceback string // built at the raise point when nothing will catch the error (09 §7.3; caught errors carry none)
 	Level     int    // the level of error(msg, level) (09); 0 = no position prefix
 	annotated bool   // chunkname:line: prefix already added (added only once)
+	// unnamedIndex: an "attempt to index" error about a handler of the chain rather than the
+	// instruction's operand; enhanceIndexErr leaves it without a variable name (indexTypeErr).
+	unnamedIndex bool
 	// hostRaised: the error came out of a host function that was itself the callee
 	// (pcall(error, ...)), so it occupies no Lua frame and error()'s level 1 means
 	// the host function's CALLER rather than the innermost Lua frame.

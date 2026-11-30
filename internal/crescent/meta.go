@@ -59,6 +59,16 @@ func (st *State) metaFieldOfValue(v value.Value, name string) value.Value {
 	return value.Nil
 }
 
+// indexTypeErr is "attempt to index a X value" for obj. handler says that obj is a handler the
+// __index or __newindex chain arrived at, not the operand of the instruction: it is in no
+// register, so the message gets no variable name, also when it has the operand's type
+// (luaG_typeerror finds no name for a value outside the stack).
+func (st *State) indexTypeErr(obj value.Value, handler bool) *LuaError {
+	e := errf("attempt to index a %s value", st.typeNameOf(obj))
+	e.unnamedIndex = handler
+	return e
+}
+
 // indexWithMeta implements the full GETTABLE semantics: raw get → __index chain (07 §3).
 //
 // The chain is capped at 100 levels (to guard against __index cycles). For a string value,
@@ -90,7 +100,7 @@ func (st *State) indexWithMeta(th *thread, obj, key value.Value) (value.Value, *
 			// "attempt to index a userdata value" when there is no metatable.
 			h := st.metaFieldOfValue(obj, "__index")
 			if h == value.Nil {
-				return value.Nil, errf("attempt to index a userdata value")
+				return value.Nil, st.indexTypeErr(obj, depth > 0)
 			}
 			if value.Tag(h) == value.TagFunction {
 				return st.callMetaHandler(th, h, []value.Value{obj, key}, 1)
@@ -119,7 +129,7 @@ func (st *State) indexWithMeta(th *thread, obj, key value.Value) (value.Value, *
 				continue
 			}
 		}
-		return value.Nil, errf("attempt to index a %s value", st.typeNameOf(obj))
+		return value.Nil, st.indexTypeErr(obj, depth > 0)
 	}
 	// luaV_gettable after MAXTAGLOOP (100) steps; the "'__index' chain too long" wording is 5.2's (#287).
 	return value.Nil, errf("loop in gettable")
@@ -163,7 +173,7 @@ func (st *State) setIndexWithMeta(th *thread, obj, key, val value.Value) *LuaErr
 		// string metatable).
 		h := st.metaFieldOfValue(obj, "__newindex")
 		if h == value.Nil {
-			return errf("attempt to index a %s value", st.typeNameOf(obj))
+			return st.indexTypeErr(obj, depth > 0)
 		}
 		if value.Tag(h) == value.TagFunction {
 			_, e := st.callMetaHandler(th, h, []value.Value{obj, key, val}, 0)
