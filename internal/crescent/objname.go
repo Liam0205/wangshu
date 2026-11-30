@@ -327,7 +327,7 @@ func coercibleToNumber(st *State, v value.Value) bool {
 // errors (e.g. errors inside an __index handler) are passed through
 // unchanged.
 func (st *State) enhanceIndexErr(e *LuaError, ci *callInfo, reg int, obj value.Value) *LuaError {
-	if e == errYieldSentinel || e.annotated {
+	if e == errYieldSentinel || e.annotated || e.unnamedIndex {
 		return e
 	}
 	plain := fmt.Sprintf("attempt to index a %s value", st.typeNameOf(obj))
