@@ -682,6 +682,25 @@ func weakTableWithUnsettledNodes(a *arena.Arena, c *Collector, name string, n ui
 	return cache
 }
 
+// A collection that stopped half way (an internal fault, which the public API turns into
+// an error) leaves the tables and nodes it had listed. The heap has changed by the next
+// collection: a listed node index may lie beyond the table's nodes by then. So a collection
+// starts from empty lists.
+func TestMarkRoots_DropsWhatAnUnfinishedCollectionListed(t *testing.T) {
+	a, c := newTestVM(t)
+	left := object.AllocTable(a, 0, 1)
+	c.LinkSweep(left)
+	c.weakList = append(c.weakList, weakTable{t: left, weakVal: true})
+	c.unsettledKeys = append(c.unsettledKeys, deadNode{left, 5})
+	c.deadKeyList = append(c.deadKeyList, left)
+
+	c.markRoots()
+	if len(c.weakList) != 0 || len(c.unsettledKeys) != 0 || len(c.deadKeyList) != 0 {
+		t.Fatalf("after markRoots the lists hold %d weak tables, %d nodes and %d tables with dead keys, want none",
+			len(c.weakList), len(c.unsettledKeys), len(c.deadKeyList))
+	}
+}
+
 // TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
 // array from one collection to the next, and gives it back when the array holds more than
 // minKeptUnsettledKeys nodes and the collection used less than a quarter of it. The cases
