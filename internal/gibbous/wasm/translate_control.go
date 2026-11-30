@@ -186,7 +186,7 @@ func (c *Compiler) emitNumCompareOrHelper(em *emitter, proto *bytecode.Proto, in
 
 // emitEqSlow EQ slow path for non-two-number operands: raw-bit equality (same
 // GCRef/bool/nil) is directly true; otherwise go through h_eq (__eq metamethod,
-// only for two tables). Result → localI32.
+// for two tables or two userdata). Result → localI32.
 func (c *Compiler) emitEqSlow(em *emitter, b, cc int, pc int32) {
 	// if vb == vc (raw) then localI32 := 1 else h_eq
 	em.localGet(localI64a)

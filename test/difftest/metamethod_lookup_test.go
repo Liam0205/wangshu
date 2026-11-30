@@ -12,8 +12,7 @@ import (
 //   - == and ~= on two values that are not the same object (issues #388, #389). lua5.1 asks for
 //     __eq when both are tables or both are userdata, takes the handler from the first operand's
 //     metatable, accepts the second operand's when the two are raw-equal, and calls whatever it
-//     found. P4's native EQ compared the operands' bits and never asked; the interpreter asked
-//     only for tables and only called a function.
+//     found. P4's native EQ compares the operands' bits itself and leaves the rest to the host.
 //   - arithmetic whose handler is a table with __call (issue #390).
 //   - # on a userdata (issue #391), which asks for __len.
 //

@@ -772,9 +772,7 @@ equal(a, b):
 
 - **只有「同为 table」或「同为 userdata」才查 `__eq`**。`1 == "1"` ⇒ 类型不同 ⇒ **直接 false,不查元方法**(number vs string 永不相等,也不调 `__eq`)。`{} == 5` ⇒ table vs number ⇒ false。**只有 `tableA == tableB`(两个不同 table 对象)或 `udA == udB` 才可能调 `__eq`**。
 - **rawequal 为真直接返回 true**(同一对象 `a==a` 不调 `__eq`)。`__eq` 只在「两个**不同**的同类对象」间被查。
-- **两边处理函数必须相同**(`get_compTM`):a 没有 `__eq`、或 b 的 `__eq` 与 a 的不是同一个值,都直接 false,不会退而
-  用 b 的。**2026-10-01 订正(#271 一轮)**:本节原写「先 a 后 b」,与 5.1 不符;实现(`internal/crescent/execute.go`
-  `doCompare` 的 EQ 分支要求 `h == h2`)一直是对的,只是文档写错了。
+- **处理器取自 a 的元表，b 的处理器只用来核对**（`get_compTM`）：a 没有 `__eq` 直接 false，不会退而用 b 的；两个元表不是同一张时，b 的 `__eq` 要与 a 的相等才用，否则也是 false。
 - **两个元表是同一张时不比较处理器**，直接用它；不是同一张时两个处理器按 rawequal 比较（数字按数值）。这两条只在处理器是数字时看得出来：
   同一张元表里 `__eq = 0/0`，处理器被取用（接着报「调用一个 number」）；两张元表各放一个 NaN，rawequal 为假，结果是不相等；
   一张放 `0`、一张放 `-0`，rawequal 为真，处理器被取用。实现是 `internal/crescent/execute.go` 的 `eqHandler`。
@@ -915,10 +913,11 @@ func (vm *VM) callMeta(f *frame, i Instruction, callee value.Value) callResult {
         vm.pendingErr = vm.callError(f, callee)     // "attempt to call a <type> value"(§14)
         return callError
     }
-    if !vm.isCallable(mm) {
-        // __call 本身不可调用(罕见:__call 是个 table)⇒ Lua 5.1 会再查 mm 的 __call?
-        // 5.1:对 __call 的值再走一次 callMeta(可链,但极罕见)。P1 用大上限兜底(同 §3.3)。
-        // 实务:几乎总是 function,这里仅防御。
+    if !vm.isFunction(mm) {
+        // __call 的处理器必须是函数(5.1 的 tryfuncTM 要求 ttisfunction):是带 __call 的表也不再往下查,
+        // 报的是对 callee 的 "attempt to call a <type> value"。
+        vm.pendingErr = vm.callError(f, callee)
+        return callError
     }
     // 把 callee 前插到参数列表:原 R(A+1..) 整体后移一位,callee 落 R(A+1) 之前的位置,
     // mm 落 R(A)。即:R(A)=mm, R(A+1)=callee, R(A+2..)=原 args。
@@ -933,7 +932,7 @@ func (vm *VM) callMeta(f *frame, i Instruction, callee value.Value) callResult {
 - **`callee` 前插实现**:在栈上把 `R(A)` 设为元方法 `mm`,把原 `callee` 与原参数整体作为 `mm` 的参数(`callee` 在最前)。参数个数 +1。需在 `R(A)` 之上腾一个槽(可能 ensureStack)。
 - **复用 `doCall` 的解析**:前插后,`mm` 可能是 Lua closure(reentry)或 host(同步)——走 05 §7.1 的正常分支(`callEnteredLua`/`callReturnedHost`)。
 - **`TAILCALL` 的 `__call`**:05 §7.5 的 `doTailCall` default 分支也调 `callMeta`。尾调用语义:`return obj(x)` 当 `obj` 有 `__call` ⇒ 尾调用 `mm(obj, x)`(仍复用帧,栈不增长)。
-- **`__call` 本身不可调用**:5.1 会对 `mm` 再查 `__call`(可链)。极罕见,P1 用大上限兜底(同 §3.3 的 `MAXTAGLOOP`),实务上 `__call` 几乎总是 function。**待 12 差分核对**深层 `__call` 链行为。
+- **`__call` 的处理器必须是函数**：5.1 的 `tryfuncTM` 只接受函数，处理器是带 `__call` 的表、数字或别的值时都报 `attempt to call a <type> value`，类型是原来那个 `callee` 的类型，不成链。实现在 `internal/crescent/call.go` 的 `doCall` 和 `doTailCall`。
 - **错误**:`nil()` / `(5)()` / `"x"()` ⇒ 无 `__call` ⇒ `"attempt to call a <type> value"`(类型名 + 变量名信息见 §14 / [09](./09-errors-pcall.md))。
 
 ---
@@ -1124,6 +1123,8 @@ Lua 5.1 没有 ephemeron。官方 5.1.5 的 `traversetable`（`lgc.c`）对弱�
 | `lenError` | `attempt to get length of a <type> value` | 同上 |
 | `callError` | `attempt to call a <type> value` | `(global 'f')` / `(method 'm')` 等 |
 | `compareError` | `attempt to compare two <type> values` / `attempt to compare <ta> with <tb>` | 一般无变量名 |
+
+`indexError` 说的是 `__index` / `__newindex` 链上的处理器、不是指令的操作数时，不加变量名：处理器不在寄存器里，5.1 的 `luaG_typeerror` 给它找不到名字。实现是 `internal/crescent/meta.go` 的 `indexTypeErr`。
 
 > **待 12 差分核对**:所有措辞的精确格式(冠词 `a`/`an`、复数、标点)以 Lua 5.1 参考实现为准,由 [12](./12-testing-difftest.md) 最终确定。本文给的是骨架,**不编造精确标点**。
 

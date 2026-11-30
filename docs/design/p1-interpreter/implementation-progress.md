@@ -1909,6 +1909,16 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 **其他元方法没有这两类问题。** 修之前在文件句柄和表上逐个比较过：`__lt`、`__le`、`__concat`、`__unm`、`__call`、`__newindex` 的处理器是带 `__call` 的表、数字、字符串、布尔值时，望舒与 `lua5.1` 的结果相同；
 文件句柄上的 `__lt`、`__le`（含没有 `__le` 时用 `__lt`）、`__add`、`__concat`、`__unm`、`__call` 也相同。
 
+**下标报错说的是处理器时不带变量名。** 对照时还找到一处报错文字的差别：`__index` 或 `__newindex` 的链走到一个不能再取下标的处理器时，官方报 `attempt to index a userdata value`，
+不带变量名（`luaG_typeerror` 拿到的是处理器，它不在寄存器里）；望舒在处理器与操作数类型相同时会按操作数补上变量名，报成 `attempt to index local 'a' (a userdata value)`。
+类型相同又不能取下标，只有「操作数是 userdata，处理器是一个没有元表的 userdata」这一种，脚本造不出没有元表的 userdata，只有宿主创建的才走得到。
+现在 `indexWithMeta` / `setIndexWithMeta` 报这个错时记下它说的是不是处理器（`indexTypeErr`），`enhanceIndexErr` 对处理器不补名字。
+`internal/crescent` 的 `TestIndexErrorAboutAHandlerHasNoVariableName` 五段：读、写、方法查找三段的处理器是没有元表的 userdata，另外两段是操作数自己不能取下标（照旧带变量名）；
+去掉 `enhanceIndexErr` 里的判断，前三段失败。
+
+**P3 上多出来的三个入口。** `#userdata`、两个 userdata 的 `==`、处理器是带 `__call` 的表的算术，修改前不调用处理器，现在调用。
+P3 的升层代码里，处理器让值栈搬了位置之后调用方按旧地址读写寄存器（[#394](https://github.com/Liam0205/wangshu/issues/394)，修复在另一条分支上），这三种写法现在也能走到那里。
+
 **验证。** `test/difftest` 的 `TestDiff_MetamethodLookup`（每种构建）四十六个内核与 `lua5.1` 比较：三十四个 `==` / `~=`（十四个是处理器不会被调用的操作数组合，例如两个数字、同一张表、表和别的类型、只有一边有元表；
 二十个是两张带元表的表或者两个 userdata，包括处理器是带 `__call` 的表、数字、`false`，同一张元表里放 NaN，两张元表各放 NaN、一张放 `0` 一张放运行时算出来的 `-0`）、四个算术、八个取长度。
 `TestTiered_MetamethodLookup`（P3、P4）用同一批内核按四种升层方式执行。把 `execute.go`、`meta.go`、`gibbous_host.go` 三个文件换回修改前的内容（`go test -overlay`），
@@ -1939,7 +1949,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 留着是为了与旁边 `UNM`、算术的写法一致。
 
 **耗时。** 解释器没有变慢。量法：amd64，`GOMAXPROCS=1`，修改前（`d4eb160`）后各构建 12 个函数排列不同的默认构建测试程序（`go test -c -ldflags=-randlayout=N`），
-每个程序里每段脚本在 9 个新建的 State 上各执行一遍取中位数，两个版本交替；表里是 12 个程序的最小值 / 中位数 / 最大值，单位 ms。前四行的内核是
+每个程序里每段脚本在 9 个新建的 State 上各执行一遍取中位数，两个版本交替；每段脚本单独启动一次程序；表里是 12 个程序的最小值 / 中位数 / 最大值，单位 ms。前四行的内核是
 `local function K(a, b, n) local c = 0 for i = 1, n do if a == b then c = c + 1 end end return c end`，主块里 `for k = 1, 20 do r = K(A, B, N) end`。
 
 | 脚本 | 修改前 | 修改后 | 两组的范围 |

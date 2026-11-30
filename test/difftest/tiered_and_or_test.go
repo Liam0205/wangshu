@@ -10,8 +10,8 @@ import (
 // tieredAndOrCases are kernels whose result comes out of a TESTSET: `x and y` and `x or y`
 // where the result goes to a register other than x's. The instruction copies x to the result
 // only on the side that keeps x, and which side that is depends on its C operand: the false
-// side for `and`, the true side for `or`. P4's arm64 emitter copied on the true side for both,
-// so `x and y` with a false x left the result register as it was (issue #396).
+// side for `and`, the true side for `or`; an emitter that ignores C leaves the result register
+// of `x and y` with a false x as it was (issue #396).
 //
 // body computes r1 to r6 from the parameters a and b. The result registers hold a number
 // before the expression, so a store that did not happen shows.
