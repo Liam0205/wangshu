@@ -466,7 +466,9 @@ CALL  RETURN
 
 其中 MOVE/LOADK/LOADBOOL/LOADNIL/算术/NOT/UNM/EQ/LT/LE/TEST/TESTSET/JMP/FORPREP/FORLOOP/RETURN 走 **inline emit**(段内自跑,无跨界);GETTABLE/SETTABLE/NEWTABLE/GETUPVAL/SETUPVAL/GETGLOBAL/SETGLOBAL/CALL 及部分算术、比较的 slow path 走 **exit-reason 协议**(下文详;比较的 slow path 是 LT/LE 的操作数不是数字,以及 EQ 的两个操作数都是表或都是 userdata、不是同一个对象且第一个有元表,见 implementation-progress §33)。
 
-**`opSupported` 现在只排除 VARARG**，amd64 和 arm64 的清单相同（`translator_native.go`、`translator_native_arm64.go` 各有一份）。一个函数能不能走原生路径还要过 `AnalyzeNative` 对函数形状的检查，以代码为准。
+**被 opSupported 排除的 op**(仍走 head-op 回放 fallback,不进 native mmap 段):LEN / CONCAT / SELF / SETLIST / TAILCALL / CLOSURE / CLOSE / TFORLOOP / MOD / POW / VARARG。这些的 emit 函数在 PJ10d 脚手架里都存在(§14.2),只是不被 native path 接受。
+
+**arm64 opSupported** 仍是原 18 op 线性子集,并且 `AnalyzeNative` 里对算术 / 比较 op 额外再拒(留待 issues #37 / #40);GETTABLE/SETTABLE/CALL/GETGLOBAL/SETGLOBAL/NEWTABLE 一律不接。
 
 **第二层:`AnalyzeNative` 语义门**(amd64 + arm64 共享,arm64 再加 arith/compare 额外拒):
 

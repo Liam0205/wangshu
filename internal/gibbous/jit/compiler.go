@@ -4023,7 +4023,8 @@ func analyzeShape(proto *bytecode.Proto) shapeInfo {
 		//     slow path, including string coercion + __unm metamethod, may
 		//     raise);
 		//   - LEN: Run calls host.Len (string byte length / table border /
-		//     table __len / type-mismatch error, may raise).
+		//     __len on anything else, or the error when there is none; may
+		//     raise).
 		//
 		// **NOT is handled in its own case** (`function(x) return not x end`
 		// shape): see the `case bytecode.NOT` branch below — it goes through
