@@ -703,21 +703,24 @@ func TestMarkRoots_DropsWhatAnUnfinishedCollectionListed(t *testing.T) {
 
 // TestClearWeakTables_GivesBackAListThatGotTooLarge: the list of recorded nodes keeps its
 // array from one collection to the next, and gives it back when the array holds more than
-// minKeptUnsettledKeys nodes and the collection used less than a quarter of it. The cases
-// stand on both sides of each of the two numbers. Those that record nothing have no weak
-// table at all, which is what follows when a script drops a large cache: the array has to
-// go then as well.
+// minKeptUnsettledKeys nodes and neither the collection that just ended nor the one before
+// used a quarter of it. The cases stand on both sides of each of the three numbers. Those
+// that record nothing have no weak table at all, which is what follows when a script drops
+// a large cache: the array has to go then as well.
 func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
 	for _, tc := range []struct {
 		capacity int
+		before   int // what the collection before recorded
 		used     uint32
 		kept     bool
 	}{
-		{8 * minKeptUnsettledKeys, 0, false},
-		{minKeptUnsettledKeys, 0, true},
-		{minKeptUnsettledKeys + 1, 0, false},
-		{4 * minKeptUnsettledKeys, minKeptUnsettledKeys, true},
-		{4 * minKeptUnsettledKeys, minKeptUnsettledKeys - 1, false},
+		{8 * minKeptUnsettledKeys, 0, 0, false},
+		{minKeptUnsettledKeys, 0, 0, true},
+		{minKeptUnsettledKeys + 1, 0, 0, false},
+		{4 * minKeptUnsettledKeys, 0, minKeptUnsettledKeys, true},
+		{4 * minKeptUnsettledKeys, 0, minKeptUnsettledKeys - 1, false},
+		{4 * minKeptUnsettledKeys, minKeptUnsettledKeys, 0, true},
+		{4 * minKeptUnsettledKeys, minKeptUnsettledKeys - 1, 0, false},
 	} {
 		a, c := newTestVM(t)
 		if tc.used != 0 {
@@ -728,15 +731,48 @@ func TestClearWeakTables_GivesBackAListThatGotTooLarge(t *testing.T) {
 			c.SetRoots(Roots{Globals: g})
 		}
 		c.unsettledKeys = make([]deadNode, 0, tc.capacity)
+		c.prevUnsettledKeys = tc.before
 		c.Collect()
 		want := 0
 		if tc.kept {
 			want = tc.capacity
 		}
 		if got := cap(c.unsettledKeys); got != want || len(c.unsettledKeys) != 0 {
-			t.Errorf("a list of capacity %d of which a collection used %d has length %d and capacity %d afterwards, want 0 and %d",
-				tc.capacity, tc.used, len(c.unsettledKeys), got, want)
+			t.Errorf("a list of capacity %d of which a collection used %d and the one before %d has length %d and capacity %d afterwards, want 0 and %d",
+				tc.capacity, tc.used, tc.before, len(c.unsettledKeys), got, want)
 		}
+	}
+}
+
+// TestClearWeakTables_KeepsTheListAcrossACollectionThatRecordsNothing: a collection that
+// clears many entries is followed by one that records their nodes and then by one that
+// records none, and a script that fills a cache and collects twice repeats that pair. The
+// array the first of the pair filled is still there for the next pair; it goes once two
+// collections in a row have recorded nothing.
+func TestClearWeakTables_KeepsTheListAcrossACollectionThatRecordsNothing(t *testing.T) {
+	a, c := newTestVM(t)
+	g := object.AllocTable(a, 2, 0)
+	c.LinkSweep(g)
+	c.SetRoots(Roots{Globals: g})
+	const nodes = 4 * minKeptUnsettledKeys
+	capacities := []int{}
+	for round, name := range []string{"the first cache's", "the second cache's"} {
+		cache := weakTableWithUnsettledNodes(a, c, name, nodes)
+		object.SetTableArrayAt(a, g, uint32(round), value.MakeGC(value.TagTable, cache))
+		c.Collect() // records every node of the new cache
+		capacities = append(capacities, cap(c.unsettledKeys))
+		c.Collect() // records nothing
+		capacities = append(capacities, cap(c.unsettledKeys))
+	}
+	for i, got := range capacities {
+		if got < nodes {
+			t.Errorf("after collection %d the list has capacity %d, want the %d the first collection grew it to (capacities %v)",
+				i+1, got, nodes, capacities)
+		}
+	}
+	c.Collect() // the second in a row that records nothing
+	if got := cap(c.unsettledKeys); got != 0 {
+		t.Errorf("after two collections in a row that recorded nothing the list has capacity %d, want 0", got)
 	}
 }
 

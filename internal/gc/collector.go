@@ -75,9 +75,11 @@ type Collector struct {
 	// DEAD nodes of this round's weak tables whose string key was not marked when
 	// clearWeakTable passed them; clearDeadStringKeys settles them once every weak
 	// table has been walked. Empty between collections; the backing array is given back
-	// when it is larger than minKeptUnsettledKeys and a collection used less than a
-	// quarter of it, and kept otherwise.
-	unsettledKeys []deadNode
+	// when it is larger than minKeptUnsettledKeys and neither the collection that just
+	// ended nor the one before it used a quarter of it, and kept otherwise.
+	// prevUnsettledKeys is how many nodes the collection before recorded.
+	unsettledKeys     []deadNode
+	prevUnsettledKeys int
 
 	// The interned "__mode" string for this round (null when there is none). What
 	// markMetatable finds in a metatable it writes into that metatable's header flags
