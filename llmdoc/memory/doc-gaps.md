@@ -156,12 +156,17 @@
   尾调用链由解释器执行完，解释器的返回不写传递字，调用方读到的是被调函数的基址，默认阈值下就出现。现在 `TailCall` 助手在链执行完之后写传递字。
   记录在 [P3 implementation-progress §19.1](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
-- **【已完成 2026-11-30，#394】P3 升层代码里的元方法让值栈搬了位置之后，升层代码继续按旧位置读写寄存器** — Wasm 一侧把寄存器基址放在局部变量里，只有 `CALL` 和 `TFORLOOP` 在助手返回之后刷新它；
-  算术、取负、连接、比较、表读写、全局变量读写、方法查找的助手调用的元方法让值栈换了栈段之后，升层代码用的还是旧地址，默认阈值下就出现。
-  现在这些助手在值栈搬过位置时返回一个专门的状态，Wasm 一侧据此重新读基址。记录在 [P3 implementation-progress §19.2](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+- **【已完成 2026-11-30，#394】P3 升层代码里的元方法让值栈搬了位置之后，升层代码继续按旧位置读写寄存器** — Wasm 一侧把寄存器基址放在局部变量里，只有 `CALL` 和继续循环的 `TFORLOOP` 在助手返回之后刷新它；
+  算术、取负、连接、比较、表读写、全局变量读写、方法查找的助手调用的元方法让值栈换了栈段之后，升层代码用的还是旧地址，默认阈值下就出现；泛型 for 的迭代器在结束循环的那一次调用里让值栈搬位置也一样。
+  现在这些助手在值栈搬过位置时返回一个专门的状态，Wasm 一侧据此重新读基址；泛型 for 结束时经传递字读。记录在 [P3 implementation-progress §19.2](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【已完成 2026-11-30，#395】P3 循环跳回处的检查点助手不先同步 Go 一侧的帧深度和栈顶** — 它触发的回收如果执行 Lua 写的终结器，终结器的帧会建在调用方的寄存器中间。
-  现在没有入口能登记终结器，脚本走不到；助手已经改成先同步。记录在 [P3 implementation-progress §19.3](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+  现在没有入口能登记终结器，脚本走不到；助手已经改成先同步。`NewTable`、`SetList`、`Closure` 三个助手末尾的回收执行的终结器让值栈搬位置时，也已经改成把这件事告诉升层代码。
+  记录在 [P3 implementation-progress §19.3](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+
+- **【已完成 2026-11-30，#399】P3 升层函数在自己的助手返回之前被再次进入时结果错误或报内部错误** — 元方法的处理函数、泛型 for 的迭代器里又调用同一个升层函数，
+  或者共享表（8192 个槽位）占满之后没有槽位的函数直接递归，默认阈值下就出现。原因是 `p3Code.Run` 每次都用同一个 wazero `Function`，它在上一次调用返回之前不能再被调用。
+  现在每一层嵌套各用一个，最外层返回时只留 64 个。记录在 [P3 implementation-progress §20](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
   登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
