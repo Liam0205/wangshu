@@ -69,8 +69,8 @@ metadata:
 
 写完后立刻意识到这点并重构。关键事实:一个 math intrinsic 的被调方是 host closure,它的 `protoID` 字段是 `hostFnID` 而非 Lua `protoID`,**必然过不了普通快路径的 protoID guard**,直接落到 guard-miss 慢路径。所以把 intrinsic 检查挂在那条慢路径上——热的 Lua 调用过 protoID guard 走 seg2seg,完全不碰 intrinsic guard,零开销;只有本来就要 exit-reason 往返的 host 调用才付 intrinsic guard 成本。fib / spectral / fannkuch 无回归实测证实。
 
-> **2026-11-29 更正(#380)**:上面「必然过不了普通快路径的 protoID guard」这个前提不成立。宿主函数编号和 Lua 原型编号各自从 0 开始分配,会相等;相等时宿主闭包通过了比较,
-> 被当成 Lua 函数进入(内部错误或者进程崩溃)。现在快路径在比较编号之前先看闭包头的宿主标志位,宿主闭包在那里落到 guard-miss 慢路径,「把 intrinsic 检查挂在慢路径上」的做法不变。
+> **2026-11-29 更正（#380）**：上面「必然过不了普通快路径的 protoID guard」这个前提不成立。宿主函数编号和 Lua 原型编号各自从 0 开始分配，会相等；相等时宿主闭包通过了比较，
+> 被当成 Lua 函数进入（内部错误或者进程崩溃）。现在快路径在比较编号之前先看闭包头的宿主标志位，宿主闭包在那里落到 guard-miss 慢路径，「把 intrinsic 检查挂在慢路径上」的做法不变。
 > 经过和实测见 [P4 implementation-progress §31](../../../docs/design/p4-method-jit/implementation-progress.md) 和 [[2026-11-29-issue372-380-381-384-p4-call-site-identity-and-ci-segment]]。
 
 **通用洞察**:给某个 tier / 快路径加一个新的特化分支时,先问「新分支要处理的输入,在既有 guard 序列里天然落到哪个 miss 分支?」把新检查放到那个已经要走慢路径的点,而不是放在所有输入都要过的入口——这样特化对不适用它的热路径零成本。这不是「加个 fast-path 检查」的直觉写法(那会把成本平摊到所有输入),而是「把特化放在既有的分流点上」。
