@@ -77,6 +77,86 @@ func TestDiff_BooleanLiteralShortCircuit(t *testing.T) {
 	}
 }
 
+// statementBeforeBooleanLiteralSrc puts a statement that leaves a jump pending at the next
+// instruction (an if without else, a loop, an and / or assigned to a variable) in front of an
+// and / or that begins with a boolean literal (#406). Each chunk is compiled a second time
+// with the literals of the expression replaced by the locals T and F, which hold true and
+// false and are tested like any variable, and the two have to return the same for four sets
+// of arguments. The script returns how many runs it compared, how many differed, and the
+// first that did.
+const statementBeforeBooleanLiteralSrc = `
+local pre = {
+  "if a then end",
+  "if a then b = 1 end",
+  "if a then b = 1 elseif c then b = 2 end",
+  "if a == b then b = 1 end",
+  "while a do a = nil end",
+  "for i = 1, 0 do b = i end",
+  "repeat b = 1 until true",
+  "repeat if a then break end until true",
+  "while true do if c then break end b = 3 break end",
+  "do local z = a and b end",
+  "b = a and c",
+  "b = (a or c)",
+}
+local post = {
+  "local x = true or 1 return x",
+  "local x = false and 1 return x",
+  "local x = true or c return x",
+  "b = true or c return b",
+  "b = false and c return b",
+  "return true or c",
+  "return false and c",
+  "return (true or c), 5",
+  "local t = {false and c, true or c} return t[1], t[2]",
+  "return f(true or c)",
+  "return f(false and c, 1)",
+  "local x = (true or c) and 9 return x",
+  "local x = not (true or c) return x",
+  "local x = (false and c) == false return x",
+  "if true or c then return 'T' else return 'F' end",
+  "while false and c do return 'W' end return 'N'",
+  "local x repeat x = true or c until true or c return x",
+}
+local vals = {{nil, 7, 3}, {5, 7, nil}, {false, nil, "s"}, {7, 7, false}}
+local function id(...) return ... end
+local function run(fn, v)
+  local r = {pcall(fn, v[1], v[2], v[3], id, true, false)}
+  for i = 1, 4 do r[i] = tostring(r[i]) end
+  return table.concat(r, " ", 1, 4)
+end
+local count, bad, first = 0, 0, ""
+for _, p in ipairs(pre) do
+  for _, q in ipairs(post) do
+    local head = "local a, b, c, f, T, F = ... " .. p .. " "
+    local literal = assert(loadstring(head .. q))
+    local variable = assert(loadstring(head .. q:gsub("true", "T"):gsub("false", "F")))
+    for _, v in ipairs(vals) do
+      count = count + 1
+      local got, want = run(literal, v), run(variable, v)
+      if got ~= want then
+        bad = bad + 1
+        if first == "" then first = p .. " " .. q .. " gave " .. got .. ", want " .. want end
+      end
+    end
+  end
+end
+return count, bad, first`
+
+// TestDiff_StatementBeforeBooleanLiteral requires every chunk of
+// statementBeforeBooleanLiteralSrc to agree with its reference, here and in lua5.1.
+func TestDiff_StatementBeforeBooleanLiteral(t *testing.T) {
+	const want = "816\t0\t"
+	if oracle := findOracle(); oracle != "" {
+		if got := strings.TrimSuffix(runOracle(t, oracle, wrapForOracle(statementBeforeBooleanLiteralSrc)), "\n"); got != want {
+			t.Errorf("the recorded result is not lua5.1's:\n  recorded: %q\n  lua5.1:   %q", want, got)
+		}
+	}
+	if got := strings.TrimSuffix(runWangshu(t, statementBeforeBooleanLiteralSrc), "\n"); got != want {
+		t.Errorf("wangshu:\n  got:  %q\n  want: %q", got, want)
+	}
+}
+
 // TestDiff_ConstructorBeforeBooleanLiteral builds a table whose last SETLIST carries batch
 // number 539 in the word after it, a word that reads as a TESTSET, and follows the
 // constructor with an and / or on a boolean literal (#406). The table has to keep its last

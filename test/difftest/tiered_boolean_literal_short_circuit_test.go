@@ -5,7 +5,8 @@ package difftest
 import "testing"
 
 // TestTiered_BooleanLiteralShortCircuit runs and / or expressions with a boolean literal as a
-// left operand (#406, see booleanLiteralShortCircuitSrc) in a kernel a tier compiles, the four
+// left operand (#406, see booleanLiteralShortCircuitSrc; the last two follow an if statement
+// and a loop, see statementBeforeBooleanLiteralSrc) in a kernel a tier compiles, the four
 // ways TestTiered_ClearWhileTraversing does: the instructions the frontend emits for them, a
 // LOADBOOL followed by a TEST of the register it wrote, have to give the same values compiled
 // as interpreted.
@@ -23,7 +24,12 @@ function K406(a, b)
   local n = 0
   if ((a or b) and true) or b then n = n + 1 end
   if ((a and b) or false) and b then n = n + 2 end
-  return r1, r2, r3, r4, r5, r6, r7, r8, n
+  local s = b
+  if a then s = 1 end
+  local r9 = true or s
+  while s do s = nil end
+  local r10 = false and a
+  return r1, r2, r3, r4, r5, r6, r7, r8, n, r9, r10
 end
 function SHOW406(...)
   local out = {}

@@ -9,9 +9,11 @@ import (
 )
 
 // TestBooleanLiteralOperandIsTested is about a literal true or false as the left operand of
-// and / or (#406). Like any other operand that may decide the result, it is loaded and tested;
-// the test is where the jumps pending from the operands before it get their value. The
-// listings are luac 5.1.5's for the same sources.
+// and / or (#406). Like any other operand that may decide the result, it is loaded and tested.
+// Jumps still pending when the operand begins land on that load: those of the operands before
+// it, and those a statement before the expression left for the next instruction (the false
+// exit of an if without else, the exit of a loop). The listings are luac 5.1.5's for the same
+// sources.
 func TestBooleanLiteralOperandIsTested(t *testing.T) {
 	for _, tc := range []struct {
 		name, src string
@@ -42,6 +44,17 @@ func TestBooleanLiteralOperandIsTested(t *testing.T) {
 			"JMP A=0 sBx=1",
 			"MOVE A=2 B=1 C=0",
 			"RETURN A=2 B=2 C=0",
+			"RETURN A=0 B=1 C=0",
+		}},
+		{"true after an if statement", "local a = ...\nif a then end\nlocal x = true or 1\nreturn x\n", []string{
+			"VARARG A=0 B=2 C=0",
+			"TEST A=0 B=0 C=0",
+			"JMP A=0 sBx=0",
+			"LOADBOOL A=1 B=1 C=0",
+			"TEST A=1 B=0 C=1",
+			"JMP A=0 sBx=1",
+			"LOADK A=1 Bx=0",
+			"RETURN A=1 B=2 C=0",
 			"RETURN A=0 B=1 C=0",
 		}},
 	} {
