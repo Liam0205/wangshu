@@ -147,13 +147,17 @@ func TestBooleanLiteralConditionIsTested(t *testing.T) {
 // does not fit C. It is not an instruction, and with batch 539 its low six bits read as
 // TESTSET. Patching a jump looks at the word before the jump for a TESTSET to rewrite. The
 // jump of an and / or on a boolean literal follows the test of the literal, so one written
-// right after such a constructor leaves the batch word as it is.
+// right after such a constructor leaves the batch word as it is, and so does the jump of a
+// statement whose whole condition is the literal false.
 func TestSetListBatchWordIsLeftAlone(t *testing.T) {
 	const batch = 539
 	if bytecode.OpCode(batch&0x3f) != bytecode.TESTSET {
 		t.Fatalf("batch %d does not read as TESTSET", batch)
 	}
-	for _, tail := range []string{"local r = false and 1", "local r = true or 1", "local r = false and t", "if false and t then t = nil end"} {
+	for _, tail := range []string{
+		"local r = false and 1", "local r = true or 1", "local r = false and t", "if false and t then t = nil end",
+		"while false do t = nil break end", "if false then t = nil end",
+	} {
 		t.Run(tail, func(t *testing.T) {
 			src := "local t = {" + strings.Repeat("7,", (batch-1)*50+1) + "}\n" + tail + "\n"
 			main, _ := compileSource(t, src)

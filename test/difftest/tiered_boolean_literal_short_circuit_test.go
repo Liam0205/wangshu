@@ -73,7 +73,10 @@ function KRET406(n)
 end
 function KDEAD406(a, n)
   local x = 0
-  while false do x = x + 100 end
+  while false do
+    x = x + 100
+    if x > 500 then break end
+  end
   for i = 1, n do
     if false then
       x = x + 1000

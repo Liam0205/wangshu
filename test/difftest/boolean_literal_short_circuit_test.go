@@ -159,14 +159,16 @@ func TestDiff_StatementBeforeBooleanLiteral(t *testing.T) {
 
 // TestDiff_ConstructorBeforeBooleanLiteral builds a table whose last SETLIST carries batch
 // number 539 in the word after it, a word that reads as a TESTSET, and follows the
-// constructor with an and / or on a boolean literal (#406). The table has to keep its last
-// element.
+// constructor with an and / or on a boolean literal, or with a statement whose whole condition
+// is the literal false (#406). The table has to keep its last element.
 func TestDiff_ConstructorBeforeBooleanLiteral(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range []struct{ name, tail string }{
 		{"false_and", "local r = false and 1"},
 		{"true_or", "local r = true or 1"},
 		{"in_a_condition", "if false and t then t = nil end"},
+		{"while_false", "while false do t = nil break end"},
+		{"if_false", "if false then t = nil end"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			src := "local t = {" + strings.Repeat("7,", 26901) + "}\n" + c.tail + "\nreturn #t, t[26901]"
