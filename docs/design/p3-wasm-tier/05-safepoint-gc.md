@@ -125,9 +125,9 @@ gibbous 直线代码执行到上面的 (call $h_newtable ...):
   gibbous 直线继续(R(A) 已是新表,GC 已完成)
 ```
 
-**关键:助手返回时 GC 已完成,Wasm 侧无感**。gibbous 直线代码不需要知道「刚才助手内跑了一次 full GC」——它只看到 `$h_newtable` 返回了 status 0,R(A) 槽里是新表。这与 P1 解释器里「`NEWTABLE` opcode 分配 → opcode 结束时 `safepoint` 按阈值 collect → 继续下一条 opcode」**完全同构**,只是中间多了一次跨层 `call`。
+**关键:助手返回时 GC 已完成**。gibbous 直线代码不需要知道「刚才助手内跑了一次 full GC」——它只看到 `$h_newtable` 返回的 status,R(A) 槽里是新表(status 是 2 时,这次回收执行的终结器让值栈搬了位置,gibbous 从传递字取回寄存器基址,见 [02](./02-translation.md) §3.2.1 的「助手的第三种返回值」)。这与 P1 解释器里「`NEWTABLE` opcode 分配 → opcode 结束时 `safepoint` 按阈值 collect → 继续下一条 opcode」**完全同构**,只是中间多了一次跨层 `call`。
 
-> **为什么分配点的「Wasm 实代码」只有一行 call**:这正是 §1.1 的核心论断「gibbous 自身从不分配」的直接体现——分配点在 gibbous 代码里的全部形式就是「调助手 + 查 status」。GC 的全部逻辑(分配、记账、collect、根枚举)都在 Go 侧助手里,Wasm 侧一条 GC 指令都没有。这与 §1.3 back edge(Wasm 侧有 `i32.load $gcPending` 检查)形成对比:**分配点的 GC 完全在 Go 侧(Wasm 无感),back edge 的 GC 触发判定在 Wasm 侧(一次 load + 分支)、collect 在 Go 侧。**
+> **为什么分配点的「Wasm 实代码」只有一行 call**:这正是 §1.1 的核心论断「gibbous 自身从不分配」的直接体现——分配点在 gibbous 代码里的全部形式就是「调助手 + 查 status」。GC 的全部逻辑(分配、记账、collect、根枚举)都在 Go 侧助手里,Wasm 侧一条 GC 指令都没有。这与 §1.3 back edge(Wasm 侧有 `i32.load $gcPending` 检查)形成对比:**分配点的 GC 完全在 Go 侧(Wasm 只看 status),back edge 的 GC 触发判定在 Wasm 侧(一次 load + 分支)、collect 在 Go 侧。**
 
 #### 1.1.3 为什么 Wasm 侧无感是安全的:根天然可见
 
@@ -137,7 +137,7 @@ gibbous 直线代码执行到上面的 (call $h_newtable ...):
 - GC 枚举 R5 时顺着 `valueStackRef` 遍历 `[0, top)`,**自动覆盖 gibbous 帧的所有活跃寄存器**;
 - 助手自己若把某个待放入新表的中间值暂存在 Go 局部(如 CONCAT 中间串),按 [06 §7.2](../p1-interpreter/06-memory-gc.md) 的纪律存进寄存器槽或登记 shadow stack(R7/R8)——这是助手体(= P1 opcode 实现)本就有的纪律,P3 不新增。
 
-**一句话**:**基线 memory-resident 使 gibbous 帧的根与解释器帧的根是同一组栈槽,助手内 GC 看到的根图与解释执行时完全等价**(§3.4 详证)。所以「Wasm 侧无感」不是偷工减料,而是「根本就不需要 Wasm 侧做任何事」。
+**一句话**:**基线 memory-resident 使 gibbous 帧的根与解释器帧的根是同一组栈槽,助手内 GC 看到的根图与解释执行时完全等价**(§3.4 详证)。所以「Wasm 侧无感」不是偷工减料,而是「根本就不需要 Wasm 侧做任何事」。这说的是根:回收不搬对象,Wasm 侧不用为找根做任何事。值栈的位置是另一件事,回收执行的终结器可以让值栈换段,助手用 status 2 告诉 Wasm 侧(§1.1.2)。
 
 #### 1.1.4 与 locals 缓存优化的交互(前瞻 §4)
 
@@ -780,7 +780,7 @@ func (c *Collector) writeBarrier(parent value.GCRef, child value.Value) {
 1. **gibbous 不直接分配,经助手回 Go**(§1.1):所有触发分配的 opcode(NEWTABLE/SETLIST/CLOSURE/CONCAT/字符串 intern/SETTABLE 写新键 rehash/SETGLOBAL rehash)翻译为 imported 助手调用,分配 + GC 都在助手内(助手末尾 `safepoint` 按阈值 collect,[06 §7.1](../p1-interpreter/06-memory-gc.md))。gibbous 直线代码里没有任何 arena 分配指令。
 
 2. **三类 safepoint 不漏:分配点 / 层边界 / back edge**(§1):
-   - 分配点(§1.1):助手内 collect,Wasm 侧无感。
+   - 分配点(§1.1):助手内 collect,Wasm 侧不参与找根;值栈搬了位置时助手返回 status 2。
    - 层边界(§1.2):trampoline 天然检查点,基线可选(助手路径已覆盖),极端长函数形式 PW9 按实测加。
    - back edge(§1.3):`(if (i32.load $gcPending) (call $h_safepoint))`,分支几乎恒不跳(实际发射的检查还带循环配额,每次跳回三次 i32.load 和一次 i32.store,见 §1.3.2);纯计算循环不触发 GC(§1.4)。
 

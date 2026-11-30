@@ -1177,7 +1177,7 @@ gibbous 帧入口的诊断**复用 P2 升层日志格式**——本节链 [../p2
 2. **bit50 在新帧入口写,不改现存帧**:gibbous 帧入口 trampoline 在压新 CallInfo 时写 bit50=1;installGibbous 不改任何现存 CallInfo 的 bit50(现存帧仍跑 crescent 直到自然消亡)(§1.2 + §1.4)。
 3. **status 链可穿,yield 链不可穿**:错误经 status 链单向冒泡可任意穿越 gibbous 帧(单向放弃,无需复原);yield 不可穿越 gibbous 帧(物理限制 + 线程级 tier 规则使该情形不会发生)(§4.4 + §5)。映射 [00-overview](./00-overview.md) §9 不变式 4。
 4. **helper 接受 base + pc 立即数,自取一切**:所有 imported 助手从共见栈槽读操作数、从 pc 立即数物化错误位置(savedPC),返回 status i32,不依赖任何 Go/Wasm 栈上的额外上下文(§3.3 + §4.5)。
-5. **helper 可重入 wazero**:`h_call` 的 gibbous 分支再 `fn.Call`,形成 gibbous→helper→gibbous 调用链;helper 内可起新 execute(gibbous→helper→crescent)(§3.2)。链上同一个函数出现第二次时不能再用它的同一个 wazero `Function`（上一次调用返回之前不允许再调用）：`p3Code.Run` 给每一层嵌套各用一个（[implementation-progress §20](./implementation-progress.md)）。
+5. **helper 可重入 wazero**:`h_call` 的 gibbous 分支再 `fn.Call`,形成 gibbous→helper→gibbous 调用链;helper 内可起新 execute(gibbous→helper→crescent)(§3.2)。链上同一个函数出现第二次时不能再用它的同一个 wazero `Function`(上一次调用返回之前不允许再调用):`p3Code.Run` 给每一层嵌套各用一个([implementation-progress §20](./implementation-progress.md))。
 6. **错误冒泡是单向放弃——无需复原 Wasm 帧**:错误发生时这一帧及其上所有帧被丢弃,Wasm 函数只需 return status≠0,栈帧由 wazero 自动销毁,无需恢复到一致状态;清理责任在 pcall 边界一次性统一处理(§4.3 + §4.4 + §4.6)。映射 [00-overview](./00-overview.md) §9 不变式 4(下半)。
 
 ---
