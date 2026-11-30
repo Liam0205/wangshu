@@ -18,10 +18,11 @@ import (
 // the default thresholds; no force-all is involved.
 //
 // What a write past the CallInfo segment damages depends on what the arena put behind the
-// segment. In this script, on a fresh State, it is the table T: before the fix the run with 33
-// levels ended in an internal panic when #T was taken. The test cannot see a write that lands
-// on something the script never reads again; internal/crescent's
-// TestInlineFrameWritesInsideTheCallInfoSegment looks at the index that is written.
+// segment. In this script, on a fresh State, it is the table T: without a free slot above the
+// running frame the run with 33 levels ends in an internal panic when #T is taken. The test
+// cannot see a write that lands on something the script never reads again;
+// internal/crescent's TestInlineFrameWritesInsideTheCallInfoSegment looks at the index that
+// is written.
 const tieredMethodCallDepth = `
 local DEPTH, S, O, T = 0, nil, {}, { 1, 2, 3 }
 function S(t) t:m(1, 2, 3, 4, 5, 6) end
