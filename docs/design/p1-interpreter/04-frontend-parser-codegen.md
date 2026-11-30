@@ -962,7 +962,7 @@ adjust(args → ...)                ; 实参从 R(baseReg+2) 起(self 已在 +1)
 emit CALL A=baseReg B=(1+1+nargs 或 0) C=...
 ```
 `SELF` 把 `obj` 既作 receiver(自动成为第 1 实参 self)又取出方法,省一条 GETTABLE + 一条
-MOVE。方法名 `"m"` 走 RK 常量(`rk("m")`)。
+MOVE。方法名 `"m"` 的常量下标小于 256 时直接作 RK 操作数,否则先装进寄存器(下一段)。
 
 `SELF` 是唯一一条「先写寄存器、再读 RK 操作数」的指令：它先把接收者写进 `R(A+1)`，再用 `RK(C)` 去查方法。所以 `R(baseReg+1)` 必须在方法名取操作数之前占住：
 一个函数的常量超过 256 个之后，后面的常量下标放不进 RK 操作数，方法名要先 `LOADK` 进寄存器，这个寄存器不能是 `R(baseReg+1)`。

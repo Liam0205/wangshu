@@ -13,13 +13,15 @@ import (
 // register (#400, see methodNameRegisterCases): the kernel begins with a table of 300 numbers,
 // so the name is a constant beyond the range of an RK operand. setup defines the global ARG400
 // the kernel is called with; stmt is the body of the kernel's loop, in which o is the first
-// parameter and c the running count; last runs before the last call. The methods are host
-// functions, so the kernel and the function that calls it are all a tier can compile.
+// parameter and c the running count; last runs before the last call. The methods the kernel
+// calls are host functions, so the kernel is the only function a tier can compile: it is
+// called through a vararg function, which neither tier compiles, and the index handler is a
+// vararg function as well.
 var tieredMethodNameRegisterCases = []struct{ name, setup, stmt, last string }{
 	{"a_string_receiver", `ARG400 = "abc"`, `c = c + o:len() + pad[1]`, ``},
 	{"a_host_function_in_a_table", `ARG400 = {ty = type}`, `c = c + #o:ty() + pad[2]`, ``},
 	{"a_method_from_an_index_handler",
-		`ARG400 = setmetatable({}, {__index = function(...) return type end})`,
+		`ARG400 = setmetatable({}, {__index = function(...) if select(2, ...) == "made" then return type end end})`,
 		`c = c + #o:made() + pad[3]`, ``},
 	// The last call raises from the kernel when it is already compiled.
 	{"a_method_that_goes_missing", `ARG400 = {ty = type}`, `c = c + #o:ty() + pad[4]`, `ARG400.ty = nil`},

@@ -15,7 +15,8 @@ import (
 // the same operands C on these sources.
 //
 // The sources start with a table of n distinct numbers, which take the constants 0..n-1; the
-// method name is constant n, or n+1 where the receiver is a string constant.
+// method name is constant n, or n+1 where a string constant comes before it (a receiver that
+// is a string, a field name the receiver is read from).
 func TestMethodNameBeyondRKRange(t *testing.T) {
 	pad := func(n int) string {
 		var sb strings.Builder
