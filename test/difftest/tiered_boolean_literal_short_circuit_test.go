@@ -6,10 +6,12 @@ import "testing"
 
 // TestTiered_BooleanLiteralShortCircuit runs and / or expressions with a boolean literal as a
 // left operand (#406, see booleanLiteralShortCircuitSrc; the last two follow an if statement
-// and a loop, see statementBeforeBooleanLiteralSrc) in a kernel a tier compiles, the four
+// and a loop, see statementBeforeBooleanLiteralSrc) in kernels a tier compiles, the four
 // ways TestTiered_ClearWhileTraversing does: the instructions the frontend emits for them, a
-// LOADBOOL followed by a TEST of the register it wrote, have to give the same values compiled
-// as interpreted.
+// LOADBOOL followed by a TEST or a TESTSET of the register it wrote, have to give the same
+// values compiled as interpreted. K406 has the TESTs. KSET406 has the TESTSETs: its results go
+// to locals that already hold a value, so the literal is tested in one register and stored to
+// another, and a store that is skipped leaves the 7 (or the true) behind.
 func TestTiered_BooleanLiteralShortCircuit(t *testing.T) {
 	const warm = `
 function K406(a, b)
@@ -31,12 +33,25 @@ function K406(a, b)
   local r10 = false and a
   return r1, r2, r3, r4, r5, r6, r7, r8, n, r9, r10
 end
+function KSET406(a, b)
+  local z1 = 7
+  z1 = false and b
+  local z2 = 7
+  z2 = a or (false and b)
+  local z3 = true
+  z3 = false and a ~= nil
+  local z4 = 7
+  z4 = true or b
+  local z5 = 7
+  z5 = a and (true or b)
+  return z1, z2, z3, z4, z5
+end
 function SHOW406(...)
   local out = {}
   for i = 1, select("#", ...) do out[i] = tostring((select(i, ...))) end
   return table.concat(out, " ")
 end
-for i = 1, 4 do K406(i, nil) end`
+for i = 1, 4 do K406(i, nil) KSET406(i, nil) end`
 	const run = `
 local out = {}
 out[1] = SHOW406(K406(1, 2))
@@ -44,6 +59,11 @@ out[2] = SHOW406(K406(1, nil))
 out[3] = SHOW406(K406(nil, 2))
 out[4] = SHOW406(K406(nil, nil))
 out[5] = SHOW406(K406(false, "s"))
+out[6] = SHOW406(KSET406(1, 2))
+out[7] = SHOW406(KSET406(1, nil))
+out[8] = SHOW406(KSET406(nil, 2))
+out[9] = SHOW406(KSET406(nil, nil))
+out[10] = SHOW406(KSET406(false, "s"))
 return table.concat(out, " | ")`
 	checkWarmThenForced(t, findOracle(), warm, run)
 }
