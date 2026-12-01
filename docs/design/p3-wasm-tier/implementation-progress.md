@@ -1215,8 +1215,8 @@ end
      | `for _ in it, nil, 0 do c = c + 1 end` | 迭代器 `it` | `gibbous: run failed (status=10448)` |
      | `c = c + (a + b)`、`c = c + (-a)`、`c = c + (a .. b)`、`c = c + a.nope`、`a.nope = i`、`c = c + a:nope()` | `__add`、`__unm`、`__concat`、`__index`、`__newindex`、`__index` 返回的方法 | 正确 |
 
-     泛型 for 一行的脚本把 `it` 定义成 `K` 前面的局部函数（`local function it(s, k) if k == 0 then inner() return 1 end end`）。括号里的数是留在返回值位置上的一个寄存器地址，随脚本的写法变：
-     `it` 改成全局函数时是 10464，驱动的循环包进一个函数时是 10384。
+     泛型 for 一行的脚本把 `it` 定义成 `K` 前面的局部函数（`local function it(s, k) if k == 0 then inner() return 1 end end`）。括号里的数是留在返回值位置上的一个寄存器地址，不是固定的：
+     它随脚本的写法变（`it` 改成全局函数、驱动的循环包进一个函数，得到的数都不同），同一段脚本换一个执行它的程序或者换一个代码块名也会变。
      最后一行那几种写法为什么没有出错没有查；另外试过的三种（`local z = a + b` 之后再用、一条语句里两次 `__add`、`if a + b == 1 then`）在 master 上也正确。
   2. 升层函数互相调用用的共享表（8192 个槽位）占满之后，新升层的函数没有槽位，升层代码调用它们要经 Go（`DoCall` 里的 `code.Run`）。这样的函数直接递归时，每一层都是一次再进入。
      先定义并调用 8300 个小函数，再定义 `local function rec(n) if n == 0 then return 0 end … local r = rec(n - 1) return 1 + r end` 和 `function R(n) local r = rec(n) return r end`，

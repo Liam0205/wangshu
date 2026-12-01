@@ -333,7 +333,9 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 - 助手的第三种返回值（实现里有，上面的示意代码没有画）：能调用元方法的助手（算术、取负、连接、表读写、全局变量读写、方法查找）和循环跳回处的检查点助手，在它执行期间值栈搬了位置时返回 2 而不是 0。
   `$base` 是线性内存里的字节地址，值栈搬到新的栈段之后它指向的是旧的栈段；Go 一侧在返回 2 之前把新的地址写进中转字，Wasm 一侧收到 2 时从中转字重新读 `$base`（`emitHelperStatus`）。
   `$h_compare` 和 `$h_eq` 的返回值是打包的，用 bit2 表示同一件事。会回收的三个助手（NEWTABLE、SETLIST、CLOSURE）也返回这个状态：回收执行的终结器同样能让值栈搬位置。
-  CALL 的助手和 TFORLOOP 的助手在继续循环时把新的基址放在返回值里；TFORLOOP 结束循环的返回值放不下地址，助手把基址写进中转字，退出分支从那里读。来历见 [implementation-progress §19.2、§19.3](./implementation-progress.md)。
+  CALL 的助手自己执行完被调函数时（宿主函数、没有升层或者没有槽位的函数、带 `__call` 的值）把新的基址放在返回值里，TFORLOOP 的助手在继续循环时也是；
+  CALL 的助手让调用方经 `call_indirect` 进入被调函数时返回的是槽位，调用方的基址由被调函数返回时写进中转字，调用方在 `call_indirect` 返回之后从那里读。
+  TFORLOOP 结束循环的返回值放不下地址，助手把基址写进中转字，退出分支从那里读。来历见 [implementation-progress §19.2、§19.3](./implementation-progress.md)。
 - 与解释器同构验证(execute.go 141-148 行 + doArith 410-438 行):
   - `value.IsNumber(b) && value.IsNumber(c)` 与 Wasm `i64.lt_u && i64.lt_u` 判定相同。
   - `setReg(... value.NumberValue(r))` ≡ Wasm 的 store + 显式 canonicalize。
