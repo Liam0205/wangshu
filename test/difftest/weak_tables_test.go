@@ -16,6 +16,8 @@ import (
 // Whether a table is weak is read from its metatable's __mode at each collection (#367), so the
 // field as it is when the collection runs decides, for every table that uses the metatable.
 //
+// A weak-key table marks its values unconditionally, as lua5.1's traversetable does.
+//
 // The results do not depend on when collections run: an object that has to be alive at some
 // point is held by a local until then.
 var weakTableCases = []struct{ name, src, want string }{
@@ -123,6 +125,27 @@ local function left(mode)
 end
 return left("k"), left("v"), left("kv"), left("vk"), left("xkx"), left("x"), left(""), left(5), left(true), left("K"), left({})`,
 		"1\t1\t0\t0\t1\t2\t2\t2\t2\t2\t2"},
+	// A weak-key table marks its values whether or not their keys are alive (5.1 has no
+	// ephemerons), so a value that refers to its own key keeps the entry, two weak-key tables
+	// that hold each other's keys as values keep each other's entries, and a chain of entries
+	// in which every value is the next key stays whole while its head is held.
+	{"weak_keys_reached_through_the_values", `
+local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+local own = setmetatable({}, {__mode = "k"})
+for i = 1, 100 do local k = {} own[k] = {k} end
+local plain = setmetatable({}, {__mode = "k"})
+for i = 1, 100 do local k = {} plain[k] = {i} end
+local a = setmetatable({}, {__mode = "k"})
+local b = setmetatable({}, {__mode = "k"})
+for i = 1, 100 do local k1, k2 = {}, {} a[k1] = k2 b[k2] = k1 end
+local chain = setmetatable({}, {__mode = "k"})
+local head = {}
+local prev = head
+for i = 1, 100 do local k = {} chain[prev] = k prev = k end
+prev = nil
+collectgarbage() collectgarbage()
+return count(own), count(plain), count(a), count(b), count(chain), head ~= nil`,
+		"100\t0\t100\t100\t100\ttrue"},
 }
 
 // runWeakCase runs src on a fresh State. stress collects at every safepoint.

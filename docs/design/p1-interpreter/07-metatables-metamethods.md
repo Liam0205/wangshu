@@ -1023,8 +1023,7 @@ mark 阶段(06 §5)遇到一个 table:
       **标记所有 key(键是强),不标记 val**;登记 weaklist
     elif weak key("k"):
       **标记所有 val(值是强),不标记 key**;登记 weaklist
-    // 注:weak key 表里,值的存活还依赖键存活(见 cleartable);
-    //     5.1 的 ephemeron 语义 P1 简化,见 §13.5
+    // 注:weak key 表的值无条件标活,不看键活不活(5.1 没有 ephemeron,见 §13.5)
 
 cleartable 阶段(mark 完成后、sweep 前,原子):
   for each table in weaklist:
@@ -1049,17 +1048,17 @@ sweep 阶段(06 §8):
 
 记入文档缺口(§15)与对 06 的回填请求。
 
-### 13.5 P1 范围裁剪:ephemeron 简化
+### 13.5 弱键表的值:无条件标活(与 5.1 相同)
 
-**Lua 5.1 的 weak key 表有 ephemeron 语义微妙处**:weak-key 表中,一个 entry 的**值**的存活应「依赖键的存活」(若键活,值才需标活;键死则值可回收)。完整 ephemeron 需要迭代式标记(Lua 5.2 引入正式 ephemeron 算法;5.1 的处理较简单但仍有「值依赖键」的考量)。
+Lua 5.1 没有 ephemeron。官方 5.1.5 的 `traversetable`(`lgc.c`)对弱键表只是不标记键,值照常标记(`if (!weakvalue) markvalue(g, gval(n))`),不看这个条目的键活不活;
+「值的存活依赖键的存活」是 5.2 才引入的。望舒的做法相同:
 
-**P1 定稿(简化,标差分风险)**:
+- weak value:标记 key、不标记 val,cleartable 清死值 entry。
+- weak key:标记 val、不标记 key,cleartable 清死键 entry。值引用自己的键时(`w[k] = {k}`),键经值可达,条目不会被清,官方也是这样。
 
-- P1 weak value:标记 key、不标记 val,cleartable 清死值 entry —— **完整正确**。
-- P1 weak key:标记 val、不标记 key,cleartable 清死键 entry。**简化点**:把「值无条件标活」(只要 entry 还在且键活就标值)。这对「值强引用键」的循环弱表场景可能与 5.1 ephemeron 行为有微差。
-- **多数真实负载**:弱表用于缓存(weak value)与对象属性(weak key,值是简单数据),P1 简化覆盖绝大多数。**ephemeron 完整语义 P1 不做,记缺口**(嵌入式宿主罕见依赖,roadmap §5 原则 4「不可分析形状走 fallback,不做完备性」)。**待 12 差分核对**:若差分基准含 ephemeron 循环用例,标记为已知差异。
+核对过的写法(与 `lua5.1` 逐项相同):值引用自己的键的 100 个条目回收之后还在;值不引用键的 100 个条目被清掉;两张弱键表互相把对方的键作值时各 100 个条目都还在;
+一张弱键表里串成链(每个条目的值是下一个条目的键)、只持有链头时条目都还在。`TestDiff_WeakTables` 的 `weak_keys_reached_through_the_values` 一段固定这四种。
 
-> **doc-gap**:weak key 表的 ephemeron 完整语义(值的存活依赖键的存活)P1 简化为「键活则值无条件标活」。与 Lua 5.1 的精确差异需 [12](./12-testing-difftest.md) 用例核对;若触及,记为已知 P1 限制。
 
 ---
 
@@ -1136,7 +1135,7 @@ sweep 阶段(06 §8):
   必须与之相同,见 §9.3。
 - **十六进制浮点 coercion**:§5.2 定「`0x` 只接受十六进制整数,不支持 `0x1p4` 浮点」(5.2+ 特性),**待 12 核对** 5.1 `strtod` 在 `0x` 上的实际行为(可能平台相关)。
 - **`__tostring` 返回非 string**:§11 按 5.1 严格报错;`tostring(table)` 的地址格式不可逐字节比(差分豁免),交 12 定口径。
-- **弱表 ephemeron**:§13.5 weak key 表的「值存活依赖键存活」P1 简化为「键活则值无条件标活」。与 5.1 精确差异待 12 用例核对,若触及记为已知 P1 限制。
+- **弱表 ephemeron**:5.1 没有 ephemeron,弱键表的值无条件标活,望舒相同(§13.5),不是限制。
 
 ### 对 06 的回填请求(本文定义弱表语义,06 实现 GC 协作)——**已兑现**
 

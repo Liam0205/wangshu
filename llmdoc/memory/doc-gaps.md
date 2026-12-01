@@ -21,7 +21,7 @@
   见 [#414](https://github.com/Liam0205/wangshu/issues/414)。
 
 - **【已完成 2026-11-29，#367】弱表模式在 `setmetatable` 时缓存** — 回收器每轮回收读一次元表的 `__mode`，不再在 `setmetatable` 时记进表自己的表头。
-  记录同上，机制在 06 §8.4 第 1 点。`__mode` 里带 `\0` 时与官方的差别没有动，仍在 [#355](https://github.com/Liam0205/wangshu/issues/355) 里。
+  记录在 [P1 implementation-progress 的 2026-11-29 一节](../../docs/design/p1-interpreter/implementation-progress.md)，机制在 06 §8.4 第 1 点。`__mode` 里带 `\0` 时与官方的差别没有动，仍在 [#355](https://github.com/Liam0205/wangshu/issues/355) 里。
 
 - **【未做，不影响结果】过时的注释、由过时说法而来的保守限制，和一处走不到内联路径的常量键** —
   `internal/gibbous/jit` 下 arm64 和 amd64 两边都有注释把已经启用的路径写成尚未启用，或者列出实际没有发出的检查（`arch_arm64.go`、`arm64/pj4_template.go`、

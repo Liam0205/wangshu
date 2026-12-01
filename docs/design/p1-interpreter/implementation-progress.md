@@ -120,7 +120,7 @@
 | xpcall handler 时机 | 栈展开前调用(09) | 出错点调用(2026-10-02 起) | **已对齐**(#279 本地审查补修):原先在捕获后调用、栈已回滚,`xpcall(f, debug.traceback)` 只看到调用 xpcall 的那一帧;现在按 5.1 的 `luaG_errormsg` 在出错点调用，见 09 §6.2 |
 | C 调用深度的起点 | `LUAI_MAXCCALLS` = 200;宿主运行 chunk 的 `lua_pcall` 本身是一层 `luaD_call`,lua5.1 独立解释器另外还有 `lua_cpcall(pmain)` 一层 | 宿主运行 chunk(`callOnStack`)计一层，与嵌入式 PUC 一致 | **已知限制，只剩 lua.c 独有的 1 层**(2026-10-02 #276-#279 本地审查):原先主 chunk 从深度 0 开始，比嵌入式 PUC 多走 1 层;第六轮审查用内嵌 oracle 查出后改为计入宿主那一层，`test/fuzz/cdepth_oracle_test.go::TestCDepthMatchesEmbeddedPUC` 在六种写法上与 oracle 逐字节一致。与 lua5.1 独立解释器相比仍浅 1 层(`__index` 自递归 197 对 196),那是 lua.c 自己的 `lua_cpcall(pmain)`,嵌入式 VM 没有，不模仿。差分侧按 `SkipClassError` 的「实现常数类护栏」跳过 |
 | 语法层数的起点 | `lparser.c` 的 `enterlevel` 记在 `nCcalls` 上，同一个 200 | `parse.maxParseDepth` = 200,减去当前 C 调用深度(`ParseAtCDepth`) | **已知限制，同上一行**:计层位置一致(块与子表达式各一层),随调用深度的变化一致，与嵌入式 PUC 逐字节一致;与 lua5.1 独立解释器相比多 1 层(顶层 197 对 196),来源就是上一行 lua.c 的那 1 层 |
-| ephemeron | 键活则值无条件活(07 §13.5 P1 简化,自带) | 同设计 | 一致(设计本身即简化) |
+| ephemeron | 键活则值无条件活(07 §13.5;5.1 没有 ephemeron,官方也是这样) | 同设计 | 一致 |
 
 ## 重要实现决策与差分修偏记录
 
@@ -1697,8 +1697,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   `TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`（一轮记 4096 个节点、接着 7 轮什么都不记，重复两遍，数组一直留着；再来一轮什么都不记的，连续够 8 轮，数组被释放），
   `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`（被回看的节点分属两张弱表，两张表的 gen 都加一），
   `TestMarkRoots_DropsWhatAnUnfinishedCollectionListed`（手工在三个列表里各留一项，`markRoots` 之后三个列表都是空的）。
-- `test/difftest`：`TestDiff_WeakTables` 十一段，每段记下 `lua5.1` 的输出并与本机的 `lua5.1` 核对，望舒按「普通回收 / 每个安全点都回收」两种方式各执行一遍。
-  这十一段都是主 chunk，哪一层都不编译主 chunk，所以它们在三种构建上都由解释器执行。升层代码里的弱表由 `TestTiered_WeakTables`（P3 / P4 构建）覆盖：
+- `test/difftest`：`TestDiff_WeakTables` 十二段，每段记下 `lua5.1` 的输出并与本机的 `lua5.1` 核对，望舒按「普通回收 / 每个安全点都回收」两种方式各执行一遍。
+  这十二段都是主 chunk，哪一层都不编译主 chunk，所以它们在三种构建上都由解释器执行。升层代码里的弱表由 `TestTiered_WeakTables`（P3 / P4 构建）覆盖：
   四个内核分别在升层代码里往弱值表存运行时拼出来的字符串、数弱键表里回收之后剩下的条目、经内联缓存读弱值表的两个字段、设置和去掉两张表共用的元表的 `__mode`，
   每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」四种方式执行，互相比较并与 `lua5.1` 比较，
   并要求预热后强制升层的那一遍进入升层代码的次数等于内核被调用的次数减一。把这个测试文件放到修改前的代码（`ffefb09`）上，四段在 P3、P4 上都失败。
@@ -1709,6 +1709,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   `TestDiff_NextFromKeysOfClearedEntries` 加上了 `"kv"` 模式：值被清掉的条目，它的字符串键在这种模式下由回收器标活、活过那一轮，之后与弱值表一样。
   `TestDiff_WeakTables` 第四段（遍历停在被清掉的条目上还能继续）不依赖这次修改，修改前也通过：循环变量自己引用着键。
   第十一段（`__mode` 的各种取值）修改前也通过：取值的解析修改前就是对的，这一段防的是 `markMetatable` 把它解析错（变异表里「不是 nil 也不是字符串时把两位都置上」一行由它发现）。
+  第十二段（弱键表的值引用自己的键、两张弱键表互为键值、串成链）修改前也通过：弱键表的值无条件标活，与官方 5.1 的 `traversetable` 相同，修改前后都是这样（07 §13.5）；这一段把它固定下来。
 - `test/api`：`TestCollect_EndsAScriptsStop`（宿主的 `Collect()` 结束脚本留下的停止状态），P3 / P4 下另有 `…Compiled`。
 - `test/luasuite`：`gc.lua:118-200`。
 

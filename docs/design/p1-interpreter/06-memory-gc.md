@@ -649,8 +649,9 @@ n 取 5、50、500、5000、50000、500000，表里写的是结果变化的那�
 再分配 2KB 多就回收，所以第三行比官方早：结果第一次变成 `gone` 的 n，望舒是 23，官方是 79。
 第一行两边落在同一格里，细看分界也不同（官方 131，望舒 301）；第四行建存活数据期间望舒已经回收过几次，阈值还剩 1.4MB，与官方做完一轮标记所需的分配量落在同一格（官方 37776，望舒 25370）。
 这几个分界是用上面的脚本原样、每个进程取一个 n 二分出来的（望舒一侧由一个临时测试经公开 API 编译并执行脚本文件的内容）。
-换一种量法，只执行一次：把循环的上界写成 600000，循环体改成 `keep[i % 50 + 1] = {i} if w[1] == nil then print(i) break end`，打印出来的 i 两边都与二分出来的相同（官方 131、79、37776，望舒 301、23、25370）；
-把判断挪到赋值前面，两边都多 1。
+换一种量法，只执行一次：把循环的上界写成 600000，循环体改成 `keep[i % 50 + 1] = {i} if w[1] == nil then print(i) break end`，去掉最后一行的 `print`。官方打印出来的 i 与二分出来的相同（131、79、37776）；
+望舒是 299、24、25290，与二分出来的差 1 到 80：这是另一段脚本，它自己的常量和指令占的内存不同，分界跟着移动。同一段脚本在执行之前由宿主先设一个全局变量（`State.SetGlobal`），望舒的三个数又变成 301、23、25370。
+把判断挪到赋值前面，两边都多 1。所以望舒这三个数只对量它的那一段脚本、那一种 State 成立，上表按格子比较不受影响。
 
 ### 8.3 GC pacing / 触发阈值(分配量驱动)
 
@@ -682,7 +683,7 @@ updatePacing():
 
 ### 8.4 弱表(`__mode`)的 GC 协作(承 [07](./07-metatables-metamethods.md) §13 回填请求)
 
-弱表**语义**由 [07](./07-metatables-metamethods.md) §13 定义(weak k/v/kv、cleartable、P1 的 ephemeron 简化),本节落实 GC 侧协作:
+弱表**语义**由 [07](./07-metatables-metamethods.md) §13 定义(weak k/v/kv、cleartable、弱键表的值无条件标活),本节落实 GC 侧协作:
 
 ```go
 // internal/gc —— Collector 增字段(类比 Lua 5.1 g->weak 链)
@@ -693,7 +694,7 @@ type Collector struct {
 }
 ```
 
-1. **mark 阶段登记**(修改 §5.2 Table 扫描行):`scanObject(Table)` 先经 `Collector.markMetatable` 标记元表并读它的 `__mode`(值是字符串时解析 `'k'`/`'v'`)判定——非弱表照旧全扫;弱表**弱侧不标记**(weak value 不扫 val、weak key 不扫 key;P1 简化:weak key 表的 val 无条件标活,07 §13.5),并把该表 GCRef 连同读到的模式登记进 `weakList`。metaRef 恒扫(元表自身是强引用)。
+1. **mark 阶段登记**(修改 §5.2 Table 扫描行):`scanObject(Table)` 先经 `Collector.markMetatable` 标记元表并读它的 `__mode`(值是字符串时解析 `'k'`/`'v'`)判定——非弱表照旧全扫;弱表**弱侧不标记**(weak value 不扫 val、weak key 不扫 key;weak key 表的 val 无条件标活,与官方 5.1 的 `traversetable` 相同,07 §13.5),并把该表 GCRef 连同读到的模式登记进 `weakList`。metaRef 恒扫(元表自身是强引用)。
    模式每轮回收都重新读，不存在表自己身上（07 §13.2）：元表的 `__mode` 在 `setmetatable` 之后才设置、之后改掉或去掉、用 `rawset` 改，都以这一轮标记时元表里的值为准，
    共用这个元表的表一起变；`clearWeakTables` 用登记的模式，不再读一遍。官方的 `traversetable` 也是每次标记时读，把两位存进 `h->marked` 给 `cleartable` 用。
    读的办法：gc 包不能用 crescent 的表查找，`object.TableGetStr` 是放在 object 包里的按字符串键的原始查找（从键的主位置沿冲突链比较键的位模式，不分配）。

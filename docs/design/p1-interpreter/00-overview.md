@@ -102,7 +102,7 @@
 | pairs 序口径 | 混合:键集确定用严格逐字节,本质未定义用排序豁免 | 12 |
 | coercion | `parseLuaNumber` 一套共用(算术/数值 for/tonumber);比较绝不 coerce | 07 §5.2 |
 | __le 回退 | 5.1 语义:无 __le 时用 `not __lt(b,a)`(5.4 已删,我们保留) | 07 |
-| 弱表 | 语义在 07 §13,GC 协作在 06 §8.4;P1 ephemeron 简化(键活则值无条件活) | 07/06 |
+| 弱表 | 语义在 07 §13,GC 协作在 06 §8.4;弱键表的值无条件标活,与 5.1 相同(5.1 没有 ephemeron) | 07/06 |
 | 前端 | AST 双遍(非官方单遍),寄存器分配算法与 luac 同构;lexer pull 式 + parser 自缓存前瞻 | 04 §1、03 §2 |
 | 函数名推断 | P1 做 global/field/method(+local 依赖 LocVars);不做完整 symbexec | 09 §8.3 |
 | GC | P1 STW full GC;双白翻转保留;写屏障空实现;pacing=live×200% | 06 |
@@ -128,7 +128,7 @@ P1 不实现分层,但四处「预留接口」让 P2/P3 成为纯增量(全部�
 - **性能风险**:≥2x 的主力是去装箱(05 §3 论证),若三档某档不达标,顺序是预解码→closure-threading,**不动值表示**。
 - **差分风险**:`%.14g` 格式、pattern 边角、错误措辞精确标点——12 的豁免清单机制兜底,逐项收敛。
 - **stdlib 范围**:io/os/require 按 10 的裁剪表,P1 最小集;官方 conformance 套需按裁剪过滤。
-- **ephemeron**:P1 简化与 5.1 微差,若差分触及记已知限制(07 §13.5)。
+- **ephemeron**:5.1 没有 ephemeron,弱键表的值无条件标活;望舒相同(07 §13.5)。
 - **dispatch spike**:closure-threading 的闭包签名与捕获策略,M9 基线通过后再定(05 §13)。
 
 ---
