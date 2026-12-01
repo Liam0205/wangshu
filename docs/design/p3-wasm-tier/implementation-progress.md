@@ -978,11 +978,11 @@ end
   后果不只是结果错误：错位之后调用方可能把一个浮点数当成返回值的个数。独立审查的一个内核（调用方在调用之后声明二十多个局部变量、返回六个值，外面再套两层函数）在 master 上
   去申请 8686403584 字节（8 × 0x40B80000，0x40B80000 是 6144.0 的高 32 位）；重放时把内存上限设成 2 GiB，默认阈值和强制升层下都是先返回错误的结果、随后进程因为超过上限被杀。
   内核的源码在 #393 的评论里。
-- **原因**：升层的调用方经 `call_indirect` 进入升层的被调函数，返回之后从传递字读回自己的寄存器基址（`emitCall`），因为被调函数可能让值栈搬了位置。
-  写传递字的只有 `DoReturn` 和 Wasm 里的返回快路径。被调函数执行 `TAILCALL` 时，`TailCall` 助手换掉帧，用解释器把尾调用链执行完，解释器的返回不写传递字。
-  传递字里留着的是进入被调函数时写的被调函数基址，调用方把它当成自己的基址，之后所有寄存器都错开「调用所在的寄存器 + 1」个位置。
+- **原因**：升层的调用方经 `call_indirect` 进入升层的被调函数，返回之后从中转字（`ciTransferRef`，§14）读回自己的寄存器基址（`emitCall`），因为被调函数可能让值栈搬了位置。
+  写中转字的只有 `DoReturn` 和 Wasm 里的返回快路径。被调函数执行 `TAILCALL` 时，`TailCall` 助手换掉帧，用解释器把尾调用链执行完，解释器的返回不写中转字。
+  中转字里留着的是进入被调函数时写的被调函数基址，调用方把它当成自己的基址，之后所有寄存器都错开「调用所在的寄存器 + 1」个位置。
   尾调用的目标是宿主函数时不出错：助手不换帧，函数接着经 `DoReturn` 返回。
-- **修法**：`TailCall` 在尾调用链执行完、返回 0 之前，把这时栈顶那一帧（调用方）的寄存器基址写进传递字。`DoReturn` 和它用同一个函数（`publishRegBase`）。
+- **修法**：`TailCall` 在尾调用链执行完、返回 0 之前，把这时栈顶那一帧（调用方）的寄存器基址写进中转字。`DoReturn` 和它用同一个函数（`publishRegBase`）。
 - **验证**：`test/difftest` 的 `TestTiered_CalleeEndsInATailCall`（P3、P4 都构建）六个内核。被调函数先执行一个循环，再尾调用：带循环的函数、很短的函数、自己又尾调用的函数、返回三个值的函数、
   调用方不要结果的写法，以及尾调用宿主函数（`math.floor`）作为对照。内核调用被调函数两次，再声明十二个局部变量，返回它们的和。
   四种执行方式同 §18；P3 上要求预热后强制升层的那一遍正好进入升层代码 3 次。去掉修复，前五个内核失败，对照的一个通过。
@@ -995,15 +995,15 @@ end
   泛型 for 也有同样的后果，条件窄一些：值栈在迭代器返回 nil、循环结束的那一次调用里搬位置。迭代器是 Lua 函数时，它在这一次里递归 400 层；
   循环后面接着声明十二个局部变量、再执行一个数值 for 的内核，P3 默认阈值下报同一句 `'for' initial value must be a number`。
   迭代器是宿主函数时，它在这一次里返回很多个值也一样：`for a, b, c in unpack, src do … end`，`src` 平时是空表，有一次换成 6000 个元素、第一个是 nil 的表，
-  同样的内核在 master 的 P3 上强制升层时报同一句（这个内核里只有循环计数，默认阈值下不升层）。
+  同样的内核（循环后面声明十二个局部变量、再执行一个数值 for）调用 300 次、第 280 次换成那张大表，在 master 的 P3 上报同一句：默认阈值下就出现（升层 1 个函数，进入升层代码 260 次），强制升层也出现。
 - **原因**：Wasm 一侧把当前帧的寄存器基址放在局部变量 `$base` 里，它是线性内存里的字节地址。在助手返回之后刷新 `$base` 的只有两处：`CALL`，以及 `TFORLOOP` 继续循环的那一支
   （助手把新的基址放在返回值里）。算术、取负、连接、比较、表读写、全局变量读写、方法查找这些指令的助手只返回一个状态；
   `TFORLOOP` 的助手在循环结束时返回 -2，这个值里放不下地址，Wasm 的退出分支也不动 `$base`。
 - **修法**：这些助手（`Arith`、`Unm`、`Concat`、`GetTable`、`SetTable`、`DoGetGlobal`、`DoSetGlobal`、`Self`）进来时记下 `th.stackBaseW`，成功返回时比较一次（`okStatus`）：
-  没变返回 0；变了就把新的基址写进传递字，返回 2。`Compare`、`Eq` 的返回值是打包的，用 bit2 表示同一件事。
-  Wasm 一侧把「不是 0」的两种情况放在同一个分支里（`emitHelperStatus`）：1 照旧返回 1，2 从传递字重新读 `$base`。助手返回 0 时，这段代码比原来少一次比较。
+  没变返回 0；变了就把新的基址写进中转字，返回 2。`Compare`、`Eq` 的返回值是打包的，用 bit2 表示同一件事。
+  Wasm 一侧把「不是 0」的两种情况放在同一个分支里（`emitHelperStatus`）：1 照旧返回 1，2 从中转字重新读 `$base`。助手返回 0 时，这段代码比原来少一次比较。
   `Len` 的助手现在不调用元方法，只返回 0 或 1；Wasm 一侧对它也用 `emitHelperStatus`。
-  `TForLoop` 在循环结束的那一次先把基址写进传递字（`publishRegBase`，只在 P3 构建里）再返回 -2，Wasm 的退出分支每次都从传递字读 `$base`。
+  `TForLoop` 在循环结束的那一次先把基址写进中转字（`publishRegBase`，只在 P3 构建里）再返回 -2，Wasm 的退出分支每次都从中转字读 `$base`。
   返回 2 只在 P3 构建里发生（`wasmTier`）：这些助手 P4 也在用，P4 每次从助手回来都重新计算基址（`RefreshJitCtxAddrs`），并且只认识 0 和 1。
 - **验证**：`test/difftest` 的 `TestTiered_ValueStackMovesInAMetamethod`（P3、P4 都构建）十五个内核，每个助手一个：`__add`、`__unm`、`__concat`、`__index`、`__newindex`、
   方法查找（`o:m(l7, l8)`，`__index` 是函数）、全局表带 `__index` 时读一个没有定义的全局变量、全局表带 `__newindex` 时写一个、`__lt`、`__le`、`__lt` 用作条件、`__eq`，
@@ -1012,7 +1012,7 @@ end
   处理函数都调用同一个递归函数，深度平时是 1，只在最后一次调用里是 300，这时内核已经升层（`unpack` 的那个内核没有处理函数，最后一次调用里把要展开的表换成大的那张）。内核在那条语句之后再写四个局部变量，返回新旧局部变量的和。
   处理函数和递归函数都是带可变参数的函数，P3 不编译它们，所以 P3 上要求预热后强制升层的那一遍正好进入升层代码 2 次（内核的第二、第三次调用）。
   把 `okStatus` 改成总是返回 0，前十二个内核失败，三个泛型 for 的内核通过：它们的基址不经 `okStatus`，第一个靠助手的返回值，在修改前就是对的；
-  后两个由 `TForLoop` 的两处改法发现（§19.4）。P4 上只比较结果，没有一个对所有内核都成立的次数：amd64 上量到四个内核（`__index`、`__newindex`、两个全局变量的）进入升层代码 0 次，方法查找的内核 4 次，其余 2 次；`__eq` 一段在 P4 上跳过，原因同 §18。
+  后两个由 `TForLoop` 的两处改法发现（§19.4）。P4 上只比较结果，没有一个对所有内核都成立的次数：amd64 上量到五个内核（`__index`、`__newindex`、两个全局变量的、宿主迭代器的）三种升层方式都是进入升层代码 0 次，在 P4 上比较的是解释器与解释器；预热后强制升层的那一遍，方法查找的内核是 4 次，其余 2 次；`__eq` 一段在 P4 上跳过，原因同 §18。
 - **P4 为什么不能收到 2**：把 `arena_p4.go` 里的 `wasmTier` 改成 `true`，P4 构建下这个测试的 `__add`、`__unm`、`__concat`、方法查找四段失败。
 
 ### 19.3 循环跳回处的检查点助手不先同步（#395）
@@ -1037,9 +1037,9 @@ end
 
   | 改法 | 失败的测试 |
   |---|---|
-  | `TailCall` 不写传递字 | `TestTiered_CalleeEndsInATailCall` 的前五段 |
+  | `TailCall` 不写中转字 | `TestTiered_CalleeEndsInATailCall` 的前五段 |
   | `okStatus` 总是返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的前十二段、`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的一段、`TestAllocatingHelpers_FinalizerMovesTheStack` 的三段 |
-  | `okStatus` 返回 2 但不写传递字 | 同上 |
+  | `okStatus` 返回 2 但不写中转字 | 同上 |
   | `Arith` 成功时返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的 `add` |
   | `Unm` 成功时返回 0 | 同一个测试的 `unary_minus` |
   | `Concat` 成功时返回 0 | `concat` |
@@ -1058,14 +1058,14 @@ end
   | `Safepoint` 不同步 | `TestSafepoint_FinalizerAfterReturnFast` 的两段 |
   | `Safepoint` 成功时返回 0 | 同一个测试值栈搬位置的一段 |
   | 检查点处的 Wasm 代码只认状态 1 | 同上 |
-  | `TForLoop` 结束循环时不写传递字 | `TestTiered_ValueStackMovesInAMetamethod` 的三段泛型 for，`TestTiered_ClosureAtTheEndOfABlock` 的 `the_last_statement_of_a_generic_for`，`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `a_generic_for` |
-  | `TFORLOOP` 的退出分支不读传递字 | `TestTiered_ValueStackMovesInAMetamethod` 的 `a_generic_for_whose_last_call_moves_the_stack`、`a_generic_for_whose_host_iterator_moves_the_stack` |
+  | `TForLoop` 结束循环时不写中转字 | `TestTiered_ValueStackMovesInAMetamethod` 的三段泛型 for，`TestTiered_ClosureAtTheEndOfABlock` 的 `the_last_statement_of_a_generic_for`，`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `a_generic_for` |
+  | `TFORLOOP` 的退出分支不读中转字 | `TestTiered_ValueStackMovesInAMetamethod` 的 `a_generic_for_whose_last_call_moves_the_stack`、`a_generic_for_whose_host_iterator_moves_the_stack` |
   | `NewTable` 成功时返回 0 | `TestAllocatingHelpers_FinalizerMovesTheStack` 的 `newtable` |
   | `SetList` 成功时返回 0 | 同一个测试的 `setlist` |
   | `Closure` 成功时返回 0 | 同一个测试的 `closure` |
   | `CLOSURE` 的 Wasm 代码只认状态 1 | 同上 |
 
-  倒数第六行失败的五段里有三段的值栈并没有在最后一次调用里搬位置：退出分支现在每次都读传递字，Go 一侧不写的话读到的是别处留下的旧值。
+  倒数第六行失败的五段里有三段的值栈并没有在最后一次调用里搬位置：退出分支现在每次都读中转字，Go 一侧不写的话读到的是别处留下的旧值。
 
 - **批量内核**：§18 的独立审查生成了 11424 个内核（被调函数 8 种 × 调用点 8 种 × 调用之后的局部变量 1、16、60 个 × 调用之后执行的语句 42 种，另有四种外层写法），参照输出来自 `lua5.1`。
   在 P3 上按四种方式各执行一遍（一开始就强制升层、预热后强制升层、降低阈值、默认阈值），与参照不同的个数：
