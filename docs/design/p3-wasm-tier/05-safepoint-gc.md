@@ -125,7 +125,7 @@ gibbous 直线代码执行到上面的 (call $h_newtable ...):
   gibbous 直线继续(R(A) 已是新表,GC 已完成)
 ```
 
-**关键:助手返回时 GC 已完成**。gibbous 直线代码不需要知道「刚才助手内跑了一次 full GC」——它只看到 `$h_newtable` 返回的 status,R(A) 槽里是新表(status 是 2 时,这次回收执行的终结器让值栈搬了位置,gibbous 从传递字取回寄存器基址,见 [02](./02-translation.md) §3.2.1 的「助手的第三种返回值」)。这与 P1 解释器里「`NEWTABLE` opcode 分配 → opcode 结束时 `safepoint` 按阈值 collect → 继续下一条 opcode」**完全同构**,只是中间多了一次跨层 `call`。
+**关键:助手返回时 GC 已完成**。gibbous 直线代码不需要知道「刚才助手内跑了一次 full GC」——它只看到 `$h_newtable` 返回的 status,R(A) 槽里是新表(status 是 2 时,这次回收执行的终结器让值栈搬了位置,gibbous 从中转字取回寄存器基址,见 [02](./02-translation.md) §3.2.1 的「助手的第三种返回值」)。这与 P1 解释器里「`NEWTABLE` opcode 分配 → opcode 结束时 `safepoint` 按阈值 collect → 继续下一条 opcode」**完全同构**,只是中间多了一次跨层 `call`。
 
 > **为什么分配点的「Wasm 实代码」只有一行 call**:这正是 §1.1 的核心论断「gibbous 自身从不分配」的直接体现——分配点在 gibbous 代码里的全部形式就是「调助手 + 查 status」。GC 的全部逻辑(分配、记账、collect、根枚举)都在 Go 侧助手里,Wasm 侧一条 GC 指令都没有。这与 §1.3 back edge(Wasm 侧有 `i32.load $gcPending` 检查)形成对比:**分配点的 GC 完全在 Go 侧(Wasm 只看 status),back edge 的 GC 触发判定在 Wasm 侧(一次 load + 分支)、collect 在 Go 侧。**
 

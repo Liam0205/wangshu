@@ -124,7 +124,7 @@ func typeSection() []byte {
 	p = append(p, 0x60, 0x03, wvtI32, wvtI32, wvtI64, 0x00)
 	// type 2: (i32,i32,i32,i32)->(i32)
 	p = append(p, 0x60, 0x04, wvtI32, wvtI32, wvtI32, wvtI32, 0x01, wvtI32)
-	// type 3: (i32,i32)->(i32)  h_safepoint(base,pc -> status: 0 OK / 1 raise)
+	// type 3: (i32,i32)->(i32)  h_safepoint(base,pc -> status: 0 OK / 1 raise / 2 OK, the value stack moved)
 	p = append(p, 0x60, 0x02, wvtI32, wvtI32, 0x01, wvtI32)
 	// type 4: (i32)->(i32)
 	p = append(p, 0x60, 0x01, wvtI32, 0x01, wvtI32)
