@@ -108,7 +108,9 @@ return G372(4)`)
 // that its callee is gone. The site then has to treat the Lua function as the first callee
 // it sees and call its segment directly, as a site does that met the function without a
 // collection in between: left off the fast paths for good, it would go through the host on
-// every one of the calls.
+// every one of the calls. The warm-up calls the Lua function too, so it has native code when
+// the site first sees it; a site that records a callee before that callee is compiled keeps
+// going through the host, with or without a collection.
 func TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt(t *testing.T) {
 	const kernel = `
 function K372R(n)
