@@ -329,11 +329,12 @@ type State struct {
 	// gibbous, it writes the callee's frame base byte offset into this word +
 	// returns an indirect sentinel; the caller wasm reads it as the
 	// call_indirect argument. The base of the frame that goes on running is
-	// written by publishRegBase: from DoReturn and TailCall, for the caller to
-	// read after call_indirect returns; from okStatus, when a helper found the
-	// value stack moved; from TForLoop when the loop ends. Every reader reads
-	// the word before it calls anything else, so a value is never read after a
-	// later write. 0 = not allocated (also allocated in non-p3 builds, so the
+	// written for the caller to read after call_indirect returns, by the
+	// callee's return fast path in Wasm or by publishRegBase from DoReturn and
+	// TailCall; publishRegBase also writes it from okStatus, when a helper
+	// found the value stack moved, and from TForLoop when the loop ends. Every
+	// reader reads the word before it calls anything else, so a value is never
+	// read after a later write. 0 = not allocated (also allocated in non-p3 builds, so the
 	// offset logic is unified).
 	ciTransferRef arena.GCRef
 

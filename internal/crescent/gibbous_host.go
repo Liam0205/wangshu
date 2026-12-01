@@ -911,7 +911,8 @@ func (st *State) LoopBudgetAddr() uint32 {
 // CITransferAddr returns the linear-memory byte address of the ci-transfer
 // relay word (P3 PW10 R3), through which Go hands a compiled Wasm frame a
 // register base: the callee's before a call_indirect, and the frame's own
-// afterwards and wherever publishRegBase is called.
+// wherever publishRegBase is called. The return fast path of a compiled callee
+// writes the word too, from Wasm, with its caller's base.
 func (st *State) CITransferAddr() uint32 {
 	return uint32(st.ciTransferRef)
 }
