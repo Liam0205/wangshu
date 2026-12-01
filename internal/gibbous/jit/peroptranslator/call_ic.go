@@ -592,8 +592,10 @@ func (ic *CallIC) PopulateHostIntrinsic(kind uint8, calleeVal uint64) {
 // identifies it. The slot goes back to empty, as if the site had seen no
 // callee yet, and the next callee it sees is recorded as a first observation:
 // a script that replaces a math function with a Lua function, and has the old
-// one collected, gets a site that calls the new function directly. A slot that
-// was Stuck already stays Stuck. Reports whether the slot held callee.
+// one collected, gets a site that records the new function as any site records
+// its first Lua callee (and calls it segment to segment when that function has
+// native code by then). A slot that was Stuck already stays Stuck. Reports
+// whether the slot held callee.
 func (ic *CallIC) ForgetIntrinsicCallee(callee uint64) bool {
 	flags := loadByte(&ic.Flags)
 	if flags&CallICFlagIsIntrinsic == 0 || ic.IntrinsicCalleeVal != callee {
