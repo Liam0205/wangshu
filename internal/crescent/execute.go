@@ -640,6 +640,12 @@ func (st *State) doCompare(th *thread, ci *callInfo, i bytecode.Instruction) (bo
 		if st.rawEqual(b, c) {
 			return true, nil
 		}
+		// Only two tables or two userdata can have a handler (eqHandler). Every
+		// other pair that is not raw-equal, two different strings or a value
+		// against nil, is settled here without the call.
+		if tb := value.Tag(b); tb != value.Tag(c) || (tb != value.TagTable && tb != value.TagUserdata) {
+			return false, nil
+		}
 		h := st.eqHandler(b, c)
 		if h == value.Nil {
 			return false, nil
