@@ -17,6 +17,9 @@
 - **【未定，要决定】回收被 Go panic 打断之后，下一次回收会释放仍然可达的对象** — 要先有别的缺陷让回收中途 panic；被打断的一轮留下的对象颜色让下一轮把它们当成已经处理过。
   与「内部 panic 之后 State 还能不能用」是同一件事。见 [#409](https://github.com/Liam0205/wangshu/issues/409)。
 
+- **【未做，登记】回收器的三个工作列表（`gray`、`weakList`、`deadKeyList`）的底层数组从不释放** — 只有记节点的列表有释放规则（06 §8.4）；其余三个留在历史最高点。
+  见 [#414](https://github.com/Liam0205/wangshu/issues/414)。
+
 - **【已完成 2026-11-29，#367】弱表模式在 `setmetatable` 时缓存** — 回收器每轮回收读一次元表的 `__mode`，不再在 `setmetatable` 时记进表自己的表头。
   记录同上，机制在 06 §8.4 第 1 点。`__mode` 里带 `\0` 时与官方的差别没有动，仍在 [#355](https://github.com/Liam0205/wangshu/issues/355) 里。
 
