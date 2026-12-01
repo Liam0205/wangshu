@@ -1910,7 +1910,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   修改后默认构建、P3、P4（默认阈值和强制升层）下 62 段全部相同。
   把 `luac5.1 -l` 的指令清单与望舒前端生成的逐条比较（官方测试套 15 个文件、基准脚本 9 个和上面的 62 段，共 86 个文件、427 个函数、63 条 `SELF`）：
   每条 `SELF` 的 `A` 和 `C`、每个函数的寄存器个数都与 `luac5.1` 相同的文件从 54 个变成 76 个。剩下的 10 个文件修改前就不同，不影响结果：
-  3 个文件（`calls.lua`、`db.lua`、`vararg.lua`）里两边给常量编号的顺序不同，方法名的常量下标差几个；
+  4 个文件（`calls.lua`、`db.lua`、`math.lua`、`vararg.lua`）里方法名的常量下标比 `luac5.1` 小 1 到 2，因为 `luac5.1` 把 `nil`、`false` 也放进常量表、排在方法名前面（[#407](https://github.com/Liam0205/wangshu/issues/407) 登记的一行；
+  这是 #415 修好之后的数：修好之前外层函数的常量表里还多着内层函数的全局变量名，两种差别在 `math.lua` 上正好抵消，不同的是另外 3 个文件，下标有大有小）；
   9 个文件里共 16 个函数的寄存器个数差 1（带可变参数的函数 10 个、含泛型 for 的函数 5 个是官方多 1，一个多重赋值里望舒把常量先装进寄存器、多 1）。
   `SELF` 的 `B` 没有算在上面的比较里：接收者是局部变量时，望舒先用一条 `MOVE` 把它复制到 `R(A)`、再发射 `SELF A A C`，官方直接发射 `SELF A B C`（`B` 是局部变量的寄存器）。
   63 条里有 25 条因此不同，修改前后都是这样；P4 识别方法调用的专用模板（`analyzeSelfCallForm`）认的就是前面带 `MOVE` 的写法。
@@ -1957,7 +1958,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 - **没有 `else` 的 `if` 语句把哪两个节点链在一起**：`if` 语句结束处要回填两类跳转，前面各分支末尾跳到语句末尾的 `JMP`，和最后一个分支的条件为假时的跳转。
   官方的 `ifstat` 把后一类接在前一类的链尾（`luaK_concat(fs, &escapelist, flist)`），再一起回填。`stmtIf` 原来先回填后一类、再回填前一类，
   结果是把「最后一个条件的假跳转」链到「第一个分支末尾的 `JMP`」上，中间隔着所有分支。两种顺序生成的指令相同，链接的远近不同，所以中间有一个很长的分支时两边的上限差一条指令（下表后三行）。
-  现在 `stmtIf` 按 `ifstat` 的顺序链接。2240 段随机生成的 `if` 语句（一到四个分支、带和不带 `else`、放在各种循环和函数里）加上仓库现成的 86 个脚本，改动前后生成的指令逐条相同。
+  现在 `stmtIf` 按 `ifstat` 的顺序链接。2240 段随机生成的 `if` 语句（一到四个分支、带和不带 `else`、放在各种循环和函数里）加上 #400 一节的 86 个文件（仓库现成的 24 个脚本和那 62 段），改动前后生成的指令逐条相同。
 - **[#403](https://github.com/Liam0205/wangshu/issues/403) 内层函数的个数和常量的个数**：`CLOSURE` 用 Bx（18 位）放内层函数的下标，`exprFunc` 不检查个数。
   一个函数里直接写的函数字面量到第 262145 个时下标回绕，创建出来的是第 1 个函数字面量。官方两张表（内层函数、常量）用的是同一个上限和同一句报错：最多 262143 项，
   再多报 `constant table overflow`。望舒的常量表原来容纳 262144 项，比官方多一项。现在两张表都是最多 262143 项。
@@ -1984,11 +1985,13 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   `wangshu.Compile` 自己不接 Go panic（`Program.Run` / `Call` 会接）；这次没有给它加，前端里别的写指令字段的地方逐个看过（下一条）。
 - **前端里写指令字段的其余地方**：`EncodeABC` / `EncodeABx` / `EncodeAsBx` 和 `SetA` / `SetB` / `SetC` / `SetSBx` 都按字段宽度截断，不报错，调用方要自己保证值放得进。逐个看过：
   寄存器（A，以及 B、C 里的寄存器）不超过 249（`checkStack`）；RK 操作数经 `exp2RK`，常量下标不小于 256 时改用寄存器；`LOADK` / `GETGLOBAL` / `SETGLOBAL` 的 Bx 是常量下标，受常量表上限约束；
-  `CALL` / `RETURN` / `SETLIST` / `VARARG` 的个数不超过寄存器个数加 1；`NEWTABLE` 的两个大小用浮点字节编码；`SETLIST` 的批号超过 511 时放进下一个字（`TestSetListBatchOverflow`）；
+  `CALL` / `RETURN` / `SETLIST` / `VARARG` 的个数不超过寄存器个数加 1；`TFORLOOP` 的 C 是循环变量的个数，不超过局部变量的上限 200；`NEWTABLE` 的两个大小用浮点字节编码；`SETLIST` 的批号超过 511 时放进下一个字（`TestSetListBatchOverflow`）；
   upvalue 下标不超过 60；`CLOSURE` 的 Bx 是这次补的；sBx 现在只有 `fixJump` 一处写偏移（`jump()` 和 `FORPREP` / `FORLOOP` 先写占位的 -1）。
   另有四处按「前一个字是一条指令」去读或改写 `Code[pc-1]`：`needValue` 和 `patchTestReg` 看跳转前面是不是 `TESTSET`，`invertJmp` 翻转比较指令的 A，`jumpOnCond` 删掉前面的 `NOT`。
   后两处动的是刚发射的那条指令。前两处看的是链上每个跳转的前一个字，这个字有一种情况不是指令：`SETLIST` 放批号的字。批号的低 6 位等于 `TESTSET` 的操作码时它会被改写，
-  官方的 `patchtestreg` 有同样的问题，两边结果相同，登记在 [#408](https://github.com/Liam0205/wangshu/issues/408)。
+  官方的 `patchtestreg` 有同样的问题，量过的写法两边结果相同，登记在 [#408](https://github.com/Liam0205/wangshu/issues/408)。
+  两边生成的字不同的有一种：数值 for 的循环体以这样的构造式结尾（`for i = 1, 1 do local t = {26901 个元素} end`）。官方回填 `FORLOOP` 也经过 `patchtestreg`，把它前面的批号字从 539 改成 26；
+  望舒的 `FORLOOP` 直接写偏移，批号字不变。那张表之后没有指令能读到它，执行结果上看不出差别。
 - **验证**：
   - `internal/frontend/compile` 的 `TestNumericForBodyAtTheJumpLimit`（循环体 131070、131071、131072 条指令；放得下的一种还断言两条指令的偏移是 N 和 -(N+1)）、
     `TestJumpListMembersTooFarApart`（十六种相隔太远的写法都报 `control structure too long`、不 panic，两种离得近的照常编译）、
@@ -2059,7 +2062,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   没有标「重叠」的行两组范围都是分开的。第三行的 0.32 不是修复带来的加速：这个内核修改前只有 8 条指令，不到升层的最短长度（`MinPromotableCodeLen`，10 条），留在解释器里；
   多了两条指令之后正好 10 条，被 P3 编译了。循环体长一些、两边都升层的那一组（第四到六行）才是同样条件下的比较。量的只有这五段脚本；循环体越短，多出来的两条指令占的比例越大，第一行是最短的循环体。
   要不要给条件是字面量 `false` 的三种语句另外生成一条 `JMP`（那样指令清单在这三种写法上与 `luac5.1` 不同）需要决定，记在 [#413](https://github.com/Liam0205/wangshu/issues/413)。
-  只在 `goIfTrue` 里判断「没有待定的跳转时发一条 `JMP`」的改法试过，下面的 `TestBooleanLiteralOperandIsTested`、`TestSetListBatchWordIsLeftAlone` 和 `TestDiff_ConstructorBeforeBooleanLiteral` 会失败。
+  在 `goIfTrue` 和 `goIfFalse` 里判断「没有待定的跳转时发一条 `JMP`」的改法试过，下面的测试里有四个失败：`TestBooleanLiteralOperandIsTested` 的第一段、
+  `TestBooleanLiteralConditionIsTested` 的 `while false` 和带 `elseif` 的 `if false` 两段、`TestSetListBatchWordIsLeftAlone` 六段、`TestDiff_ConstructorBeforeBooleanLiteral` 五段。
 - **量过的范围**：七种叶子（`1`、`'hi'`、`nil`、`true`、`false`、一个非 nil 的局部变量、一个 nil 的局部变量）、`and` / `or` 两种运算符，四个叶子的全部五种括号方式，
   加上三个叶子、两个叶子和带 `not`、带 `==` 的几种，共 102998 个表达式，每个既取值又放进 `if`。修改前取值不同的有 980 个，全部含下面八种写法之一（`E` 是一个 `and` / `or` 表达式）：
   `(E and true) or Z`、`(E and false) and Z`、`(E or true) or Z`、`(E or false) and Z`、`E and (true or Z)`、`E and (false and Z)`、`E or (true or Z)`、`E or (false and Z)`；
@@ -2070,10 +2074,14 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   这次改动改变了 192 段的指令，其中 186 段现在与 `luac5.1` 的操作码序列相同（修改前 0 段）；600 段里与 `luac5.1` 相同的从 384 段变成 570 段。
   剩下的 30 段是另外两处与这次无关的差别（条件是字面量 `nil` 时官方按 `false` 装进寄存器、表构造式里记录字段的值是布尔或 nil 时官方把它放进常量表，登记在 [#407](https://github.com/Liam0205/wangshu/issues/407)）。
   上一节那 2240 段随机生成的 `if` 语句，条件里没有布尔字面量，指令没有变（条件是字面量 `false` 的 `if` 会变，见「修法」）；
-  仓库现成的 86 个脚本里有 3 个变了：官方测试套的 `constructs.lua`（第 14、15 行的 `and` / `or` 和第 32 行的 `while false do end`）和两段带逻辑运算的脚本。
+  #400 一节的 86 个文件里有 3 个变了：官方测试套的 `constructs.lua`（第 14、15 行的 `and` / `or` 和第 32 行的 `while false do end`）和两段带逻辑运算的脚本。
 - **连带的一种表现**：多出来的那条 `JMP` 紧跟在一个很大的表构造式后面时，回填会把 `SETLIST` 放批号的那个字当成 `TESTSET` 改写：26901 个元素的表后面写 `local r = false and 1`，
   官方得到 `26901  7`，望舒得到 `26900  nil`；后面写 `while false do … end`、`if false then … end` 也一样。现在这条 `JMP` 前面是字面量的测试，这条途径没有了。官方自己也有的另一条途径（比较后面紧跟这样的构造式）两边结果相同，见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
-- **升层**：新的指令序列（`LOADBOOL` 后面跟着对同一个寄存器的 `TEST`）P3、P4 都编译，`TestTiered_BooleanLiteralShortCircuit` 的内核在两个升层上都进入了升层代码，结果与解释器、与 `lua5.1` 相同。
+- **升层**：新的指令序列有两种，P3、P4 都编译：`LOADBOOL` 后面跟着对同一个寄存器的 `TEST`，以及结果要存进另一个寄存器时的 `LOADBOOL` 加 `TESTSET`
+  （赋给已有的局部变量 `z = false and b`、作 `or` 的右操作数 `z = a or (false and b)`）。`TestTiered_BooleanLiteralShortCircuit` 的两个内核各管一种，在两个升层上都进入了升层代码，结果与解释器、与 `lua5.1` 相同。
+  第二种在 linux/arm64 的 P4 上碰到 [#396](https://github.com/Liam0205/wangshu/issues/396)（arm64 的 `TESTSET` 发射不看 `C`，`C` 为 0 时不赋值）：修改前这两类写法生成的是 `JMP` 加两条 `LOADBOOL`，没有 `TESTSET`，在 arm64 上是对的；
+  只合入 #406 的修复会让它们在 arm64 上取到寄存器里原来的值（`local z = 7  z = false and b` 得到 7，默认阈值下就出现）。所以 #396 的修复和它的测试 `TestTiered_AndOr` 放在同一组提交里一起合入。
+  在 `qemu-aarch64` 里把 arm64 的发射文件换回 #396 修复之前的内容：`TestTiered_BooleanLiteralShortCircuit` 失败（三种升层方式都与解释器不同），`TestTiered_AndOr` 十一段里七段失败；不换时都通过。amd64 上不编译这个文件。
 - **验证**：
   - `internal/frontend/compile` 的 `TestBooleanLiteralOperandIsTested`：三段源码（两段是表达式里前面有操作数，一段是前面有一条 `if` 语句）的指令与 `luac5.1 -l` 的清单逐条相同；
     `TestBooleanLiteralConditionIsTested`：条件是字面量 `false` 的四段源码（`repeat … until false`、循环体里有被捕获的局部变量的同一种循环、`while false`、带 `elseif` 的 `if false`）的指令与 `luac5.1 -l` 的清单逐条相同；
@@ -2081,7 +2089,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   - `test/difftest` 的 `TestDiff_BooleanLiteralShortCircuit`（每种构建）：十四种写法乘七种叶子的三次方，共 4802 个表达式，各取值一次、作条件一次，
     与用 `if` 语句写的参照比较，并要求 `lua5.1` 给出同样的结果；`TestDiff_StatementBeforeBooleanLiteral`：上面的 816 次，参照是把字面量换成值为 `true` / `false` 的局部变量的同一段代码；
     `TestDiff_ConstructorBeforeBooleanLiteral` 五段：26901 个元素的表后面接布尔字面量的 `and` / `or`、`while false` 循环、`if false` 语句，表不少元素。
-  - `test/difftest` 的 `TestTiered_BooleanLiteralShortCircuit`（P3、P4）：内核里是上面八种写法各一个、两个条件，以及一条 `if` 语句和一个 `while` 循环后面各接一个，四种执行方式互相比较并与 `lua5.1` 比较。
+  - `test/difftest` 的 `TestTiered_BooleanLiteralShortCircuit`（P3、P4）：第一个内核里是上面八种写法各一个、两个条件，以及一条 `if` 语句和一个 `while` 循环后面各接一个（字面量的测试都是 `TEST`）；
+    第二个内核把五个以布尔字面量开头的 `and` / `or` 赋给已经有值的局部变量（字面量的测试是 `TESTSET`，没有赋值就留下原来的 7 或 `true`；五处 `LOADBOOL` 加 `TESTSET` 与 `luac5.1 -l` 相同，整个内核与它只差 `a ~= nil` 里的 `nil`，#407 登记的一行）。四种执行方式互相比较并与 `lua5.1` 比较。
     `TestTiered_BooleanLiteralCondition`（P3、P4）：三个内核，分别是用 `break` 退出的 `repeat … until false`、用 `return` 退出的同一种循环、`while false` 循环加上放在数值 for 里的 `if false … elseif`；
     三个内核单独执行时在 P3、P4 上都进入了升层代码。这些写法修改前的结果就是对的，这个测试在去掉修复时也通过，它看的是新的指令在升层代码里的结果。
   - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 三段、`TestBooleanLiteralConditionIsTested` 四段、`TestSetListBatchWordIsLeftAlone` 六段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
@@ -2093,6 +2102,25 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestSetListBatchWordIsLeftAlone` 里五段（三段 `false and`、`while false`、`if false`），`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的四段（`true or` 以外的） |
   | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 三段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
   | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的三段（作条件的三种），另有 `TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
+
+## 2026-12-02：内层函数用到的全局变量名被登记进外层函数的常量表（#415）
+
+- **现象**：内层函数读写全局变量时，名字除了进它自己的常量表，还进了外层每一层函数的常量表。`local function f() return gname1 + gname2 end local o = {}` 的主代码块，`luac5.1` 是 0 个常量，望舒是 2 个。
+  三种构建都一样，前端一直是这样。[#415](https://github.com/Liam0205/wangshu/issues/415) 里的脚本有 300 个内层函数各读一个全局变量，外层后面的 `o:nomethod()`、`o.nofield.x`、`o.nofield()`
+  报错时名字是 `'?'`（`lua5.1` 报 `method 'nomethod'`、`field 'nofield'`）：外层自己的常量被挤到第 257 个之后，放不进 RK 操作数。#400 因此不要求外层函数自己用到 256 个常量。
+  是上面三节的修复的独立审查列出的存量差异；它让那三节的两处说法不成立（常量个数的上限与官方相同、三个文件里 `SELF` 的常量下标不同的原因），所以放在同一组提交里修。
+- **原因**：`resolveName` 沿外层函数往上找，每一层找不到时都走到末尾的 `strK`。官方分成两个函数：`singlevaraux` 只回答是局部变量、upvalue 还是全局变量，`singlevar` 给最内层登记常量。
+- **修法**：照官方拆开。`resolveLexical` 只做查找，`resolveName` 在结果是全局变量时登记常量。规则写在 [04](./04-frontend-parser-codegen.md) §8.4。
+- **与 `luac5.1 -l` 比较**（#400 一节的 86 个文件、427 个函数）：常量个数与 `luac5.1` 相同的函数从 349 个变成 391 个；比它多的从 54 个变成 1 个
+  （`db.lua` 第 70 行的 `1+1 and (not 1 or g.x())`，`not` 不折叠常量，[#407](https://github.com/Liam0205/wangshu/issues/407) 已登记）；比它少的 35 个是 `luac5.1` 把 `nil`、布尔值放进常量表的那些（同一个 issue）。
+  指令、寄存器个数、常量个数全部与 `luac5.1` 相同的文件从 26 个变成 49 个。`SELF` 的比较见 #400 一节。
+- **验证**：
+  - `internal/frontend/compile` 的 `TestGlobalNameIsAConstantOfTheFunctionThatUsesIt` 三段：两层函数里读两个全局变量，只有最内层有这两个常量；经 upvalue 找到的名字哪一层都不登记；
+    262143 个数字常量后面接一个读全局变量的内层函数，编译通过（`lua5.1` 相同）。
+  - `test/difftest` 的 `TestDiff_GlobalNamesOfInnerFunctions`（每种构建）五段：300 个各读一个全局变量的内层函数后面，方法不存在、字段是 nil 时取下标、字段是 nil 时调用（报错带名字），
+    字符串方法调用，以及内层函数读到各自的全局变量；与 `lua5.1` 比较。
+  - 把 `codegen.go` 换回修改前（`go test -overlay`，三种构建）：前一个测试的第一段和第三段失败，后一个测试报错的三段失败；另外两段修改前后结果相同。
+    #415 里表格最后一行的 `('abc'):upper()` 在这条分支上修改前后都是 `ABC`（#400 已经修了），在 master 上是 `attempt to call method '?'`。
 
 ## 相关
 

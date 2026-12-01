@@ -1077,8 +1077,10 @@ resolveName(fs, name):
        - 返回 EUpval(u)  ⇒ 在 fs 新增 upvalDesc{inStack:false, idx:u}
        - 返回 EGlobal    ⇒ 本函数也作 EGlobal(全局穿透)
      新增后返回 EUpval(新索引)
-  4. 顶层仍未找到 → EGlobal(info = K("name")) ⇒ GETGLOBAL/SETGLOBAL(经 _ENV/globals)
+  4. 顶层仍未找到 → EGlobal ⇒ GETGLOBAL/SETGLOBAL(经 _ENV/globals)
 ```
+名字是全局变量时,`K("name")` 只登记进**写这个名字的那个函数**的常量表(官方 `singlevar`);查找经过的外层函数不登记,
+它们的常量下标留给自己用到的常量(实现上 `resolveLexical` 做上面的查找,`resolveName` 在结果是 EGlobal 时登记常量)。
 要点:
 - **每函数 upvalue 表去重**:同名 upvalue 在一个函数内只登记一次(步骤 2 命中复用)。
 - **嵌套穿透**:深层函数引用更外层局部时,中间每一层都登记一个 `inStack=false` 的 upvalue

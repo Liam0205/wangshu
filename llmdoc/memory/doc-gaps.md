@@ -9,6 +9,13 @@
   前端把它装进了 `SELF` 先要写接收者的那个寄存器，调用报 `attempt to call method '?' (a nil value)`，三种构建都有。现在前端先占住那个寄存器再给方法名取操作数。
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
+- **【已完成 2026-12-02，#415】内层函数用到的全局变量名被登记进外层函数的常量表** — 外层自己的常量因此更早排到第 257 个之后，报错里的字段名、方法名变成 `'?'`，#400 也更容易碰到。
+  现在名字只登记进写它的那个函数（官方 `singlevar` 的做法）。记录在同一份文档的 2026-12-02 一节。
+
+- **【已完成 2026-11-30，#396】P4（arm64）：`x and y` 在 `x` 为假时结果寄存器没有被赋值** — arm64 的 TESTSET 发射不看 `C`，总在「为真」的分支里赋值；`and` 需要在「为假」的分支里赋值。
+  默认阈值下就出现，只影响 arm64。现在与 amd64 一样按 `C` 决定。原有的 `and` / `or` 白盒测试只在 amd64 上构建；新加的差分测试没有架构限制。
+  它与 #406 的修复一起合入：#406 之后字面量 `false` 作 `and` 的左操作数也生成 `C` 为 0 的 TESTSET，见 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) #406 一节的「升层」一条。
+
 - **【已完成 2026-11-30，#401、#402、#403】前端有三处把放不进指令字段的值直接写了进去** — 数值 for 的循环体正好 131071 条指令时 `FORLOOP` 的偏移回绕，编译通过、循环体不执行；
   同一条跳转链上两个节点相隔超过 131071 条指令时（同一个循环里的两个 `break`、`and` / `or` 的操作数、很长的 `if` 后面接 `break`），链内的链接回绕，回绕的链接之后被读出来接着用就在 `wangshu.Compile` 里出 Go panic；
   一个函数里的函数字面量超过 262144 个时 `CLOSURE` 的下标回绕，创建出来的是别的函数。官方分别报 `control structure too long` 和 `constant table overflow`，现在望舒也报。
