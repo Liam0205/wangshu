@@ -303,7 +303,7 @@ func (c *Collector) flipWhite()         { c.currentWhite ^= 1 }              // 
 func isDead(c *Collector, h uint64) bool { return colorOf(h) == c.deadWhite() } // 仅未标记的旧白
 ```
 
-> **fixed 位**([01](./01-value-object-model.md) §4 bit10):标 `fixed` 的对象**永不回收**,sweep 跳过且不变色。
+> **fixed 位**([01](./01-value-object-model.md) §4 bit10):标 `fixed` 的对象**永不回收**,sweep 把它留在链上,颜色照常换成当前白色。
 > 用于被 Proto 常量永久引用的字符串(可选优化:与其每轮当根扫,不如 intern 时标 fixed,sweep 直接跳过)。
 > P1 是否启用 fixed 见 §5.1 决策。
 
@@ -721,7 +721,7 @@ type Collector struct {
    一轮回收正常结束时 `weakList`、这份记录和 `clearDeadKeys` 用的列表都是空的；`markRoots` 在开头再清空一次，因为内部缺陷而没有走完的一轮
    （公开 API 把它变成错误返回）留下的表和节点下标属于已经变了的堆，不带进下一轮。那样的一轮写进元表表头的三位要到下一次 sweep 才清，下一轮沿用它读到的模式。
    清空列表只去掉这一种隐患，不等于没有走完的一轮之后这个堆还可靠：它留下的对象颜色还在，下一轮会把那些对象当成已经处理过，它们引用的对象可能被释放
-   （[#409](https://github.com/Liam0205/wangshu/issues/409)，修改前就是这样；收到这类错误之后 State 还能不能用是那里要决定的事）。
+   （[#409](https://github.com/Liam0205/wangshu/issues/409)；收到这类错误之后 State 还能不能用是那里要决定的事）。
    变成强表之后留下的这种节点由 `clearDeadKeys` 处理，它排在 `clearWeakTables` 之后。`TestWeak_StringsAreNotCleared`、
    `TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`（两种先后顺序）、
    `TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable` 和 `TestDiff_WeakTables` 的前三段断言；官方测试套件 `gc.lua` 的弱表一段
