@@ -228,3 +228,70 @@ func TestFunctionLiteralAndConstantCounts(t *testing.T) {
 		}
 	})
 }
+
+// TestGlobalNameIsAConstantOfTheFunctionThatUsesIt pins which constant table a global's name
+// goes to: the one of the function the name is written in, as in lua5.1 (singlevar), and not
+// the ones of the functions around it. The enclosing functions keep their constant indices
+// for their own constants, so a function's 256th constant is counted from what it uses itself
+// (#400), and so is the limit on the number of constants (#403).
+func TestGlobalNameIsAConstantOfTheFunctionThatUsesIt(t *testing.T) {
+	t.Run("the enclosing functions do not get the name", func(t *testing.T) {
+		main, protos := compileSource(t, `
+local function outer()
+  local function inner() return gname1 + gname2 end
+  return inner
+end
+local o = {}
+`)
+		if len(main.Consts) != 0 {
+			t.Errorf("the main chunk has %d constants %q, want none", len(main.Consts), main.StringLits)
+		}
+		var withNames int
+		for _, p := range protos {
+			switch len(p.Consts) {
+			case 0:
+			case 2:
+				withNames++
+				if p.StringLits[0] != "gname1" || p.StringLits[1] != "gname2" {
+					t.Errorf("constants %q, want [gname1 gname2]", p.StringLits)
+				}
+			default:
+				t.Errorf("a function with %d constants %q", len(p.Consts), p.StringLits)
+			}
+		}
+		if len(protos) != 3 || withNames != 1 {
+			t.Errorf("%d functions, %d of them with the two names; want 3 and 1", len(protos), withNames)
+		}
+	})
+	t.Run("a name an upvalue is found under is no constant", func(t *testing.T) {
+		main, protos := compileSource(t, `
+local up = 1
+local function outer()
+  return function() return up end
+end
+`)
+		for _, p := range protos {
+			if p != main && len(p.Consts) != 0 {
+				t.Errorf("a function with %d constants %q, want none", len(p.Consts), p.StringLits)
+			}
+		}
+		if len(main.Consts) != 1 || main.IsStringConst(0) {
+			t.Errorf("the main chunk has %d constants %q, want the number 1 only", len(main.Consts), main.StringLits)
+		}
+	})
+	t.Run("the constant limit counts a function's own constants", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString("local a\n")
+		for i := 0; i < 262143; i++ {
+			fmt.Fprintf(&sb, "a = %d.5\n", i)
+		}
+		sb.WriteString("local function f() return someglobal end\n")
+		p, msg := compileOrMessage(t, sb.String())
+		if msg != "" {
+			t.Fatalf("compile error %q", msg)
+		}
+		if len(p.Consts) != 262143 {
+			t.Fatalf("%d constants, want 262143", len(p.Consts))
+		}
+	})
+}

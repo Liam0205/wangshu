@@ -18,7 +18,21 @@ import (
 //
 // 04 §8.4 lexical scope-chain lookup: this function's locals → already
 // captured upvalues → outer chain (following prev) → global fall-through.
+// A global's name becomes a constant of this function only, as in PUC's
+// singlevar: the enclosing functions the lookup passed through do not use it.
 func (fs *funcState) resolveName(line int32, name string) expDesc {
+	e := fs.resolveLexical(line, name)
+	if e.k == eGlobal {
+		e.info = fs.strK(line, name)
+	}
+	return e
+}
+
+// resolveLexical is PUC's singlevaraux: it finds name among this function's
+// locals and upvalues, then in the enclosing functions, where a match makes
+// name an upvalue of every function on the way. A name found nowhere is a
+// global, returned with no constant index (resolveName adds it).
+func (fs *funcState) resolveLexical(line int32, name string) expDesc {
 	// 1) local of this function
 	if r := fs.findLocal(name); r >= 0 {
 		return newExp(eLocal, r)
@@ -29,7 +43,7 @@ func (fs *funcState) resolveName(line int32, name string) expDesc {
 	}
 	// 3) along the outer chain
 	if fs.prev != nil {
-		outer := fs.prev.resolveName(line, name)
+		outer := fs.prev.resolveLexical(line, name)
 		switch outer.k {
 		case eLocal:
 			// mark the outer block hasUpval so it CLOSEs on exit
@@ -39,13 +53,10 @@ func (fs *funcState) resolveName(line int32, name string) expDesc {
 		case eUpval:
 			idx := fs.addUpval(line, name, false, uint8(outer.info))
 			return newExp(eUpval, idx)
-		case eGlobal:
-			// global fall-through
 		}
 	}
 	// 4) global
-	k := fs.strK(line, name)
-	return newExp(eGlobal, k)
+	return newExp(eGlobal, 0)
 }
 
 // markUpvalCapture marks the block holding local reg (and all inner blocks)

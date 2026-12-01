@@ -164,3 +164,41 @@ func TestDiff_MethodNameBeyondRKRange(t *testing.T) {
 		}
 	}
 }
+
+// TestDiff_GlobalNamesOfInnerFunctions is about a function with 300 inner functions that each
+// read a global of their own, followed by a method call, a field access and a string method
+// in the function itself. The names of those globals are constants of the inner functions
+// only, so the outer function's own constants still fit an RK operand: the messages name the
+// method and the field, as lua5.1's do. The string method and the inner functions' reads give
+// the same results wherever the names are kept.
+func TestDiff_GlobalNamesOfInnerFunctions(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("local fs = {}\n")
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&sb, "fs[#fs + 1] = function() return gq%d end\n", i)
+	}
+	sb.WriteString("local o = {}\n")
+	pad := sb.String()
+	oracle := findOracle()
+	for _, c := range []struct{ name, body, want string }{
+		{"a_string_method", `return ("abc"):upper()`, "true\tABC"},
+		{"a_method_that_is_missing", `return o:nomethod()`, "false\tattempt to call method 'nomethod' (a nil value)"},
+		{"a_field_that_is_indexed", `return o.nofield.x`, "false\tattempt to index field 'nofield' (a nil value)"},
+		{"a_field_that_is_called", `return o.nofield()`, "false\tattempt to call field 'nofield' (a nil value)"},
+		{"the_inner_functions_read_their_globals", `gq7, gq299 = "g7", "g299" return fs[8](), fs[300](), fs[1]()`, "true\tg7\tg299\tnil"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := "local function f() " + pad + c.body + " end\n" +
+				`local function strip(ok, e, ...) if ok then return ok, e, ... end return ok, (string.gsub(tostring(e), "^[^:]*:%d+: ", "")) end
+return strip(pcall(f))`
+			if oracle != "" {
+				if got := strings.TrimSuffix(runOracle(t, oracle, wrapForOracle(src)), "\n"); got != c.want {
+					t.Errorf("the recorded result is not lua5.1's:\n  recorded: %q\n  lua5.1:   %q", c.want, got)
+				}
+			}
+			if got := strings.TrimSuffix(runWangshu(t, src), "\n"); got != c.want {
+				t.Errorf("wangshu:\n  got:  %q\n  want: %q", got, c.want)
+			}
+		})
+	}
+}
