@@ -3,10 +3,12 @@
 // cfg.go — CFG builder for PJ10 native per-op translator.
 //
 // Mirrors internal/gibbous/wasm/cfg.go — same reachability, and the same
-// successor edges and BB slicing rules but for LOADBOOL: one with C = 0 makes
-// the two words after it leaders here and none in the P3 CFG (issue #383),
-// and its edge goes past a TEST or TESTSET of the register it loaded, to the
-// side that test takes (loadBoolContinuation). The only reason it's a separate
+// successor edges and BB slicing rules but for LOADBOOL. One with C = 0 makes
+// the two words after it leaders here and none in the P3 CFG (issue #383).
+// And the edge of every LOADBOOL, whatever its C, goes past a TEST or TESTSET
+// of the register it loaded, to the side that test takes
+// (loadBoolContinuation); the P3 CFG has the same rule on the test's side
+// (literalTestOutcome there). The only reason it's a separate
 // file (not an import of the P3 CFG) is the build tag mismatch: P3 wasm CFG
 // is under wangshu_p3, this translator is under wangshu_p4, and the two are
 // mutually exclusive.
@@ -171,8 +173,10 @@ func (c *cfg) linkSuccs(bb *basicBlock) {
 // there is a TEST or a TESTSET of the register just loaded, its outcome is
 // known, and the edge goes straight to the side it takes; the test stays where
 // it is for the jumps that reach it with another value in the register. This
-// is what a literal false as a condition compiles to (`if false then`, `while
-// false do`, `false and x`, `true or x`): LOADBOOL, TEST, JMP. Without it both
+// is what a boolean literal that is tested compiles to: LOADBOOL, TEST, JMP
+// for `if false then`, `while false do` and for `false and x`, `true or x`
+// whose result stays in the register of the literal; LOADBOOL, TESTSET, JMP
+// when that result goes to another register. Without it both
 // sides of the test count as reachable, and AnalyzeNative turns the whole
 // function down for a table or global access in the side that never runs: its
 // inline cache stays empty.
