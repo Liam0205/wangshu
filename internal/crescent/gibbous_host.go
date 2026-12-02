@@ -1155,7 +1155,7 @@ func (st *State) ObserveCallCallee(base int32, a int32) uint64 {
 	ci := st.gibCI(th)
 	callee := reg(th, ci, int(a))
 	if value.Tag(callee) != value.TagFunction {
-		return 0 // non-function: leave IC untouched; CallBaseline will raise.
+		return 0 // not a function: CallBaseline raises or goes through __call, the IC is left alone.
 	}
 	cl := value.GCRefOf(callee)
 	if object.IsHostClosure(st.arena, cl) {

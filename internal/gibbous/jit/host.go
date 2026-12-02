@@ -583,10 +583,10 @@ type P4HostState interface {
 	//	bits 56..63 : math intrinsic kind (Intrinsic*, 0 = none), set only
 	//	              alongside IsHost for a recognized intrinsic (issue #77)
 	//
-	// When R(A) is not a function value the observation returns zero
-	// packed (protoID=0 + flags=0); the dispatcher path will hit the
-	// host.CallBaseline raise anyway, and the IC populate short-circuits
-	// on the same signal. Never raises.
+	// When R(A) is not a function value the observation is zero. Such
+	// a call either raises in host.CallBaseline or goes through __call;
+	// the dispatcher records nothing for it in either case. No function
+	// has a zero observation: maxStack is at least 2. Never raises.
 	ObserveCallCallee(base int32, a int32) uint64
 }
 
