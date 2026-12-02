@@ -652,7 +652,7 @@ func (vm *VM) lenMeta(f *frame, i Instruction, a value.Value) *LuaError {
 
 > **arity**：处理器收到两个实参，操作数和 nil。5.1 的 `OP_LEN` 对字符串和表以外的值执行 `call_binTM(L, rb, luaO_nilobject, ra, TM_LEN)`，
 > 与二元运算共用一个入口，第二个操作数填的是 nil。差分测试 `TestDiff_MetamethodLookup` 的 `len_of_a_userdata_with_len` 一段固定了这一点
-> （处理器检查 `select("#", ...) == 2` 和第二个实参是 nil）。实现在 `internal/crescent/execute.go` 的 `LEN` 一支和 `gibbous_host.go` 的 `Len`（升层代码经它取长度）。
+> （处理器检查 `select("#", ...) == 2` 和第二个实参是 nil）。实现在 `internal/crescent/execute.go` 的 `lenByHandler`（解释器的 `LEN` 一支调它）和 `gibbous_host.go` 的 `Len`（升层代码经它取长度）。
 
 ---
 
@@ -775,7 +775,7 @@ equal(a, b):
 - **处理器取自 a 的元表，b 的处理器只用来核对**（`get_compTM`）：a 没有 `__eq` 直接 false，不会退而用 b 的；两个元表不是同一张时，b 的 `__eq` 要与 a 的相等才用，否则也是 false。
 - **两个元表是同一张时不比较处理器**，直接用它；不是同一张时两个处理器按 rawequal 比较（数字按数值）。这两条只在处理器是数字时看得出来：
   同一张元表里 `__eq = 0/0`，处理器被取用（接着报「调用一个 number」）；两张元表各放一个 NaN，rawequal 为假，结果是不相等；
-  一张放 `0`、一张放 `-0`，rawequal 为真，处理器被取用。实现是 `internal/crescent/execute.go` 的 `eqHandler`。
+  一张放 `0`、一张放 `-0`，rawequal 为真，处理器被取用。实现是 `internal/crescent/execute.go` 的 `eqHandler`;解释器主循环的 EQ 和升层代码用的宿主助手(经 `doCompare`)都经 `eqByHandler` 调它。
 - **处理器不要求是函数**（§2.4）：`__eq` 是带 `__call` 的表时被调用，是数字、字符串、布尔值时报 `attempt to call a <type> value`。
 - **结果取真值**(`truthy`,[01](./01-value-object-model.md) §6):`__eq` 返回任意值,非 nil/false 即视为相等。
 - **`EQ` 指令的 `bool(A)`**:05 §4.4 的 `比较结果 ≠ bool(A) ⇒ pc++`。`equalMeta` 返回 bool 结果,由 05 的 EQ case 套用 `bool(A)` 逻辑。
@@ -833,8 +833,9 @@ func (st *State) callOrderTM(th *thread, p1, p2 value.Value, event string) (res,
 }
 ```
 
-这三条规则与 `__eq`(§9.1)的「两边处理函数必须相同」是同一套 5.1 约束,只是 `__lt`/`__le` 在类型不同时**报错**,
-`__eq` 则直接给 false。**曾经的实现偏差(2026-10-01 订正,#271 一轮)**:最初按「先查 a、没有再查 b」取处理函数且不比较
+这三条规则与 `__eq`(§9.1)核对两边处理器的做法是同一套 5.1 约束,有两处不同:`__lt`/`__le` 在类型不同时**报错**,`__eq` 则直接给 false;
+`__eq` 在两个操作数共用一张元表时不比较处理器(§9.1),`__lt`/`__le` 总是比较(`call_orderTM`),所以共用的元表里处理器是 NaN 时
+`a < b` 报 `attempt to compare two table values`,`a == b` 报 `attempt to call a number value`,与官方相同。**曾经的实现偏差(2026-10-01 订正,#271 一轮)**:最初按「先查 a、没有再查 b」取处理函数且不比较
 类型,于是一侧有 `__lt` 时 `A < {}`、甚至 `A < 1` 都返回处理函数的结果,而 lua5.1 报
 `attempt to compare two table values` / `attempt to compare table with number`。
 
