@@ -207,19 +207,13 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 				border := st.rawBorder(value.GCRefOf(b))
 				setReg(th, ci, bytecode.A(i), value.NumberValue(float64(border)))
 			default:
-				h := st.metaFieldOfValue(b, "__len")
-				if h == value.Nil {
-					return st.errWithName(ci, "get length of", bytecode.B(i), b)
-				}
-				res, e := st.callMetaHandler(th, h, []value.Value{b, value.Nil}, 1)
-				if e != nil {
+				if e := st.lenByHandler(th, ci, i, b); e != nil {
 					return e
 				}
 				// the handler may re-enter execute → refresh
 				ci = currentCI(th)
 				proto = st.protoOf(ci)
 				code = proto.Code
-				setReg(th, ci, bytecode.A(i), res)
 			}
 
 		case bytecode.CONCAT:
@@ -647,6 +641,26 @@ func arithMetaName(op bytecode.OpCode) string {
 		return "__pow"
 	}
 	return "__add"
+}
+
+// lenByHandler is LEN for an operand that is neither a string nor a table: __len
+// decides, called with the operand and nil (lvm.c passes luaO_nilobject as the
+// second argument), and without one the operand has no length.
+//
+// Kept out of executeLoop: written inline there it makes executeLoop's frame 16
+// bytes larger, and a loop that calls a metamethod handler on every iteration,
+// which re-enters executeLoop each time, measured about 1% slower.
+func (st *State) lenByHandler(th *thread, ci *callInfo, i bytecode.Instruction, b value.Value) *LuaError {
+	h := st.metaFieldOfValue(b, "__len")
+	if h == value.Nil {
+		return st.errWithName(ci, "get length of", bytecode.B(i), b)
+	}
+	res, e := st.callMetaHandler(th, h, []value.Value{b, value.Nil}, 1)
+	if e != nil {
+		return e
+	}
+	setReg(th, currentCI(th), bytecode.A(i), res)
+	return nil
 }
 
 // Comparison helper. Fast path for two numbers / two strings; slow path for the
