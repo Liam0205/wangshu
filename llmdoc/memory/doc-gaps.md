@@ -14,7 +14,7 @@
 
 - **【已完成 2026-11-30，#396】P4（arm64）：`x and y` 在 `x` 为假时结果寄存器没有被赋值** — arm64 的 TESTSET 发射不看 `C`，总在「为真」的分支里赋值；`and` 需要在「为假」的分支里赋值。
   默认阈值下就出现，只影响 arm64。现在与 amd64 一样按 `C` 决定。原有的 `and` / `or` 白盒测试只在 amd64 上构建；新加的差分测试没有架构限制。
-  它与 #406 的修复一起合入：#406 之后字面量 `false` 作 `and` 的左操作数也生成 `C` 为 0 的 TESTSET，见 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) #406 一节的「升层」一条。
+  它与 #406 的修复一起合入：#406 之后字面量 `false` 作 `and` 的左操作数也生成 `C` 为 0 的 TESTSET（字面量的这一条由 P4 控制流图的规则处理，不经过 TESTSET 的发射代码），见 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) #406 一节的「升层」一条。
 
 - **【已完成 2026-11-30，#401、#402、#403】前端有三处把放不进指令字段的值直接写了进去** — 数值 for 的循环体正好 131071 条指令时 `FORLOOP` 的偏移回绕，编译通过、循环体不执行；
   同一条跳转链上两个节点相隔超过 131071 条指令时（同一个循环里的两个 `break`、`and` / `or` 的操作数、很长的 `if` 后面接 `break`），链内的链接回绕，回绕的链接之后被读出来接着用就在 `wangshu.Compile` 里出 Go panic；
@@ -27,7 +27,7 @@
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
 - **【未定，要决定】条件整个就是字面量 `false` 的语句多两条指令，短循环量得到变慢** — #406 的修复之后 `repeat … until false`、`while false do`、`if false then` 与 `luac5.1` 一样先装进寄存器再测试；
-  循环体最短的 `repeat … until false` 在解释器上慢 63%，P4 上慢 7%。见 [#413](https://github.com/Liam0205/wangshu/issues/413)。
+  循环体最短的 `repeat … until false` 在解释器上慢 63%，P4 上慢 7%；循环体多两条加法的同一种循环在 P3 上慢 10%。见 [#413](https://github.com/Liam0205/wangshu/issues/413)。
 
 - **【未定，要决定】很大的表构造式后面紧跟一条补出来的跳转时少一批元素，官方 5.1.5 有同样的缺陷** — 见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 

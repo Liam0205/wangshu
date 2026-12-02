@@ -576,6 +576,16 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 - 与解释器同构(execute.go 257-263 行):`if Truthy(reg(B)) == (C != 0): setReg(A, b) else ci.pc++`,Wasm 侧与之一致。
 - TESTSET 无慢路径,全内联。
 
+#### 3.3.6 布尔字面量的测试 —— 结果在编译时已知
+
+`if false then … end`、`while false do … end`、`false and x`、`true or x` 编译成 `LOADBOOL A B 0` 后面紧跟对同一个寄存器的 TEST(结果要存进另一个寄存器时是 TESTSET)和一条 JMP。
+测试的前一条指令在同一个基本块里、是装同一个寄存器的 LOADBOOL 时(`cfg.go` 的 `literalTestOutcome`),这次测试走哪一侧在编译时就知道:
+
+- 控制流图里这个块只有测试会走的那一个后继。另一侧如果没有别的路径能到,就是不可达的,`SupportsAllOpcodes` 不看它(它只检查可达的块);
+  否则一段用 `if false then … end` 关掉的代码里只要有 P3 不翻译的指令,整个函数都升不了层。
+- 翻译时不发射上面的测试,只发射那一条边;TESTSET 走跳转的一侧时先做 `R(A) := R(B)`。
+- 别处能跳到的测试是一个块的开头,前面的 LOADBOOL 不在它的块里,照 §3.3.4、§3.3.5 翻译。C 不为 0 的 LOADBOOL 跳过下一条指令、使它成为块的开头,同样不适用。
+
 ### 3.4 表 IC opcode(PW5)—— GETTABLE/SETTABLE/GETGLOBAL/SETGLOBAL/SELF
 
 这是 **P3 翻译复杂度峰值**(承 [00-overview](./00-overview.md) §5 人月分解 PW5 = 1-2 人月)。核心机制:**编译期把 IC 快照固化进代码,运行期同表同代次直达槽,失效降级走助手**(实现在「同表同代次」之外还检查下标在表内和节点的键,见 §3.4.2 的实现现状)。本节给翻译形式;IC 失效后的运行期机制(降级语义、是否重编译)在 [06-ic-feedback-consume](./06-ic-feedback-consume.md) 展开。
