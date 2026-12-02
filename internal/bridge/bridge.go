@@ -269,14 +269,14 @@ func (b *Bridge) profileOf(proto *bytecode.Proto) *ProfileData {
 // GrowProfileIndex sizes the ProtoID-indexed ProfileData fast path
 // (issue #94). crescent calls it after LoadProgram with the new total
 // proto count; pids ≥ the previous length get nil slots that
-// profileOfID fills lazily. Never shrinks.
+// profileOfID fills lazily. Never shrinks. It appends, so that a State
+// that loads chunk after chunk copies the index a logarithmic number of
+// times and not once per load.
 func (b *Bridge) GrowProfileIndex(n int) {
 	if n <= len(b.pdByID) {
 		return
 	}
-	grown := make([]*ProfileData, n)
-	copy(grown, b.pdByID)
-	b.pdByID = grown
+	b.pdByID = append(b.pdByID, make([]*ProfileData, n-len(b.pdByID))...)
 }
 
 // profileOfID is profileOf with a ProtoID-indexed slice fast path

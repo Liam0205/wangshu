@@ -161,8 +161,9 @@ type HostState interface {
 	TopAddr() uint32
 
 	// ProtoCacheBaseAddr returns the byte address of the mirror word for the base of the proto-field cache segment
-	// (arena GCRef, P3 PW10 zero-crossing infra-b). The Wasm ④ emitCall guard fast path reads this base + protoID*8
-	// on the fly to fetch the callee Proto's MaxStack/NumParams/IsVararg/NeedsArg, avoiding the Go map.
+	// (arena GCRef, P3 PW10 zero-crossing infra-b). The callee Proto's MaxStack/NumParams/IsVararg/NeedsArg are at
+	// that base + protoID*8, for a CALL fast path that builds the frame in Wasm; the translator does not emit a
+	// read of it at present.
 	ProtoCacheBaseAddr() uint32
 
 	// FastCallHitsAddr returns the byte address of the hit-count word for the ④ emitCall guard fast path (PW10

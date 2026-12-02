@@ -897,12 +897,12 @@ func (st *State) TopAddr() uint32 {
 }
 
 // ProtoCacheBaseAddr returns the byte address of the proto-field-cache segment
-// base mirror word (PW10 zero-cross infra-b). The Wasm (4) emitCall guard fast
-// path reads this base + protoID*8 live to get the callee Proto's
-// MaxStack/NumParams/IsVararg/NeedsArg cache, avoiding a Go map lookup of Proto
-// fields. This mirror word's address is constant during the State's lifetime;
-// the segment itself is relocatable (LoadProgram reallocates) and is read live
-// through this word.
+// base mirror word (PW10 zero-cross infra-b). The cache word of a Proto
+// (MaxStack/NumParams/IsVararg/NeedsArg) is at the base stored there +
+// protoID*8. This mirror word's address is constant during the State's
+// lifetime; the segment itself is relocatable (LoadProgram moves it when it
+// runs out of room) and has to be addressed through this word at every use.
+// The translator does not emit a read of it at present.
 func (st *State) ProtoCacheBaseAddr() uint32 {
 	return uint32(st.protoCacheBaseRef)
 }
