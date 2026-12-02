@@ -2970,16 +2970,19 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
   当成结果，脚本里要让相邻的内存正好放着同一个键，取决于分配的先后和字符串的哈希值，写不出稳定的脚本。SELF 的数组部分模板同样
   只有执行级测试：`obj:method` 的方法名总是字符串，编译器不会生成能命中它的字节码。
 
-## 31. issue #372 / #380 / #381 调用点怎样确认被调用的是谁（2026-11-29）
+## 31. issue #372 / #380 / #381 / #418 / #419 调用点怎样确认被调用的是谁（2026-11-29）
 
-三处都是升层代码在调用点上把一个值认成了另一个函数，都只影响 P4 构建，修改前的 master 上就有，amd64 和 arm64 相同。#372 是本地审查登记的，
-#380、#381 是修 #372 时顺着同一个问题查出来的。
+前四处都是升层代码在调用点上把一个值认成了另一个函数；#419 是 #381 那个模板上的另一件事（尾调用被当成普通调用），放在这里一起记。
+都只影响 P4 构建，修改前的 master 上就有，amd64 和 arm64 相同。#372 是本地审查登记的，
+#380、#381 是修 #372 时顺着同一个问题查出来的，#418、#419 是这一组修复的独立审查发现的。
 
 | issue | 调用点 | 认错的原因 | 修改前的结果 |
 |---|---|---|---|
 | [#372](https://github.com/Liam0205/wangshu/issues/372) | 内联的数学内建函数（`math.sqrt` 等六个） | 调用缓存记的是闭包的值，里面是闭包的地址；闭包被回收之后新闭包可以分配在同一个地址 | 调用新闭包时仍然算 `sqrt` |
 | [#380](https://github.com/Liam0205/wangshu/issues/380) | 普通 `CALL` 的快路径 | 比较闭包里的原型编号；宿主闭包在同一个位置放宿主函数编号，两种编号各自从 0 开始 | 报内部错误，或者跳进被调函数的原生代码、进程崩溃 |
 | [#381](https://github.com/Liam0205/wangshu/issues/381) | 函数体只有一条方法调用的模板（§9.20 的帧建立内联） | 取到方法之后不看它是什么，直接按 Lua 函数建帧 | 宿主函数、带 `__call` 的表报错；数字报内部 panic |
+| [#418](https://github.com/Liam0205/wangshu/issues/418) | 普通 `CALL` 的调用缓存 | 宿主对带 `__call` 的值给不出描述（返回 0），调用成功之后这个 0 被登记成「0 号原型、0 个形参」 | 之后不带实参调用 0 号原型的函数时，形参读到调用方栈上的旧值 |
+| [#419](https://github.com/Liam0205/wangshu/issues/419) | 函数体只有一条「返回方法调用」的模板（`return t:m(...)`） | 编译产物没有带上「这是尾调用」，执行时按普通调用加返回处理 | 返回值正确，调用者的帧留在栈上：`error(msg, 2)` 多出位置，栈回溯和 `debug.getinfo` 多一层 |
 
 ### 31.1 #380：快路径的检查先排除宿主闭包
 
@@ -2993,7 +2996,7 @@ P1 成功、P4 抬 `SETLIST: not a table`。**根因不在 JIT 里**,而在共�
 相撞的条件是宿主函数编号等于调用点预热时那个 Lua 函数的原型编号。标准库的函数占了前面 98 个编号（0 到 97，`wangshu.NewState(Options{})` 之后第一次 `RegisterHostFn` 得到 98），脚本里函数不多时原型编号正好落在这一段里；
 State 池化复用、不断加载新代码块时原型编号一直增长，也会扫过宿主注册的函数。
 
-**耗时。** 每个调用点的生成代码长了 12 个字节，量过的十二段脚本里有六段因此慢 1.6% 到 3.6%（两组的范围分开；下面的表里最多 3.2%，两轮独立审查在递归 150 层上量到 3.4% 到 3.6%）：
+**耗时。** 每个调用点的生成代码长了 12 个字节，先量的十二段脚本里有六段因此慢 1.6% 到 3.6%（两组的范围分开；下面的表里最多 3.2%，两轮独立审查在递归 150 层上量到 3.4% 到 3.6%）：
 递归 150 层的三段，三个参数的二叉递归两段，多带一个参数的 fib。这六段上检查本身没有量到代价（换成同样长度的空指令一样慢）；另外量的四个参数的二叉递归两段慢 0.7% 和 0.9%，其中检查本身占一部分到全部（各自的数在本小节末尾的表里）。另外六段两组的范围重叠：fib(32)，递归 30 层的三种写法，经宿主建帧的调用，§32 的方法调用脚本。
 量法：amd64，`GOMAXPROCS=1`，每个版本构建若干个函数排列不同的 P4 测试程序（`go test -c -ldflags=-randlayout=N`），每个程序里每段脚本在 9 个新建的 State 上各执行一遍取中位数，
 各版本交替；表里是这些程序的最小值 / 中位数 / 最大值，单位 ms。脚本：
@@ -3094,6 +3097,17 @@ return u4(32, 1, 2, 3)
 （独立审查量这一段是 0.7% 和 0.4%，三列互相分开），长度和检查各占一部分。`fib2` 与上面的表相同：修改后慢 2.3%，空指令一列慢 2.2%，两列重叠。
 检查为什么在四个参数的递归上有代价、在一到三个参数的递归上没有，没有查（多读一次闭包头，或者多一个分支占了预测器的一项，都没有验证）。
 
+上面的脚本除了「经宿主建帧的调用」都是递归。再量三段循环里的调用（内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + <调用> + t`，预热 400 次 `K(3)` 之后调 `K(100000)` 20 次；三个版本各 6 个排列）：
+
+| 循环里的调用 | 修改前 | 12 字节空指令、不检查 | 修改后 |
+|---|---|---|---|
+| `math.sin(i)`（普通宿主函数，每次经宿主） | 203.79 / 205.11 / 207.30 | 212.25 / 213.06 / 213.34 | 210.70 / 212.60 / 214.31 |
+| `math.sqrt(i)`（内联的内建函数） | 35.64 / 35.66 / 35.69 | 36.11 / 36.16 / 36.16 | 35.90 / 35.91 / 36.06 |
+| `f(i + 0.5)`（一个参数的 Lua 函数，经段间直接调用） | 43.80 / 43.84 / 43.91 | 43.77 / 43.81 / 43.86 | 43.93 / 43.98 / 44.04 |
+
+第一段修改后高 3.7%、空指令一列高 3.9%，两列重叠，与修改前都分开：代价跟着那 12 字节走。第二段修改后高 0.7%，空指令一列高 1.4%，三列互相分开。
+第三段修改后高 0.3%（范围分开），空指令一列与修改前重叠：这 0.3% 是检查本身的。所以这 12 字节的代价不只落在递归脚本上，循环里调宿主函数的内核同样量得到。
+
 ### 31.2 #372：闭包被回收时，调用点忘掉它
 
 内联内建函数的检查是 `R(A) == IntrinsicCalleeVal`，这个值由类型标签和闭包的 arena 地址组成。arena 不移动对象，但脚本可以把内建函数的引用全部丢掉
@@ -3108,11 +3122,17 @@ return u4(32, 1, 2, 3)
   脚本把 `math.floor` 换成 Lua 函数、旧函数被回收之后，调用点记下新的 Lua 函数；这个函数那时已经有原生代码的话，之后经段间直接调用进入它。已经是 Stuck 的槽位（同一个调用点先后见过两个内建函数）只清掉记下的值，仍然是 Stuck。
   槽位不能置成 Stuck：Stuck 的调用点每次都走通用调用，而换成 Lua 函数是 #372 要支持的场景，回收又可能落在换掉之后、调用点下一次执行之前。量过一段
   （内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + math.floor(i + 0.5) + t`；预热循环 400 圈，每圈调一次 `K(3)` 和一次 `myfloor`，所以 `myfloor` 在换上去之前已经被编译；
-  然后 `math.floor = myfloor`、`collectgarbage()` 两次，再调 `K(100000)` 20 次；amd64，`GOMAXPROCS=1`，每个版本一个程序、9 个新建的 State 取中位数、量两遍）：
-  修改前 45.88、45.83 ms；置成 Stuck 的写法 274.99、273.80 ms，进入升层代码 2000420 次（每次调用都经宿主）；现在 46.00、46.09 ms，进入 421 次，与修改前相同。
-  同一段脚本去掉回收的一行，三个版本都是 45.8 到 46.1 ms。
-  预热循环里不调 `myfloor`（换上去的是一个从没调用过的函数）时三个版本都慢，每次调用都经宿主（进入 2000020 次）：修改前 275.52、275.26 ms，置成 Stuck 的写法 275.48、273.57 ms，现在 257.71、257.28 ms。
-  这不是回收带来的：调用点第一次登记 Lua 被调函数时记下它的原生代码入口，那时它还没有被编译，之后不再补，master 上任何调用点都是这样，登记在 [#416](https://github.com/Liam0205/wangshu/issues/416)。
+  然后 `math.floor = myfloor`、`collectgarbage()` 两次，再调 `K(100000)` 20 次；amd64，`GOMAXPROCS=1`，三个版本各 6 个函数排列，量法同 §31.1，下面是最小值 / 中位数 / 最大值，单位 ms）：
+
+  | 脚本 | 修改前 | 置成 Stuck 的写法 | 现在 |
+  |---|---|---|---|
+  | 上面这一段 | 45.80 / 45.84 / 45.91，进入升层代码 421 次 | 273.15 / 274.60 / 279.11，进入 2000420 次（每次调用都经宿主） | 45.94 / 45.99 / 46.01，进入 421 次 |
+  | 去掉回收的一行 | 45.75 / 45.81 / 45.86 | 45.91 / 45.96 / 46.05 | 45.94 / 46.00 / 46.02 |
+  | 预热循环里不调 `myfloor`（换上去的是一个从没调用过的函数） | 258.92 / 259.69 / 261.10，进入 2000020 次 | 273.40 / 274.94 / 279.71，进入 2000020 次 | 256.37 / 257.33 / 260.33，进入 2000020 次 |
+
+  前两行现在与修改前进入升层代码的次数相同，耗时高 0.3% 到 0.4%（范围分开），是 §31.1 那 12 字节带来的：第二行里置成 Stuck 的写法没有走到回收，也高 0.3%。
+  第三行三个版本每次调用都经宿主，现在与修改前的范围重叠，置成 Stuck 的写法高 6%。这一行慢不是回收带来的：调用点第一次登记 Lua 被调函数时记下它的原生代码入口，
+  那时它还没有被编译，之后不再补，master 上任何调用点都是这样，登记在 [#416](https://github.com/Liam0205/wangshu/issues/416)。
 - 回调发生在清扫过程中，这时没有原生代码在执行（回收只在安全点发起），新对象也还不可能分配到这个地址。
 
 带内建函数标记的宿主函数只有六个，每个通常只有一个闭包，被回收是少见的事；回调里的遍历只在这时发生，正常的回收不经过它
@@ -3122,6 +3142,18 @@ return u4(32, 1, 2, 3)
 调用的结果写回 `R(A)` 把它盖掉，宿主调用结束时的安全点回收把闭包释放，这之后才登记，记下的就是一个已经释放的地址，而释放时调用缓存里还没有它，
 通知也就落空了。所以内建函数的登记挪到调用之前（`dispatchHelper` 的 `HelperCall` 一支），其余被调函数仍然在调用之后登记。
 调用出错时多登记了一次没有关系：快路径自己检查实参。
+
+排在调用之前的登记有代价，所以登记之前先问槽位（`CallIC.SettledForIntrinsic`）：槽位已经记着同一个闭包、同一种内建函数，或者已经是 Stuck，这次登记不会改变它，就不做。
+不内联的内建函数调用每一次都经过这里：实参三个以上的 `math.max` / `math.min`（升层代码只内联一个和两个实参的写法）、已经 Stuck 的调用点。量过两段
+（循环体与上面相同，调用换成 `math.max(i, 3, 7)`；或者预热之后 `math.sqrt = math.abs`、不回收，调用点成为 Stuck；各 6 个函数排列，ms）：
+
+| 脚本 | 修改前 | 每次调用之前都登记 | 现在 |
+|---|---|---|---|
+| `math.max(i, 3, 7)` 每圈一次 | 180.51 / 182.46 / 184.04 | 191.94 / 192.38 / 196.29 | 174.55 / 175.80 / 177.18 |
+| Stuck 的调用点上每圈调一次 `math.abs` | 164.58 / 165.93 / 166.74 | 178.90 / 179.48 / 183.08 | 162.72 / 163.28 / 164.37 |
+
+每次都登记时比修改前高 5.4% 和 8.2%，折合每次调用 5 到 7 纳秒，范围分开；现在比修改前低 3.6% 和 1.6%（这一次范围分开；另一次同样各 6 个排列的测量里中位数低 2.3% 和 1.5%，范围重叠；修改前这两种调用点在每次调用之后登记，现在不登记）。
+同一次测量里内联的 `math.sqrt` 和普通宿主函数 `math.sin` 两段，「每次都登记」和「现在」的范围重叠，这项改动碰不到它们。为什么排在调用之前的登记比排在调用之后的贵没有查。
 
 **没有选的做法。** 让调用缓存里记下的闭包不被回收（把它们列为根）也能解决，代价是内建函数的闭包一旦被某个调用点见过就再也回收不掉，
 而且根要随编译产物的生命周期维护；在检查通过之后再比较闭包里的宿主函数编号不行，编号在闭包被回收之后也会重用。
@@ -3140,7 +3172,29 @@ return u4(32, 1, 2, 3)
 （第一次调用就编译了，那时内联缓存是空的；实测进入升层代码几百次、走模板 0 次）；先在解释器里执行过、再打开强制升层才走（实测之后 5 次调用里 4 次）。
 实参多到函数够长（实测 6 个常量实参）时默认阈值下就走。
 
-### 31.4 测试
+### 31.4 #418：宿主给不出描述的被调用者不登记
+
+调用点每次经宿主成功调用之后，把 `ObserveCallCallee` 在调用之前取到的描述登记进调用缓存。描述是打包的一个字：原型编号、形参个数、MaxStack、标志位。
+被调用的值不是函数时描述是 0，原来的想法是这种调用反正会报错、走不到登记；但带 `__call` 的值调用成功。`populateCallIC` 把 0 拆开登记，槽位成了
+「0 号原型、0 个形参、MaxStack 0、没有标志」。之后被调函数换成 0 号原型的函数（这个 State 上第一个加载的代码块里第一个写完的函数）、实参个数是 0 时，
+调用点的检查（原型编号相同，实参个数等于登记的形参个数）通过，经段间直接调用进入它；这条路径认为实参已经够数，不补 nil，形参读到的是调用方留在栈上的值。
+
+现在 `populateCallIC` 收到 0 就不登记。0 不会是一个真的 Lua 函数的描述：编译器保证 MaxStack 至少是 2。原型编号在闭包里取不到对应原型时描述也是 0，同样不登记。
+
+issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核被编译之后先见到带 `__call` 的表，再见到 0 号原型的函数）在 master 的 P4 默认阈值下返回 `15 3 10`，
+解释器和 `lua5.1` 返回 `15 0 0`；从头强制升层时调用点先见到的是 `os.clock`，槽位已经是 Stuck，不出错。
+
+### 31.5 #419：模板里的尾调用
+
+`function RT(t) return t:m(...) end` 由「SELF 加 CALL / TAILCALL」的专用模板编译（`compileSpecSelfCall`）。原生代码只做取方法和放实参，调用本身由执行一侧的 `runSpecSelfCall` 交给宿主：
+是尾调用就调 `host.TailCall`，否则调 `host.CallBaseline` 再 `DoReturn`，按编译产物里的 `isTailCall` 选。`compileSpecSelfCall` 建编译产物时漏了这个字段，
+尾调用的写法于是走了普通调用。不走专用模板的通用 SELF 模板是带着这个字段的。现在带上。
+
+返回值本来就对（普通调用要全部返回值，`DoReturn` 原样返回），不同的是调用栈：`RT` 的帧还在。issue 里的脚本在 master 的 P4 默认阈值下，方法里 `error("E", 2)` 的消息是 `[string "run"]:4: E`
+（官方和解释器是 `E`：上一层是尾调用，没有位置），`debug.getinfo` 看到的上两层是 `Lua:4 Lua:5`（官方是 `tail:-1 Lua:5`）。从头强制升层时 `RT` 没有类型反馈，不走这个模板，结果相同。
+帧建立内联（§9.20）只对不是尾调用的写法打开，这次改动碰不到它。
+
+### 31.6 测试
 
 - `internal/gibbous/jit/peroptranslator`：`TestClosureHostHeaderBit`；`TestCallIC_ForgetIntrinsicCallee`（记着这个闭包的槽位、之后见到 Lua 函数、之后见到内建函数、已经 Stuck 的、记着别的闭包的、空的、记着 Lua 函数的）；
   `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`（预热、丢掉、回收、在原地址上分配 Lua 闭包，再调用；断言地址确实被重用、内联的 `sqrt` 没有再执行）；
@@ -3156,6 +3210,13 @@ return u4(32, 1, 2, 3)
 - `test/difftest`（P3、P4 都构建）：`TestTiered_CallSiteGetsAHostFunction` 两种调用点各配一组标准库函数，脚本前面垫 0 到 110 个空函数，
   每个垫数下比较强制升层和解释器；`TestTiered_MethodCalleeKinds` 十五种「方法先是什么、后来换成什么」，五种调用者（不带实参、六个常量实参、寄存器实参、
   要两个返回值、返回方法的一个返回值），按四种升层方式执行并与 `lua5.1` 比较。
+- #418：`internal/gibbous/jit/peroptranslator` 的 `TestPJ10_CallSite_CallableValueIsNotRecordedAsAFunction`（内核在解释器里用宿主函数预热，被编译的那一次调用不执行循环体，
+  所以编译出来的调用点先见到带 `__call` 的表；再换成 0 号原型的函数，断言结果、调用点的两条快路径都没有命中；强制升层和按热度升层各一遍）
+  和 `test/difftest` 的 `TestTiered_CallSiteSeesACallableValueFirst`（issue 的脚本，解释器、默认阈值、强制升层三种方式，P3、P4 都构建）。
+- 登记之前先问槽位（§31.2「登记的时机」）：`TestCallIC_SettledForIntrinsic`（八种槽位状态，断言回答，并断言回答「不用登记」时登记确实不改变槽位）和
+  `TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（三个实参的 `math.max`、Stuck 的调用点两种内核，1000 圈里每圈经宿主一次，断言登记的次数是 0）。
+- #419：`internal/gibbous/jit/peroptranslator` 的 `TestPJ5_SelfTailCall_LeavesNoFrame`（先在解释器里预热再强制升层，方法里看上两层的 `debug.getinfo`、用 `error("E", 2)` 报错；
+  断言有函数经专用模板编译、进入过升层代码）和 `test/difftest` 的 `TestTiered_MethodTailCallLeavesNoFrame`（同一个内核按四种升层方式执行并与 `lua5.1` 比较，P3、P4 都构建）。
 - linux/arm64 上用 `qemu-aarch64` 执行过上面全部测试（P4 构建）。
 
 把改动的文件换回修改前的内容（`go test -overlay`）之后的结果，amd64 上量的。linux/arm64（模拟器）上重做了其中三处：`TestP4_CallSiteWarmed…` 同样失败，
@@ -3172,6 +3233,10 @@ return u4(32, 1, 2, 3)
 | `TestTiered_CallSiteGetsAHostFunction` 直接调用的六段 | 每段单独执行都使测试进程崩溃 |
 | `TestTiered_MethodCalleeKinds` | 十五段里十三段失败；通过的两段是换成另一个 Lua 函数（定参和变参） |
 | `TestInlineFrameCalleeThatIsNotALuaFunction` | 逐段单独执行：八段里通过的只有换成另一个 Lua 函数的一段；数字那一段是内部 panic（整个测试一起执行时进程在这一段结束，后面三段不执行） |
+| `TestPJ10_CallSite_CallableValueIsNotRecordedAsAFunction` | 两种升层方式都失败：返回 `3 10`，调用点经段间直接调用进入那个函数 13 次 |
+| `TestTiered_CallSiteSeesACallableValueFirst` | 默认阈值一段失败：返回 `15 3 10`；强制升层一段通过 |
+| `TestPJ5_SelfTailCall_LeavesNoFrame` | 失败：上两层是 `Lua:16 Lua:17`，应为 `tail:-1 Lua:17`；报错消息多出 `…:16:` |
+| `TestTiered_MethodTailCallLeavesNoFrame` | 「先解释再强制升层」和「按热度升层」两种方式与解释器不同（同样两处） |
 
 **变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./internal/gc/ ./test/difftest/ ./test/regression/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
 
@@ -3195,6 +3260,12 @@ return u4(32, 1, 2, 3)
 | 通用调用成功之后不把帧深度加回去 | 前两个 |
 | 通用调用少传一个实参 | 前两个（白盒测试报宿主函数收到的实参个数不对） |
 | 通用调用要全部返回值，不按调用点要的个数 | `TestTiered_MethodCalleeKinds`（带 `__call` 的表两段、不返回值的宿主函数一段） |
+| `populateCallIC` 收到 0 也登记 | `TestPJ10_CallSite_CallableValueIsNotRecordedAsAFunction`、`TestTiered_CallSiteSeesACallableValueFirst`（默认阈值一段） |
+| `SettledForIntrinsic` 总是回答「要登记」 | `TestCallIC_SettledForIntrinsic`（三段）、`TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（四段） |
+| `SettledForIntrinsic` 总是回答「不用登记」 | `TestCallIC_SettledForIntrinsic`（五段），以及要求内联路径确实执行过的六个端到端测试（`…CollectedCalleeAddressReused`、`…SiteTakesTheLuaFunctionThatReplacedIt`、`…CalleeCollectedWhileTheTierIsOff`、`…DispatchDrop`、`…DirectSpellingPromotes`、`…HitPath`：调用点从不登记，内联路径走不到） |
+| `SettledForIntrinsic` 对 Stuck 的槽位回答「要登记」 | `TestCallIC_SettledForIntrinsic`（两段）、`TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（Stuck 的两段） |
+| `SettledForIntrinsic` 不比较记下的闭包 | `TestCallIC_SettledForIntrinsic`（记着另一个闭包的一段） |
+| `SettledForIntrinsic` 不比较内建函数的种类 | `TestCallIC_SettledForIntrinsic`（同一个闭包、另一种的一段） |
 | 进来时不把升层代码加的那层帧深度减回去 | 29 个：`TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`，§32 的 `TestInlineFrameWritesInsideTheCallInfoSegment`、`TestTiered_MethodCallAtTheEndOfTheCallInfoSegment`，加上 `TestPJ5_FrameInline_E2E_*`（5 个）和 `TestPJ5_SelfCall_E2E_SpecTemplate_*`（20 个）里原有的 25 个 |
 
 「只清记下的值」「不清记下的值」「不清种类」三行只有单元测试失败，端到端测试照常通过：标志位清掉之后没有代码读另外两个字段；
@@ -3226,7 +3297,7 @@ return u4(32, 1, 2, 3)
   - 把 `frame.go` 换回修改前的内容（`go test -overlay`）：白盒测试在 `DEEP(61)` 失败（`the segment wrote frame 64 of a CallInfo segment with 64 frames`）；
     差分测试在 33 层及以上的每个层数失败（28 到 32 层通过）。linux/arm64（`qemu-aarch64`）上两个测试在修改后通过、换回之后以同样的信息失败；`internal/crescent` 整包在 arm64 的 P4 构建下通过。
   - 公开 API 上用 issue 的脚本另外试过：amd64 上递归 31 到 5000 层、arm64 上 32、33、64、128、1000 层，都返回 `0 3`。
-- **变异**（P4 构建，包的清单与 §31.4 的变异表相同，每行改一处，经 `go test -overlay` 施加）：
+- **变异**（P4 构建，包的清单与 §31.6 的变异表相同，每行改一处，经 `go test -overlay` 施加）：
 
   | 改法 | 失败的测试 |
   |---|---|
