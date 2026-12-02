@@ -46,8 +46,9 @@ var CallInlineFastHitCount atomic.Int64
 // populate path in the exit-reason CALL dispatcher (issue #50
 // Spike 1 probe).
 //
-// CallICPopulateCount: every populateCallIC invocation with a matching
-// pc → CallSitePCs slot.
+// CallICPopulateCount: every observation populateCallIC hands to the
+// slot of its CALL site. It leaves out a callee the host could not
+// describe, which is dropped first.
 // CallICWarmedCount: subset that transitioned an empty slot to
 // populated (first-time observation with a non-zero, non-host protoID).
 //
@@ -413,6 +414,13 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 		}
 	}
 	if idx < 0 {
+		return
+	}
+	// A zero observation is a callee the host could not describe: a value
+	// that is called through __call, or a closure of an unknown proto. It is
+	// not the Lua function of proto 0, whose observation carries a MaxStack
+	// of at least 2, and the slot stays as it is.
+	if observed == 0 {
 		return
 	}
 	CallICPopulateCount.Add(1)
