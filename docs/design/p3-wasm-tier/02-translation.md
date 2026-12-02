@@ -531,7 +531,7 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 - EQ 的双 number 必须用 `f64.eq` 而非 `i64.eq`:NaN-box 把 canonical NaN 编成固定 bit pattern,`i64.eq` 会判 `NaN == NaN` 为 true(bit 相等),但 IEEE 语义 `NaN ≠ NaN`;且 `+0` 与 `-0` 的 bit pattern 不同但 `+0 == -0`。`f64.eq` 正确处理两者。这是 execute.go 592-598 行 `rawEqual` 的「数字先走浮点比较」注释的 Wasm 对应。
 - 非双 number 时,`i64.eq`(raw bit 相等)处理同 GCRef / 同 bool / 同 nil(因为这些 NaN-box u64 相等当且仅当语义相等),raw 不等再走 `__eq` 助手(两张表或两个 userdata 才查;处理器怎么取、不要求是函数,见 [P1 07 §9.1](../p1-interpreter/07-metatables-metamethods.md))。
 - EQ 不带 IC(02 §1.2 注 1),所以无 numHits 记录。
-- 与解释器同构(execute.go 212-249 行 EQ 分支 + doCompare 511-528 行):双 number → f64.eq;否则 rawEqual + __eq 助手。**注意**:execute.go 的 EQ 也走 doCompare(212 行的 case 含 EQ),但快路径只对 LT/LE 内联;P3 把 EQ 的双 number 也内联(因为 f64.eq 是单指令),这不改变语义只是更紧凑——同构仍成立(双 number 的 f64.eq 结果与 doCompare 的 rawEqual 对双 number 走 `AsNumber(a)==AsNumber(b)` 完全一致)。
+- 与解释器同构:双 number → f64.eq;否则 bits 相等即相等,不等再走 `__eq` 助手。解释器主循环(execute.go 的 `case bytecode.EQ, bytecode.LT, bytecode.LE`)对 EQ 也是这个次序:双 number 按浮点比较,其余先比 bits,只有两张表或两个 userdata 且不是同一个对象时才调 `eqByHandler`;P3 的 `Eq` 助手经 `doCompare` 的 EQ 一支走到同一个 `eqByHandler`。双 number 的 f64.eq 结果与 `rawEqual` 对双 number 走 `AsNumber(a)==AsNumber(b)` 完全一致。
 
 #### 3.3.4 TEST A C —— `if Truthy(R(A)) ≠ bool(C) then pc++`
 
