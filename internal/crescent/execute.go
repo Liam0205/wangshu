@@ -647,9 +647,9 @@ func arithMetaName(op bytecode.OpCode) string {
 // decides, called with the operand and nil (lvm.c passes luaO_nilobject as the
 // second argument), and without one the operand has no length.
 //
-// Kept out of executeLoop: written inline there it makes executeLoop's frame 16
-// bytes larger, and a loop that calls a metamethod handler on every iteration,
-// which re-enters executeLoop each time, measured about 1% slower.
+// Kept out of executeLoop: with this written inline there, a loop that calls a
+// metamethod handler on every iteration, which re-enters executeLoop each time,
+// measured about 1% slower.
 func (st *State) lenByHandler(th *thread, ci *callInfo, i bytecode.Instruction, b value.Value) *LuaError {
 	h := st.metaFieldOfValue(b, "__len")
 	if h == value.Nil {
