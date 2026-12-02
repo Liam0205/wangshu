@@ -1417,6 +1417,48 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 
 过程记录见 [#363 复盘](../../../llmdoc/memory/reflections/2026-11-28-issue363-preallocate-in-place.md)。
 
+## 2026-12-02：同一个 State 上反复加载代码块时 arena 按加载次数的平方增长（#420）
+
+- **现象**：同一个 `State` 上反复 `loadstring`（或者宿主反复 `Compile` 加 `Run`），arena 的容量按加载次数的平方增长。`for i = 1, 30000 do loadstring("return 0") end`
+  在 23000 次和 23200 次之间碰到 arena 的 2 GiB 上限，报 `internal VM panic: arena: cannot grow to 2147487464 bytes`，`pcall` 接不住，这个 `State` 之后不能再用；官方 5.1.5 正常结束，占用一直是 29 KB。
+  出错之前 `collectgarbage("count")` 看不出来（16000 次之后是 387 KB），进程向系统要的内存已经是 2.2 GB。量的是默认构建；出问题的代码三种构建共用（下面变异表的第一行在三种构建上都使 24000 次加载的测试失败）。[#420](https://github.com/Liam0205/wangshu/issues/420)，
+  是审查 #400 一组修复时独立审查者的探测脚本碰到的。
+- **原因**：每个 `State` 在 arena 里有一段原型字段缓存（每个原型一个字，放 `MaxStack`、参数个数和两个可变参数标志；PW10 时为在 Wasm 里建帧的调用快路径准备的，翻译器现在没有读它的代码）。
+  `LoadProgram` 每次都把这一段释放、再按现在的原型个数重新分配。新的一段总比刚释放的那一段大一个字，释放的那一段放不下它，只能从 arena 的末尾再要；从量到的增长看，释放掉的各段后来也没有被别的分配用上。
+  加载 n 次一共要了约 4n² 字节：按这个算式 8000 次是 256 MB，23170 次是 2 GiB，与出错的位置相符。
+  另有一处同样按次数增长的代价在时间上：bridge 里按原型编号索引的 profile 下标表（`GrowProfileIndex`）每次加载都新建一个数组、把旧的复制过去。
+- **修法**：缓存段的容量按 2 的幂走（`extendProtoCache`，从 16 个字起）。段里还有位置时，`LoadProgram` 只写新加的原型的字；满了才换一段容量翻倍的，把全部的字重写一遍，并更新放段基址的那个字。
+  这样各段合计不超过最后一段的两倍。`GrowProfileIndex` 改成用 `append` 扩。缓存段没有读它的代码这件事没有动：要不要把它整个去掉需要决定，登记在 [#421](https://github.com/Liam0205/wangshu/issues/421)。
+- **量到的结果**（默认构建，`loadstring("return 0")`，每个版本量三遍）：
+
+  | 加载次数 | master | 修改后 |
+  |---|---|---|
+  | 8000 | 0.41 到 0.43 秒 | 0.01 秒 |
+  | 16000 | 2.14 到 2.22 秒 | 0.02 秒 |
+  | 23000 | 4.06 到 4.18 秒，进程向系统要的内存 4.3 GB | 0.03 到 0.04 秒，30 MB |
+  | 60000 | 到不了 | 0.08 到 0.09 秒，65 MB |
+
+  只改缓存段、下标表仍然每次复制时，60000 次是 2.23 秒。修改后 `collectgarbage("count")` 仍然随加载次数增长（60000 次之后 1462 KB，官方 30 KB）：
+  加载过的原型和它们的常量不回收，是 [#359](https://github.com/Liam0205/wangshu/issues/359) 的范围。量的只有这一种代码块（每次加载一个原型）。
+- **验证**：
+  - `internal/crescent` 的 `TestProtoCache_WordsFollowTheProtosAcrossLoads`：一个有五个原型的代码块（不带参数、三个参数、两种可变参数）加载 120 次，每次之后经放基址的那个字把全部缓存字读出来与原型核对；
+    段一共换 7 次。`TestProtoCache_ArenaStaysProportionalToTheLoads`：加载 6000 次，arena 的容量增长不超过 8 MB（每次按确切个数重新分配时用掉 144 MB，容量增长 256 MB）。
+  - `internal/bridge` 的 `TestGrowProfileIndex_OneAtATime`：下标表一格一格长到 20000 格，已经缓存的格子还在、新的格子是空的、整个数组被复制的次数不超过 100。
+  - `test/regression` 的 `TestIssue420_ManyLoadsOnOneState`（每种构建）：`loadstring` 24000 次并逐个调用，结果正确，之后同一个 `State` 还能加载和执行。
+- **变异**（三种构建，跑上面四个测试）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | 每次按确切个数重新分配 | `TestProtoCache_` 两个（容量不是 2 的幂；6000 次加载使 arena 增长超过 8 MB），`TestIssue420_ManyLoadsOnOneState`（约 4 秒后报 arena 不能再增长） |
+  | 容量每次加 64 个字 | `TestProtoCache_` 两个（容量不是 2 的幂） |
+  | 容量取当前个数的两倍 | `TestProtoCache_` 两个（容量不是 2 的幂；这种改法的总量同样与加载次数成正比，测试拦下它靠的只是「容量是 2 的幂」这条约定） |
+  | 段里还有位置时不写新加的字 | `TestProtoCache_` 两个 |
+  | 换段时不更新放基址的字 | `TestProtoCache_` 两个 |
+  | 换段时不重写原有的字 | `TestProtoCache_` 两个 |
+  | 换段时不释放旧的一段 | 没有测试失败：多占的是各段之和，不超过最后一段的大小，量不出来 |
+  | 下标表每次新建并复制 | `TestGrowProfileIndex_OneAtATime`（复制 19999 次） |
+  | 下标表扩的时候丢掉已缓存的格子 | `TestGrowProfileIndex_OneAtATime` |
+
 ## 相关
 
 [00-overview](./00-overview.md) · [../engineering](../engineering.md) ·
