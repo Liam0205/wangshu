@@ -42,6 +42,22 @@ func (c *Compiler) emitCompareTerm(em *emitter, proto *bytecode.Proto, cfg *cfg,
 		return err
 	}
 
+	if known, taken := literalTestOutcome(proto.Code, cfg.blocks[bb].startPC, lastPC); known {
+		// The register holds the literal the LOADBOOL before the test put
+		// there: no test is emitted, only the edge the CFG kept, and the
+		// store of a TESTSET that takes its jump.
+		if !taken {
+			return c.emitEdge(em, cfg, plan, *stack, bb, succSkip)
+		}
+		if op == bytecode.TESTSET {
+			em.localGet(localBase)
+			em.localGet(localBase)
+			em.i64Load(8 * uint32(bytecode.B(ins)))
+			em.i64Store(8 * uint32(a))
+		}
+		return c.emitEdge(em, cfg, plan, *stack, bb, succExec)
+	}
+
 	if op == bytecode.TESTSET {
 		return c.emitTestSetTerm(em, cfg, ins, plan, stack, bb, succExec, succSkip)
 	}
