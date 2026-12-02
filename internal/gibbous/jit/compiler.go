@@ -5449,6 +5449,7 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		callArg7IsK:     info.callArg7IsK,
 		callArg7K:       info.callArg7K,
 		callArg7RegSrc:  info.callArg7RegSrc,
+		isTailCall:      info.isTailCall,
 		isSelfCall:      info.isSelfCall,
 		selfCallA:       info.selfCallA,
 		selfMethodRK:    info.selfMethodRK,
