@@ -1310,7 +1310,7 @@ timeout 只覆盖被点名的那一条。
 | 25 | **weak table / ephemeron 语义** | 07 §1081 | 弱键表的值无条件标活,与官方 5.1 相同(5.1 没有 ephemeron),不需要豁免 | 07 §13.5 列了核对过的写法(§4.1 cleartable 归本质未定义) |
 | 26 | **ColInt64 超界报错**(`\|v\| > 2^53` 抛错,望舒扩展) | 11 §3.3.2(经评审定稿) | **登记为望舒扩展行为**:官方/gopher 无 arena ABI 故无对应;错误措辞 `int64 column value out of exact range` 由本表锁定,差分豁免(arena 路径不参与三方差分) | 宁可报错也不给错误结果(原则 2 精神):静默丢精度对 ID 类数据 = 静默给出错误结果且差分测不出 |
 
-**定稿统计**:本表定稿 **26 条**口径问题(25 条来自各文档「待 12 定」标注 + 1 条评审新增),覆盖 01/02/03/04/05/06/07/08/09/10/11 全部 P1 文档。其中**严格逐字节**类 11 条(pairs严格部分/format/pattern/sort/措辞/位置/coercion/库存在性/折叠/fmod/finalizer)、**豁免/部分豁免**类 7 条(地址/random/GC数值/date/ephemeron/libc文本/gopher偏差)、**口径锁定 + 机制定稿**类 7 条(pairs混合/GC透明性+压力fuzz/dispatch A-B/寄存器同构/mono IC/step0/ASCII)。
+**定稿统计**:本表定稿 **26 条**口径问题(25 条来自各文档「待 12 定」标注 + 1 条评审新增),覆盖 01/02/03/04/05/06/07/08/09/10/11 全部 P1 文档。其中**严格逐字节**类 12 条(pairs严格部分/format/pattern/sort/措辞/位置/coercion/库存在性/折叠/fmod/finalizer/弱键表的值)、**豁免/部分豁免**类 6 条(地址/random/GC数值/date/libc文本/gopher偏差)、**口径锁定 + 机制定稿**类 7 条(pairs混合/GC透明性+压力fuzz/dispatch A-B/寄存器同构/mono IC/step0/ASCII)。
 
 ---
 
