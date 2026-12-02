@@ -366,15 +366,19 @@ type State struct {
 	topRef arena.GCRef
 
 	// protoCacheRef is the proto-field cache segment (PW10 zero-cross infra-b).
-	// Length = len(st.protos) words, one word per proto, layout: [15:0]MaxStack |
-	// [23:16]NumParams | [24]IsVararg | [25]NeedsArg | [63:26]reserved. ④ emitCall
-	// guard fast path reads this to avoid a Go map lookup of Proto fields.
-	// (Re)allocated + all cache words written at LoadProgram; never changed at
-	// runtime (proto fields are fixed at compile time). The segment can be
-	// relocated → the base is mirrored to Wasm for on-the-fly reads via protoCacheBaseRef.
+	// One word per proto, layout: [15:0]MaxStack | [23:16]NumParams | [24]IsVararg |
+	// [25]NeedsArg | [63:26]reserved. It is there for a CALL fast path in Wasm
+	// that builds the callee's frame without asking Go for the Proto's fields;
+	// the translator does not emit a read of it at present. LoadProgram writes
+	// the words of the protos it adds; a word never changes afterwards (proto
+	// fields are fixed at compile time). The segment has room for protoCacheCap
+	// words, of which the first protoCacheLen (= len(st.protos)) are written, and
+	// moves when it runs out of room, so a reader goes through the base mirrored
+	// in protoCacheBaseRef.
 	protoCacheRef     arena.GCRef
 	protoCacheBaseRef arena.GCRef
-	protoCacheLen     uint32 // current word count of the protoCacheRef segment (for freeing the old one)
+	protoCacheLen     uint32
+	protoCacheCap     uint32
 
 	// fastCallHitsRef is the mirror word of the ④ emitCall guard fast-path hit
 	// count (for PW10 zero-cross ④ verification). i64 ++ inside Wasm (single-thread
@@ -513,8 +517,8 @@ func NewWithOptions(arenaOpts arena.Options) *State {
 	st.topRef = a.AllocWords(1)
 	a.SetWordAt(st.topRef, 0)
 	// proto cache base mirror word (PW10 zero-cross infra-b): the byte base of the
-	// protoCacheRef segment, updated after LoadProgram (re)allocates the segment.
-	// The Wasm ④ emitCall guard fast path reads this base + protoID*8 on the fly to fetch the cache word.
+	// protoCacheRef segment, updated when LoadProgram moves the segment. A cache
+	// word is at this base + protoID*8.
 	st.protoCacheBaseRef = a.AllocWords(1)
 	a.SetWordAt(st.protoCacheBaseRef, 0)
 	// fast-call hits counter word (PW10 zero-cross ④ verification): ++ inside Wasm
@@ -1202,7 +1206,7 @@ func (st *State) LoadProgram(mainID uint32, protos []*bytecode.Proto) arena.GCRe
 	}
 	cl := st.allocLuaClosure(base+mainID, 0)
 	st.loadedCls = append(st.loadedCls, cl)
-	st.rebuildProtoCache()
+	st.extendProtoCache()
 	// Size the bridge's ProtoID-indexed ProfileData fast path (issue #94)
 	// to the new proto count, so the OnEnterID/OnBackEdgeID hot hooks run
 	// a slice index instead of a map lookup.
@@ -1210,11 +1214,17 @@ func (st *State) LoadProgram(mainID uint32, protos []*bytecode.Proto) arena.GCRe
 	return cl
 }
 
-// rebuildProtoCache (re)allocates the protoCacheRef segment and fills in the
-// field cache of all protos (PW10 zero-cross infra-b). On a repeated LoadProgram
-// the old segment is Free'd + the new segment is fully rewritten, and the
-// protoCacheBaseRef mirror word is updated in sync (the segment can be relocated,
-// and Wasm ④ reads the base + protoID*8 on the fly to address).
+// protoCacheMinCap is the room, in words, of the first proto cache segment.
+const protoCacheMinCap = 16
+
+// extendProtoCache writes the field cache words of the protos LoadProgram just
+// added (PW10 zero-cross infra-b). The words of the earlier protos stay where
+// they are while the segment has room. When it has none, a segment of twice the
+// room takes its place, every word is written again and the protoCacheBaseRef
+// mirror word follows. Doubling keeps the arena a State uses for these segments
+// proportional to the number of protos: a segment sized to the exact count is
+// replaced on every LoadProgram by one that is a word longer, which no freed
+// segment can hold, and loading n chunks takes about 4*n*n bytes (issue #420).
 //
 // Word layout (one u64 word per proto):
 //
@@ -1224,24 +1234,26 @@ func (st *State) LoadProgram(mainID uint32, protos []*bytecode.Proto) arena.GCRe
 //	[25]    NeedsArg
 //	[63:26] reserved
 //
-// Not called during Wasm execution (LoadProgram is a top-level API boundary), so
-// Free'ing the old segment + writing the new base is safe.
-func (st *State) rebuildProtoCache() {
+// The segment may move while compiled code is on the stack (loadstring called
+// from a compiled function gets here): a reader has to take the base from the
+// mirror word at every use.
+func (st *State) extendProtoCache() {
 	a := st.arena
-	if st.protoCacheRef != 0 {
-		a.Free(st.protoCacheRef, st.protoCacheLen*8)
-		st.protoCacheRef = 0
-		st.protoCacheLen = 0
-	}
 	n := uint32(len(st.protos))
-	if n == 0 {
-		a.SetWordAt(st.protoCacheBaseRef, 0)
-		return
+	if n > st.protoCacheCap {
+		if st.protoCacheRef != 0 {
+			a.Free(st.protoCacheRef, st.protoCacheCap*8)
+		}
+		newCap := max(st.protoCacheCap*2, protoCacheMinCap)
+		for newCap < n {
+			newCap *= 2
+		}
+		st.protoCacheRef = a.AllocWords(newCap)
+		st.protoCacheCap = newCap
+		st.protoCacheLen = 0
+		a.SetWordAt(st.protoCacheBaseRef, uint64(uint32(st.protoCacheRef)))
 	}
-	st.protoCacheRef = a.AllocWords(n)
-	st.protoCacheLen = n
-	a.SetWordAt(st.protoCacheBaseRef, uint64(uint32(st.protoCacheRef)))
-	for pid := uint32(0); pid < n; pid++ {
+	for pid := st.protoCacheLen; pid < n; pid++ {
 		p := st.protos[pid]
 		w := uint64(p.MaxStack) | uint64(p.NumParams)<<16
 		if p.IsVararg {
@@ -1253,6 +1265,7 @@ func (st *State) rebuildProtoCache() {
 		ref := arena.GCRef(uint32(st.protoCacheRef) + pid*8)
 		a.SetWordAt(ref, w)
 	}
+	st.protoCacheLen = n
 }
 
 // Call executes a Lua closure with the given args, returning all results.
