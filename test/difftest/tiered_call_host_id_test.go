@@ -98,3 +98,77 @@ func TestTiered_CallSiteGetsAHostFunction(t *testing.T) {
 		}
 	}
 }
+
+// callableThenFunction hands a call site a table with __call first, and the function it then
+// calls without arguments second. The host has no description of the table for the site's
+// cache, and the site must not take that for a description of the function: first is the
+// first function of the chunk, proto 0 of a new State, the number an empty description
+// reads as (issue #418). The kernel is warmed up on a host function, so that the site is
+// compiled before it sees either.
+const callableThenFunction = `
+local function first(a, b) if a then return 1 end return 0 end
+local callee = os.clock
+local function kernel(n)
+  local r = 0
+  for i = 1, n do
+    local t = i + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10
+    local u = i + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10
+    do local p, q, w = i, i, i end
+    r = r + callee() + t - u
+  end
+  return r
+end
+for w = 1, 400 do first(false, w) first() end
+for w = 1, 50 do kernel(3) end
+for w = 1, 600 do kernel(0) end
+callee = setmetatable({}, {__call = function() return 5 end})
+local a = kernel(3)
+callee = first
+return a, kernel(3), kernel(10)`
+
+// TestTiered_CallSiteSeesACallableValueFirst runs callableThenFunction in the interpreter,
+// from heat under the default thresholds and under force-all, and requires the three to
+// agree with each other and with lua5.1.
+func TestTiered_CallSiteSeesACallableValueFirst(t *testing.T) {
+	prog, err := wangshu.Compile([]byte(callableThenFunction), "callable")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	run := func(st *wangshu.State) string {
+		res, err := prog.Run(st)
+		if err != nil {
+			return "error: " + strings.SplitN(err.Error(), "\n", 2)[0]
+		}
+		parts := make([]string, len(res))
+		for i, r := range res {
+			parts[i] = r.Display()
+		}
+		return strings.Join(parts, " ")
+	}
+	interp := newInterpBaselineState()
+	want := run(interp)
+	if n := interp.GibbousEntries(); n != 0 {
+		t.Errorf("the interpreter-only run entered compiled code %d times", n)
+	}
+	if want != "15 0 0" {
+		t.Errorf("the interpreter returned %q, want 15 0 0 (what lua5.1 returns)", want)
+	}
+	for _, mode := range []struct {
+		name  string
+		setup func(st *wangshu.State)
+	}{
+		{"default thresholds", func(*wangshu.State) {}},
+		{"force-all", func(st *wangshu.State) { st.SetForceAllPromote(true) }},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			st := wangshu.NewState(wangshu.Options{})
+			mode.setup(st)
+			if got := run(st); got != want {
+				t.Errorf("returned %q, the interpreter %q", got, want)
+			}
+			if st.GibbousEntries() == 0 {
+				t.Errorf("the run never entered compiled code")
+			}
+		})
+	}
+}
