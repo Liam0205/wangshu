@@ -82,3 +82,42 @@ func TestTiered_MethodCalleeKinds(t *testing.T) {
 		})
 	}
 }
+
+// A function whose body is `return t:m(...)`. The method reports the two stack levels above
+// itself and raises with level 2: both tell a tail call from a call that left its frame on
+// the stack (issue #419). RT419 is called through f, which is not a tail call, so the
+// compiled RT419 is entered.
+const tieredMethodTailCallWarm = `
+MODE419 = "ok"
+O419 = {}
+function O419.m(self, a)
+  if MODE419 == "err" then error("E", 2) end
+  if MODE419 == "look" then
+    local out = {}
+    for i = 2, 3 do
+      local d = debug.getinfo(i, "Sl")
+      out[#out + 1] = d.what .. ":" .. d.currentline
+    end
+    return table.concat(out, " ")
+  end
+  return a
+end
+function RT419(t) return t:m(1, 2, 3, 4, 5, 6) end
+function F419() local r = RT419(O419) return r end
+for i = 1, 100 do F419() end`
+
+const tieredMethodTailCallRun = `
+local out = {}
+for _, mode in ipairs({"ok", "look", "err", "ok"}) do
+  MODE419 = mode
+  local ok, v = pcall(F419)
+  out[#out + 1] = tostring(ok) .. " " .. tostring(v)
+end
+return table.concat(out, " | ")`
+
+// TestTiered_MethodTailCallLeavesNoFrame runs the two chunks the four ways
+// TestTiered_ClearWhileTraversing does and requires them to agree with each other and with
+// lua5.1.
+func TestTiered_MethodTailCallLeavesNoFrame(t *testing.T) {
+	checkWarmThenForced(t, findOracle(), tieredMethodTailCallWarm, tieredMethodTailCallRun)
+}
