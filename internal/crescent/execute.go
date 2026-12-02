@@ -264,6 +264,26 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 				if profileEnabled && bytecode.Op(i) != bytecode.EQ {
 					recordArithNumHit(&proto.IC[ci.pc-1])
 				}
+			} else if bytecode.Op(i) == bytecode.EQ {
+				// Not two numbers, so raw equality is equality of the bits: a
+				// number never has the bits of another type, and strings are
+				// interned. Only two tables or two userdata that are not the
+				// same object can have a handler (eqHandler); every other pair,
+				// a string against a string constant or a value against nil,
+				// is settled here without a call.
+				if tb := value.Tag(b); b == c || tb != value.Tag(c) || (tb != value.TagTable && tb != value.TagUserdata) {
+					res = b == c
+				} else {
+					var e *LuaError
+					res, e = st.eqByHandler(th, b, c)
+					if e != nil {
+						return e
+					}
+					// the handler may re-enter execute → refresh ci
+					ci = currentCI(th)
+					proto = st.protoOf(ci)
+					code = proto.Code
+				}
 			} else {
 				var e *LuaError
 				res, e = st.doCompare(th, ci, i)
@@ -630,7 +650,8 @@ func arithMetaName(op bytecode.OpCode) string {
 }
 
 // Comparison helper. Fast path for two numbers / two strings; slow path for the
-// __eq/__lt/__le metamethods (07).
+// __eq/__lt/__le metamethods (07). The interpreter loop comes here for LT and LE
+// only and settles EQ itself; the EQ branch serves the host helpers Compare and Eq.
 func (st *State) doCompare(th *thread, ci *callInfo, i bytecode.Instruction) (bool, *LuaError) {
 	proto := st.protoOf(ci)
 	b := rk(th, ci, proto, bytecode.B(i))
@@ -646,21 +667,27 @@ func (st *State) doCompare(th *thread, ci *callInfo, i bytecode.Instruction) (bo
 		if tb := value.Tag(b); tb != value.Tag(c) || (tb != value.TagTable && tb != value.TagUserdata) {
 			return false, nil
 		}
-		h := st.eqHandler(b, c)
-		if h == value.Nil {
-			return false, nil
-		}
-		res, e := st.callMetaHandler(th, h, []value.Value{b, c}, 1)
-		if e != nil {
-			return false, e
-		}
-		return value.Truthy(res), nil
+		return st.eqByHandler(th, b, c)
 	case bytecode.LT:
 		return st.lessThan(th, b, c)
 	case bytecode.LE:
 		return st.lessEqual(th, b, c)
 	}
 	return false, errf("interpreter: bad compare op")
+}
+
+// eqByHandler is == for two tables or two userdata that are not the same object:
+// the result of their __eq handler, or false when they have none.
+func (st *State) eqByHandler(th *thread, b, c value.Value) (bool, *LuaError) {
+	h := st.eqHandler(b, c)
+	if h == value.Nil {
+		return false, nil
+	}
+	res, e := st.callMetaHandler(th, h, []value.Value{b, c}, 1)
+	if e != nil {
+		return false, e
+	}
+	return value.Truthy(res), nil
 }
 
 // eqHandler is lvm.c's get_compTM for __eq: the handler to call for two operands that
