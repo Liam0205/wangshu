@@ -27,7 +27,10 @@ func requireKernelEntries(t *testing.T, tiered *wangshu.State, want int64) {
 // LOADBOOL followed by a TEST or a TESTSET of the register it wrote, have to give the same
 // values compiled as interpreted. K406 has the TESTs. KSET406 has the TESTSETs: its results go
 // to locals that already hold a value, so the literal is tested in one register and stored to
-// another, and a store that is skipped leaves the 7 (or the true) behind.
+// another, and a store that is skipped leaves the 7 (or the true) behind. Both tiers do the
+// store of a literal's TESTSET where they follow the literal past its test (the CFG rules of
+// the two translators), not in the code they emit for a TESTSET; z5, whose `a and` tests a
+// variable, is the one result of KSET406 that goes through that code.
 func TestTiered_BooleanLiteralShortCircuit(t *testing.T) {
 	const warm = `
 function K406(a, b)
@@ -188,6 +191,50 @@ for _, k in ipairs({KIF413, KWHILE413, KELSEIF413, KAND413, KOR413, KSETAND413, 
   out[#out + 1] = k(10) .. " " .. k(0) .. " " .. k(40)
 end
 return table.concat(out, " | ") .. " | " .. tostring(T413.y) .. " " .. tostring(DEBUG413)`
+	// Seven kernels, three calls each.
+	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 14)
+}
+
+// TestTiered_DeadBranchWithCodeATierDeclines is TestTiered_DeadBranchBehindBooleanLiteral with
+// what P3 does not translate in the side that never runs: a string constant loaded into a
+// register, a concatenation with one, a table constructor that ends in a call. P3 declines a
+// function with one of these in a reachable block, so its CFG gives the test of a boolean
+// literal one successor as well (literalTestOutcome). The last two kernels have the TESTSET.
+func TestTiered_DeadBranchWithCodeATierDeclines(t *testing.T) {
+	const warm = `
+local function g() return 1, 2 end
+function KSTR413(n) local c = 0 for i = 1, n do if false then local s = "abc" c = c + #s end c = c + i end return c end
+function KCAT413(n) local c, k = 0, 0 for i = 1, n do while false do c = c .. "x" end k = k + i end return k + c end
+function KANDSTR413(n) local c = 0 for i = 1, n do local d = false and "dbg" if d then c = c + 1000 end c = c + i end return c end
+function KIFTAB413(n) local c = 0 for i = 1, n do if false then local t = {g()} c = c + #t end c = c + i end return c end
+function KORTAB413(n) local c = 0 for i = 1, n do local d = true or {g()} if d then c = c + 2 end c = c + i end return c end
+function KSETSTR413(n)
+  local c, d = 0, 7
+  for i = 1, n do
+    d = false and "dbg"
+    if d == false then c = c + 3 end
+    d = i
+    c = c + i
+  end
+  return c
+end
+function KSETTAB413(n)
+  local c, d = 0, 7
+  for i = 1, n do
+    d = true or {g()}
+    if d == true then c = c + 5 end
+    d = i
+    c = c + i
+  end
+  return c
+end
+for w = 1, 4 do KSTR413(3) KCAT413(3) KANDSTR413(3) KIFTAB413(3) KORTAB413(3) KSETSTR413(3) KSETTAB413(3) end`
+	const run = `
+local out = {}
+for _, k in ipairs({KSTR413, KCAT413, KANDSTR413, KIFTAB413, KORTAB413, KSETSTR413, KSETTAB413}) do
+  out[#out + 1] = k(10) .. " " .. k(0) .. " " .. k(40)
+end
+return table.concat(out, " | ")`
 	// Seven kernels, three calls each.
 	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 14)
 }
