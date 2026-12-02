@@ -2,10 +2,11 @@
 
 // cfg.go — CFG builder for PJ10 native per-op translator.
 //
-// Mirrors internal/gibbous/wasm/cfg.go — same successor edges, same
-// reachability, and the same BB slicing rules but for one: a LOADBOOL with
-// C = 0 makes the two words after it leaders here and none in the P3 CFG
-// (issue #383). The only reason it's a separate
+// Mirrors internal/gibbous/wasm/cfg.go — same reachability, and the same
+// successor edges and BB slicing rules but for LOADBOOL: one with C = 0 makes
+// the two words after it leaders here and none in the P3 CFG (issue #383),
+// and its edge goes past a TEST or TESTSET of the register it loaded, to the
+// side that test takes (loadBoolContinuation). The only reason it's a separate
 // file (not an import of the P3 CFG) is the build tag mismatch: P3 wasm CFG
 // is under wangshu_p3, this translator is under wangshu_p4, and the two are
 // mutually exclusive.
