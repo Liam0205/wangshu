@@ -81,3 +81,35 @@ func TestProfileIndex_BackEdgeIDSharesRecord(t *testing.T) {
 		t.Fatalf("BackEdge[0] = %v, want 2 (paths split the record)", pd.BackEdge)
 	}
 }
+
+// TestGrowProfileIndex_OneAtATime grows the index the way a State that loads
+// chunk after chunk does (issue #420): by one slot per call. The slots that
+// are cached stay cached, the new ones are empty, and the index is copied to a
+// larger array a logarithmic number of times, not on every call.
+func TestGrowProfileIndex_OneAtATime(t *testing.T) {
+	b := NewBridge()
+	p := &bytecode.Proto{Code: make([]bytecode.Instruction, MinPromotableCodeLen)}
+	b.GrowProfileIndex(1)
+	b.OnEnterID(p, 0, true) // caches pd at slot 0
+	pd := b.ProfileOf(p)
+	copies, first := 0, &b.pdByID[0]
+	for n := 2; n <= 20000; n++ {
+		b.GrowProfileIndex(n)
+		if len(b.pdByID) != n {
+			t.Fatalf("index length = %d, want %d", len(b.pdByID), n)
+		}
+		if b.pdByID[n-1] != nil {
+			t.Fatalf("new slot %d is not empty", n-1)
+		}
+		if &b.pdByID[0] != first {
+			copies++
+			first = &b.pdByID[0]
+		}
+	}
+	if b.pdByID[0] != pd {
+		t.Errorf("the cached slot 0 was lost while the index grew")
+	}
+	if copies > 100 {
+		t.Errorf("the index was copied %d times while growing to 20000 slots one at a time", copies)
+	}
+}
