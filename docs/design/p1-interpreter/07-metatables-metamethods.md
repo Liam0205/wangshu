@@ -341,7 +341,7 @@ func (vm *VM) indexMeta(f *frame, dst int32, t value.Value, key value.Value, slo
             }
         }
         // 拿到 __index 字段 h
-        if vm.isCallable(h) {                       // function(Lua/host)或有 __call 的对象
+        if vm.isFunction(h) {                       // 只认函数(Lua/host);带 __call 的表不在这里调用,按表再查一层
             // 调 h(t, key),首返回值落 dst;终止
             return vm.callMM(f, h, []value.Value{t, key}, dst, 1)
         }
@@ -462,7 +462,7 @@ func (vm *VM) newindexMeta(f *frame, t value.Value, key value.Value, val value.V
                 return vm.indexError(f, t, key)                 // "attempt to index a <type> value"
             }
         }
-        if vm.isCallable(h) {
+        if vm.isFunction(h) {                       // 同 §3.2:只认函数
             return vm.callMM(f, h, []value.Value{t, key, val}, 0 /*无返回*/, 0)
         }
         t = h
