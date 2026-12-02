@@ -580,7 +580,7 @@ V1-V13 层间 byte-equal + 四 build + `-race` difftest + lint 全绿。新增 e
 
 | 维度 | 内容 |
 |---|---|
-| **基建-b proto cache 段** | 每个 Proto 在 arena 一个固定段(地址恒定,镜像 closure slot IC 思路),缓存 callee 的 MaxStack/NumParams/IsVararg/Compilable 等冷查询字段,供 emitCall 守卫 inline 读(否则每次穿 host 读 Go 侧 Proto 结构体 = 边界税回归) |
+| **基建-b proto cache 段** | 每个 Proto 在 arena 一个固定段(地址恒定,镜像 closure slot IC 思路),缓存 callee 的 MaxStack/NumParams/IsVararg/Compilable 等冷查询字段,供 emitCall 守卫 inline 读(否则每次穿 host 读 Go 侧 Proto 结构体 = 边界税回归)。现在的实现是每个 State 一段、每个 Proto 一个字,段满了换一段容量翻倍的([#420](https://github.com/Liam0205/wangshu/issues/420));翻译器里没有读它的代码 |
 | **④-i emitCall 守卫骨架** | 5 守卫(callee 同 module / callee compilable / 非 vararg / nargs 匹配 NumParams / arena 容量充足);全过 → 写 fastCallHits 镜像字 +1 → **当前**回退 `h_call`(④-ii 才接 fast body);任一失败 → 走 `h_call`(R3 既有的 host 路径作兜底) |
 | **fastCallHits mirror 字** | arena 一个固定 i32 字(地址恒定,镜像 gcPending 模式),emitCall 守卫全过时 inline 自增——既是 ④-ii fast body 上线后命中率监控点,**也是当下 ④-i 已生效的"哪些 call site 命中守卫"探针**(用于 §14.10 架构边界判据:bench kernel call site 命中数是否非零) |
 | **对称性** | 守卫覆盖率 + helperCall 兜底语义不变 + difftest byte-equal——零行为变更基线,与 ④-ii fast body 解耦,可独立验证 |
