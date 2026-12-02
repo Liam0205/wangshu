@@ -1050,14 +1050,14 @@ sweep 阶段(06 §8):
 
 ### 13.5 弱键表的值:无条件标活(与 5.1 相同)
 
-Lua 5.1 没有 ephemeron。官方 5.1.5 的 `traversetable`(`lgc.c`)对弱键表只是不标记键,值照常标记(`if (!weakvalue) markvalue(g, gval(n))`),不看这个条目的键活不活;
-「值的存活依赖键的存活」是 5.2 才引入的。望舒的做法相同:
+Lua 5.1 没有 ephemeron。官方 5.1.5 的 `traversetable`（`lgc.c`）对弱键表只是不标记键，值照常标记（`if (!weakvalue) markvalue(g, gval(n))`），不看这个条目的键活不活；
+「值的存活依赖键的存活」是 5.2 才引入的。望舒的做法相同：
 
 - weak value:标记 key、不标记 val,cleartable 清死值 entry。
 - weak key:标记 val、不标记 key,cleartable 清死键 entry。值引用自己的键时(`w[k] = {k}`),键经值可达,条目不会被清,官方也是这样。
 
-核对过的写法(与 `lua5.1` 逐项相同):值引用自己的键的 100 个条目回收之后还在;值不引用键的 100 个条目被清掉;两张弱键表互相把对方的键作值时各 100 个条目都还在;
-一张弱键表里串成链(每个条目的值是下一个条目的键)、只持有链头时条目都还在。`TestDiff_WeakTables` 的 `weak_keys_reached_through_the_values` 一段固定这四种。
+核对过的写法（与 `lua5.1` 逐项相同）：值引用自己的键的 100 个条目回收之后还在；值不引用键的 100 个条目被清掉；两张弱键表互相把对方的键作值时各 100 个条目都还在；
+一张弱键表里串成链（每个条目的值是下一个条目的键）、只持有链头时条目都还在。`TestDiff_WeakTables` 的 `weak_keys_reached_through_the_values` 一段固定这四种。
 
 
 ---
