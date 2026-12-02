@@ -3097,7 +3097,7 @@ return u4(32, 1, 2, 3)
 （独立审查量这一段是 0.7% 和 0.4%，三列互相分开），长度和检查各占一部分。`fib2` 与上面的表相同：修改后慢 2.3%，空指令一列慢 2.2%，两列重叠。
 检查为什么在四个参数的递归上有代价、在一到三个参数的递归上没有，没有查（多读一次闭包头，或者多一个分支占了预测器的一项，都没有验证）。
 
-上面的脚本除了「经宿主建帧的调用」都是递归。再量三段循环里的调用（内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + <调用> + t`，预热 400 次 `K(3)` 之后调 `K(100000)` 20 次；三个版本各 6 个排列）：
+上面的脚本除了「经宿主建帧的调用」和「§32 的方法调用脚本」（循环里调一个方法）都是递归。再量三段循环里的调用（内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + <调用> + t`，预热 400 次 `K(3)` 之后调 `K(100000)` 20 次；三个版本各 6 个排列）：
 
 | 循环里的调用 | 修改前 | 12 字节空指令、不检查 | 修改后 |
 |---|---|---|---|
@@ -3106,7 +3106,8 @@ return u4(32, 1, 2, 3)
 | `f(i + 0.5)`（一个参数的 Lua 函数，经段间直接调用） | 43.80 / 43.84 / 43.91 | 43.77 / 43.81 / 43.86 | 43.93 / 43.98 / 44.04 |
 
 第一段修改后高 3.7%、空指令一列高 3.9%，两列重叠，与修改前都分开：代价跟着那 12 字节走。第二段修改后高 0.7%，空指令一列高 1.4%，三列互相分开。
-第三段修改后高 0.3%（范围分开），空指令一列与修改前重叠：这 0.3% 是检查本身的。所以这 12 字节的代价不只落在递归脚本上，循环里调宿主函数的内核同样量得到。
+第三段修改后高 0.3%（范围分开），空指令一列与修改前重叠：这 0.3% 是检查本身的。所以这 12 字节的代价不只落在递归脚本上，循环里每圈调一次 `math.sin` 的内核同样量得到。幅度随被调的宿主函数变：独立审查在同一个内核上换函数再量（4 到 6 个排列），
+`math.sin(i)` 高 2.8%、`math.cos(i)` 高 2.1%（这两段范围分开），`math.fmod(i, 7)` 高 0.5% 到 0.8%（两次的范围都重叠）；空指令一列在这三段上与修改后重叠或者更高。
 
 ### 31.2 #372：闭包被回收时，调用点忘掉它
 
@@ -3144,7 +3145,8 @@ return u4(32, 1, 2, 3)
 调用出错时多登记了一次没有关系：快路径自己检查实参。
 
 排在调用之前的登记有代价，所以登记之前先问槽位（`CallIC.SettledForIntrinsic`）：槽位已经记着同一个闭包、同一种内建函数，或者已经是 Stuck，这次登记不会改变它，就不做。
-不内联的内建函数调用每一次都经过这里：实参三个以上的 `math.max` / `math.min`（升层代码只内联一个和两个实参的写法）、已经 Stuck 的调用点。量过两段
+不内联的内建函数调用每一次都经过这里。升层代码只内联「正好要一个结果、带一个或两个实参、实参是数字」的调用，其余的都不内联：实参三个以上的 `math.max` / `math.min`、
+写成一条语句而结果被丢弃的 `math.sqrt(i)`、实参不是数字的调用，还有已经 Stuck 的调用点。量过两段
 （循环体与上面相同，调用换成 `math.max(i, 3, 7)`；或者预热之后 `math.sqrt = math.abs`、不回收，调用点成为 Stuck；各 6 个函数排列，ms）：
 
 | 脚本 | 修改前 | 每次调用之前都登记 | 现在 |
@@ -3248,11 +3250,11 @@ issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核�
 | `Bridge.ForgetHostCallee` 在升层开关关着时直接返回 | `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
 | `releaseHostFn` 不通知 bridge | 上面三个端到端测试 |
 | 内建函数的登记改回调用之后 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
-| `ForgetIntrinsicCallee` 把槽位置成 Stuck，不清回空 | `TestCallIC_ForgetIntrinsicCallee`、`TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt`（两种升层方式里「旧函数被回收」的一段：两万次调用里经段间直接调用的是 0 次） |
+| `ForgetIntrinsicCallee` 把槽位置成 Stuck，不清回空 | `TestCallIC_ForgetIntrinsicCallee`、`TestCallIC_SettledForIntrinsic` 里「闭包被回收过的槽位」一段、`TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt`（两种升层方式里「旧函数被回收」的一段：两万次调用里经段间直接调用的是 0 次） |
 | `ForgetIntrinsicCallee` 只清记下的值，标志位和种类不动 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不清记下的值（其余照做） | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不清种类（其余照做） | `TestCallIC_ForgetIntrinsicCallee` |
-| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee` 和「闭包被回收」的三个端到端测试（`…CollectedCalleeAddressReused`、`…CalleeCollectedDuringItsFirstCall`、`…CalleeCollectedWhileTheTierIsOff`） |
+| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee`、`TestCallIC_SettledForIntrinsic` 里「闭包被回收过的槽位」一段和「闭包被回收」的三个端到端测试（`…CollectedCalleeAddressReused`、`…CalleeCollectedDuringItsFirstCall`、`…CalleeCollectedWhileTheTierIsOff`） |
 | `ForgetIntrinsicCallee` 把已经 Stuck 的槽位也清回空 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不比较记下的值，任何内建函数槽位都清 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段）、`TestInlineFrameWritesInsideTheCallInfoSegment`（§32 的测试，它的方法是宿主函数） |
