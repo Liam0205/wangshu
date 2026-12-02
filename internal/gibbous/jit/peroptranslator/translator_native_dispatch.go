@@ -54,9 +54,9 @@ var CallInlineFastHitCount atomic.Int64
 // populated (first-time observation with a non-zero, non-host protoID).
 //
 // Both are read by prove-the-path tests to confirm the warmup path
-// fires under real workloads. They can't detect Spike 2's segment
-// guard (which lands later); they only defend the warmup half of the
-// EmitCallInline plumbing.
+// fires under real workloads. They say nothing about the segment's
+// guards, which have counters of their own (SegToSegHitCount,
+// IntrinsicHitCount).
 var (
 	CallICPopulateCount atomic.Int64
 	CallICWarmedCount   atomic.Int64
@@ -396,17 +396,18 @@ func (c *nativeCode) ForgetHostCallee(callee uint64) {
 // packed uint64 from P4HostState.ObserveCallCallee — see the interface
 // doc for the layout.
 //
-// The dispatcher never gates on IC state today (Spike 1); populate
-// still runs so the probes (CallICPopulateCount / CallICWarmedCount)
-// prove the warmup path fires before Spike 2 wires the segment guard.
+// The slot is read by the segment's guards (emitCallInlineFastPath,
+// emitCallIntrinsicFastPath and their arm64 counterparts). The
+// dispatcher reads it in one place, to skip the recording of a math
+// intrinsic that would leave the slot as it is (SettledForIntrinsic).
 func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 	if len(c.callICs) == 0 {
 		return
 	}
 	// Find the slot: linear scan is fine for the small N (Lua
 	// functions typically have < 8 CALL sites; the hottest kernels
-	// have 2). Bail on any miss instead of erroring — populate is
-	// probe-only in Spike 1 and must not break correctness.
+	// have 2). Bail on any miss instead of erroring: a CALL without a
+	// slot has nothing to record.
 	idx := -1
 	for i, sitePC := range c.callSitePCs {
 		if sitePC == pc {
@@ -433,9 +434,12 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 		gcref := observed & 0x0000_FFFF_FFFF_FFFF
 		calleeVal := uint64(value.TagFunction)<<48 | gcref
 		// This branch runs before the call (see the HelperCall case), on
-		// every call of a site that does not inline its intrinsic: one
-		// with three arguments or more, or a Stuck one. Nothing is left to
-		// record for those once the first call has been seen.
+		// every call the segment does not complete inline: the site is
+		// not of an inlined shape (it does not ask for exactly one
+		// result, or passes an argument count the intrinsic's fast path
+		// does not take, such as three to math.max), an argument is not a
+		// number, or the slot is Stuck. Nothing is left to record for
+		// those once the first call has been seen.
 		if c.callICs[idx].SettledForIntrinsic(kind, calleeVal) {
 			return
 		}

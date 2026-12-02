@@ -51,9 +51,11 @@ type nativeCode struct {
 	retPC int32
 
 	// callICs / callSitePCs are the per-CALL-site inline cache (issue
-	// #50 Spike 1). The Go-side dispatcher for HelperCall populates
-	// them after a successful host.CallBaseline; the mmap segment
-	// consults them (Spike 2+) to gate an in-segment frame build.
+	// #50). The Go-side dispatcher for HelperCall populates them: after
+	// a successful host.CallBaseline for a Lua or plain host callee,
+	// before the call for a math intrinsic (see the HelperCall case of
+	// dispatchHelper). The mmap segment consults them to gate the
+	// in-segment frame build and the intrinsic fast path.
 	//
 	// Nil when the Proto has zero CALL sites (kernel without calls).
 	// A copy of buf.proto.CallICs / .CallSitePCs is stashed here so the
