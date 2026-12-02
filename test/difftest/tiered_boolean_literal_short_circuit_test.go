@@ -2,7 +2,23 @@
 
 package difftest
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Liam0205/wangshu"
+)
+
+// requireKernelEntries checks how many times the run that warms up and then forces promotion
+// entered compiled code. Under force-all a kernel is compiled by its first call of the run
+// chunk and entered by every later one, so the count is exact, and a kernel a tier stops
+// compiling shows as a lower one.
+func requireKernelEntries(t *testing.T, tiered *wangshu.State, want int64) {
+	t.Helper()
+	if n := tiered.GibbousEntries(); n != want {
+		t.Errorf("warm, then force-all entered compiled code %d times, want %d (%d protos promoted): a kernel is not compiled",
+			n, want, tiered.PromotionCount())
+	}
+}
 
 // TestTiered_BooleanLiteralShortCircuit runs and / or expressions with a boolean literal as a
 // left operand (#406, see booleanLiteralShortCircuitSrc; the last two follow an if statement
@@ -65,7 +81,8 @@ out[8] = SHOW406(KSET406(nil, 2))
 out[9] = SHOW406(KSET406(nil, nil))
 out[10] = SHOW406(KSET406(false, "s"))
 return table.concat(out, " | ")`
-	checkWarmThenForced(t, findOracle(), warm, run)
+	// Two kernels, five calls each.
+	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 8)
 }
 
 // TestTiered_BooleanLiteralCondition runs loops and an if whose whole condition is the literal
@@ -124,5 +141,53 @@ put(KDEAD406(true, 40))
 put(KDEAD406(nil, 40))
 put(KDEAD406(false, 0))
 return table.concat(out, " | ")`
-	checkWarmThenForced(t, findOracle(), warm, run)
+	// Three kernels, called twice, twice and three times.
+	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 4)
+}
+
+// TestTiered_DeadBranchBehindBooleanLiteral has kernels in which the side a literal false (or
+// a literal true before or) never takes reads or writes a table field or a global. That
+// access never runs, so its inline cache stays empty, and P4 declines a function with such an
+// access in a reachable block. The literal is loaded and tested since #406 where it used to be
+// an unconditional JMP; the P4 CFG follows the LOADBOOL past the test of its register
+// (loadBoolContinuation), so the dead side is still unreachable there. The last two kernels
+// assign to a local that already holds a value: the test is a TESTSET, and it stores on the
+// side that is taken.
+func TestTiered_DeadBranchBehindBooleanLiteral(t *testing.T) {
+	const warm = `
+T413 = {x = 1}
+function KIF413(n) local c = 0 for i = 1, n do if false then c = c + T413.x end c = c + i end return c end
+function KWHILE413(n) local c = 0 for i = 1, n do while false do c = c + T413.x end c = c + i end return c end
+function KELSEIF413(n) local c = 0 for i = 1, n do if i < 0 then c = c - 1 elseif false then T413.y = i end c = c + i end return c end
+function KAND413(n) local c = 0 for i = 1, n do local d = false and DEBUG413 if d then c = c + 1000 end c = c + i end return c end
+function KOR413(n) local c = 0 for i = 1, n do local d = true or T413.missing if d then c = c + 2 end c = c + i end return c end
+function KSETAND413(n)
+  local c, d = 0, 7
+  for i = 1, n do
+    d = false and DEBUG413
+    if d == false then c = c + 3 end
+    d = i
+    c = c + i
+  end
+  return c
+end
+function KSETOR413(n)
+  local c, d = 0, 7
+  for i = 1, n do
+    d = true or T413.missing
+    if d == true then c = c + 5 end
+    d = i
+    c = c + i
+  end
+  return c
+end
+for w = 1, 4 do KIF413(3) KWHILE413(3) KELSEIF413(3) KAND413(3) KOR413(3) KSETAND413(3) KSETOR413(3) end`
+	const run = `
+local out = {}
+for _, k in ipairs({KIF413, KWHILE413, KELSEIF413, KAND413, KOR413, KSETAND413, KSETOR413}) do
+  out[#out + 1] = k(10) .. " " .. k(0) .. " " .. k(40)
+end
+return table.concat(out, " | ") .. " | " .. tostring(T413.y) .. " " .. tostring(DEBUG413)`
+	// Seven kernels, three calls each.
+	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 14)
 }

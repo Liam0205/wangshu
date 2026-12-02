@@ -114,3 +114,98 @@ func TestPJ10Native_CodeBuf_BackwardJump(t *testing.T) {
 		t.Errorf("rel32 = %d, want -10", got)
 	}
 }
+
+// TestPJ10Native_CFG_LoadBoolPastItsTest: a LOADBOOL followed by a TEST or a
+// TESTSET of the register it loaded has one live successor, the side the test
+// takes, and the other side is not reachable through it. A test of another
+// register, or one a jump reaches with another value, is left alone.
+func TestPJ10Native_CFG_LoadBoolPastItsTest(t *testing.T) {
+	// The code after the LOADBOOL at pc 0 is the same in every case:
+	//   1: <test>            ; the instruction under test
+	//   2: JMP      sBx=1    ; → pc 4
+	//   3: LOADK    A=2 Bx=0
+	//   4: RETURN   A=2 B=2
+	// so the test "runs its JMP" when the continuation is 2 and "skips it"
+	// when it is 3.
+	for _, c := range []struct {
+		name     string
+		loadB    int // the value LOADBOOL loads into R(1)
+		test     bytecode.Instruction
+		wantNext int32
+		wantSet  int
+	}{
+		{"false, TEST C=0 (if false then)", 0, bytecode.EncodeABC(bytecode.TEST, 1, 0, 0), 2, -1},
+		{"true, TEST C=0", 1, bytecode.EncodeABC(bytecode.TEST, 1, 0, 0), 3, -1},
+		{"false, TEST C=1", 0, bytecode.EncodeABC(bytecode.TEST, 1, 0, 1), 3, -1},
+		{"true, TEST C=1 (true or x as a condition)", 1, bytecode.EncodeABC(bytecode.TEST, 1, 0, 1), 2, -1},
+		{"false, TESTSET C=0 stores", 0, bytecode.EncodeABC(bytecode.TESTSET, 0, 1, 0), 2, 0},
+		{"true, TESTSET C=0 skips", 1, bytecode.EncodeABC(bytecode.TESTSET, 0, 1, 0), 3, -1},
+		{"true, TESTSET C=1 stores", 1, bytecode.EncodeABC(bytecode.TESTSET, 0, 1, 1), 2, 0},
+		{"false, TESTSET C=1 skips", 0, bytecode.EncodeABC(bytecode.TESTSET, 0, 1, 1), 3, -1},
+		{"TEST of another register", 0, bytecode.EncodeABC(bytecode.TEST, 2, 0, 0), 1, -1},
+		{"TESTSET from another register", 0, bytecode.EncodeABC(bytecode.TESTSET, 1, 2, 0), 1, -1},
+		{"no test at all", 0, bytecode.EncodeABx(bytecode.LOADK, 2, 0), 1, -1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			proto := &bytecode.Proto{
+				Code: []bytecode.Instruction{
+					bytecode.EncodeABC(bytecode.LOADBOOL, 1, c.loadB, 0),
+					c.test,
+					bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+					bytecode.EncodeABx(bytecode.LOADK, 2, 0),
+					bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+				},
+				MaxStack: 3,
+			}
+			next, set := loadBoolContinuation(proto.Code, 0)
+			if next != c.wantNext || set != c.wantSet {
+				t.Errorf("loadBoolContinuation = pc %d, store to %d; want pc %d, store to %d", next, set, c.wantNext, c.wantSet)
+			}
+			g := buildCFG(proto)
+			entry := g.blocks[g.entry]
+			if len(entry.succs) != 1 || g.blocks[entry.succs[0]].startPC != c.wantNext {
+				t.Fatalf("the LOADBOOL block has successors %v, want the one block that starts at pc %d", entry.succs, c.wantNext)
+			}
+			reach := g.reachableBlocks()
+			// Past its test, the LOADBOOL reaches the JMP or the LOADK and not the
+			// other. The instruction at pc 1 is reached only when it was left alone,
+			// and then the LOADK is reached only if that instruction is a test.
+			op := bytecode.Op(c.test)
+			leftAlone := c.wantNext == 1
+			isTest := op == bytecode.TEST || op == bytecode.TESTSET
+			for pc, want := range map[int32]bool{1: leftAlone, 2: c.wantNext != 3, 3: c.wantNext == 3 || (leftAlone && isTest)} {
+				if got := reach[g.pcToBB[pc]]; got != want {
+					t.Errorf("the block at pc %d: reachable %v, want %v", pc, got, want)
+				}
+			}
+		})
+	}
+
+	t.Run("C set", func(t *testing.T) {
+		// LOADBOOL with C skips one instruction; the test it lands on is at pc 2.
+		code := []bytecode.Instruction{
+			bytecode.EncodeABC(bytecode.LOADBOOL, 1, 1, 1),
+			bytecode.EncodeABC(bytecode.LOADBOOL, 1, 0, 0),
+			bytecode.EncodeABC(bytecode.TEST, 1, 0, 0),
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABx(bytecode.LOADK, 2, 0),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+		}
+		if next, set := loadBoolContinuation(code, 0); next != 4 || set != -1 {
+			t.Errorf("from pc 0: pc %d, store to %d; want pc 4, no store", next, set)
+		}
+		if next, set := loadBoolContinuation(code, 1); next != 3 || set != -1 {
+			t.Errorf("from pc 1: pc %d, store to %d; want pc 3, no store", next, set)
+		}
+	})
+
+	t.Run("at the end of the code", func(t *testing.T) {
+		code := []bytecode.Instruction{
+			bytecode.EncodeABC(bytecode.LOADBOOL, 0, 0, 0),
+			bytecode.EncodeABC(bytecode.RETURN, 0, 2, 0),
+		}
+		if next, set := loadBoolContinuation(code, 0); next != 1 || set != -1 {
+			t.Errorf("pc %d, store to %d; want pc 1, no store", next, set)
+		}
+	})
+}
