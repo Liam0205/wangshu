@@ -27,12 +27,13 @@
   记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
 
 - **【未定，要决定】条件整个就是字面量 `false` 的语句多两条指令，短循环量得到变慢** — #406 的修复之后 `repeat … until false`、`while false do`、`if false then` 与 `luac5.1` 一样先装进寄存器再测试；
-  循环体最短的 `repeat … until false` 在解释器上慢 63%，P4 上慢 8%。见 [#413](https://github.com/Liam0205/wangshu/issues/413)。
+  循环体最短的 `repeat … until false` 在解释器上慢 63%，P4 上慢 7%。见 [#413](https://github.com/Liam0205/wangshu/issues/413)。
 
 - **【未定，要决定】很大的表构造式后面紧跟一条补出来的跳转时少一批元素，官方 5.1.5 有同样的缺陷** — 见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 
 - **【未做，执行结果相同】前端生成的指令与 `luac5.1` 的几处不同** — 见 [#407](https://github.com/Liam0205/wangshu/issues/407)。看得见的后果有两种：个别上限差一两条指令（或者一项常量）；
   `not` 作用在常量上时不折叠，`((not true) or c) .. 'x'` 这类写法的报错文字里少了变量名（官方是 `attempt to concatenate local 'c'`，望舒不带名字）。
+  多重赋值的最后一个值先进临时寄存器、for 循环体与循环变量同在一层块（`CLOSE` 的操作数不同）也登记在这个 issue 里。
 
 - **【未做，测试】随机脚本生成器不生成方法调用，也不生成常量超过 256 个的函数** — `test/difftest/generator.go` 的 `generateScript` 里没有 `obj:name(...)` 这种写法，
   生成的函数用到的常量远少于 256 个，所以每晚的差分测试看不到「操作数放不进 RK」之后的字节码（#400 因此五个多月没有被发现）。给生成器加写法会改变每个种子生成的脚本，

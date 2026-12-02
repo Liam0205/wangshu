@@ -1933,7 +1933,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   - 去掉修复（`go test -overlay`）：`TestMethodNameBeyondRKRange` 后五段失败；`TestDiff_MethodNameBeyondRKRange` 失败 34 段：十二种方法调用在 256 和 300 个常量时全部失败（24 段），
     255 个时失败 8 段（方法名不是第一个常量的那些），三种出错的写法里只有「方法自己出错」的一种在 256 和 300 个时失败（2 段）；另外两种（方法不存在、接收者是 nil）修改前后报的错相同，
     九种别的写法的 36 段全部通过。`TestTiered_MethodNameBeyondRKRange` 在 P3、P4 上五段全部失败。
-- **为什么这么久没有发现**：仓库里现成的 Lua 脚本（官方测试套和基准，300 个函数）常量最多的函数有 288 个常量，但没有一个 `SELF` 的方法名排在 256 之后；
+- **为什么这么久没有发现**：仓库里现成的 Lua 脚本（官方测试套和基准，300 个函数）常量最多的函数（`pm.lua` 的主代码块）有 286 个常量，但没有一个 `SELF` 的方法名排在 256 之后；
   随机脚本生成器不生成方法调用，生成的函数也到不了 256 个常量。「操作数放得进和放不进各一种编码」这个维度此前只在 `SETLIST` 的批号上测过（`TestSetListBatchOverflow`）。
 
 ## 2026-11-30：前端有三处把放不进指令字段的值直接写了进去（#401、#402、#403）
@@ -2016,7 +2016,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | 函数字面量的上限多一个 | 同上 |
   | 函数字面量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个函数字面量，`TestDiff_OperandLimits` 的函数字面量 |
   | 常量的上限多一个 | `TestFunctionLiteralAndConstantCounts` 的 262144 个常量，`TestDiff_OperandLimits` 的常量 |
-  | 常量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个常量，`TestDiff_OperandLimits` 的常量 |
+  | 常量的上限少一个 | `TestFunctionLiteralAndConstantCounts` 的 262143 个常量，`TestGlobalNameIsAConstantOfTheFunctionThatUsesIt` 的第三段，`TestDiff_OperandLimits` 的常量 |
   | `fixJump` 的范围两头各放宽一个 | `TestNumericForBodyAtTheJumpLimit` 的 131071，`TestIfWithoutElseAtTheJumpLimit` 三段，`TestDiff_OperandLimits` 里十一种跳转的写法 |
   | `fixJump` 的范围两头各收紧一个 | `TestNumericForBodyAtTheJumpLimit` 的 131070，`TestIfWithoutElseAtTheJumpLimit` 三段，`TestDiff_OperandLimits` 里十一种跳转的写法 |
 
@@ -2044,23 +2044,26 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | 内核 | 构建 | 修改前 | 修改后 | 中位数之比 |
   |---|---|---|---|---|
   | `repeat i = i + 1 if i > n then break end until false` | 默认 | 194.94 / 196.10 / 196.62 | 318.33 / 320.05 / 324.02 | 1.63 |
-  | 同上 | P4 | 83.91 / 84.16 / 84.18 | 90.72 / 90.83 / 90.89 | 1.08 |
+  | 同上 | P4 | 83.90 / 84.08 / 84.15 | 89.52 / 89.62 / 90.01 | 1.07 |
   | 同上 | P3 | 364.02 / 367.24 / 370.11（没有升层） | 116.33 / 116.46 / 116.79（升层了） | 0.32 |
   | 循环体多两条加法的同一种循环 | 默认 | 386.74 / 387.62 / 404.54 | 492.32 / 494.51 / 557.94 | 1.28 |
   | 同上 | P3 | 165.76 / 166.36 / 166.63 | 192.57 / 192.93 / 193.54 | 1.16 |
-  | 同上 | P4 | 99.65 / 99.78 / 100.41 | 106.53 / 107.02 / 107.26 | 1.07 |
+  | 同上 | P4 | 99.77 / 99.94 / 103.79 | 105.98 / 106.13 / 106.49 | 1.06 |
   | 第一行的循环改用 `while true do … end` 写 | 默认 | 195.25 / 195.51 / 196.25 | 195.65 / 196.24 / 197.90 | 1.00（重叠） |
   | 同上 | P3 | 364.60 / 368.28 / 369.36 | 363.01 / 364.15 / 368.33 | 0.99（重叠） |
   | 同上 | P4 | 83.93 / 84.03 / 84.67 | 83.89 / 83.93 / 84.22 | 1.00（重叠） |
   | `if i > 5 and true or false then c = c + 1 end` 放在数值 for 里 | 默认 | 287.40 / 306.46 / 318.75 | 385.35 / 387.25 / 387.88 | 1.26 |
   | 同上 | P3 | 127.16 / 127.31 / 127.50 | 149.04 / 149.69 / 150.21 | 1.18 |
-  | 同上 | P4 | 82.34 / 82.45 / 82.53 | 87.22 / 87.40 / 87.64 | 1.06 |
+  | 同上 | P4 | 82.21 / 82.44 / 82.74 | 86.72 / 86.88 / 87.20 | 1.05 |
   | `local v = (i > 5) and true or false if v then c = c + 1 end` 放在数值 for 里 | 默认 | 392.92 / 431.66 / 433.62 | 427.57 / 428.98 / 432.28 | 0.99（重叠） |
   | 同上 | P3 | 143.20 / 143.38 / 143.48 | 154.81 / 155.18 / 155.55 | 1.08 |
-  | 同上 | P4 | 88.68 / 88.70 / 88.79 | 90.44 / 90.51 / 90.73 | 1.02 |
+  | 同上 | P4 | 88.69 / 88.80 / 88.94 | 88.89 / 89.18 / 89.27 | 1.00（重叠） |
+  | `if false then c = c + t.x end c = c + i` 放在数值 for 里（`t` 是 upvalue） | P4 | 80.27 / 80.44 / 81.71 | 81.80 / 82.00 / 82.30 | 1.02 |
+  | `local d = false and DEBUGFLAG if d then c = c + 1 end c = c + i` 放在数值 for 里 | P4 | 84.16 / 84.57 / 87.72 | 84.84 / 85.08 / 85.32 | 1.01（重叠） |
 
   没有标「重叠」的行两组范围都是分开的。第三行的 0.32 不是修复带来的加速：这个内核修改前只有 8 条指令，不到升层的最短长度（`MinPromotableCodeLen`，10 条），留在解释器里；
-  多了两条指令之后正好 10 条，被 P3 编译了。循环体长一些、两边都升层的那一组（第四到六行）才是同样条件下的比较。量的只有这五段脚本；循环体越短，多出来的两条指令占的比例越大，第一行是最短的循环体。
+  多了两条指令之后正好 10 条，被 P3 编译了。循环体长一些、两边都升层的那一组（第四到六行）才是同样条件下的比较。量的只有这七段脚本（最后两段只量了 P4）；循环体越短，多出来的两条指令占的比例越大，第一行是最短的循环体。
+  最后两行的恒假分支里有一次读表字段、一次读全局变量，这两条指令从不执行；它们在 P4 上靠控制流图的一条规则才和修改前一样升层，见下面「升层」一条。
   要不要给条件是字面量 `false` 的三种语句另外生成一条 `JMP`（那样指令清单在这三种写法上与 `luac5.1` 不同）需要决定，记在 [#413](https://github.com/Liam0205/wangshu/issues/413)。
   在 `goIfTrue` 和 `goIfFalse` 里判断「没有待定的跳转时发一条 `JMP`」的改法试过，下面的测试里有四个失败：`TestBooleanLiteralOperandIsTested` 的第一段、
   `TestBooleanLiteralConditionIsTested` 的 `while false` 和带 `elseif` 的 `if false` 两段、`TestSetListBatchWordIsLeftAlone` 六段、`TestDiff_ConstructorBeforeBooleanLiteral` 五段。
@@ -2079,6 +2082,12 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   官方得到 `26901  7`，望舒得到 `26900  nil`；后面写 `while false do … end`、`if false then … end` 也一样。现在这条 `JMP` 前面是字面量的测试，这条途径没有了。官方自己也有的另一条途径（比较后面紧跟这样的构造式）两边结果相同，见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
 - **升层**：新的指令序列有两种，P3、P4 都编译：`LOADBOOL` 后面跟着对同一个寄存器的 `TEST`，以及结果要存进另一个寄存器时的 `LOADBOOL` 加 `TESTSET`
   （赋给已有的局部变量 `z = false and b`、作 `or` 的右操作数 `z = a or (false and b)`）。`TestTiered_BooleanLiteralShortCircuit` 的两个内核各管一种，在两个升层上都进入了升层代码，结果与解释器、与 `lua5.1` 相同。
+  P4 的控制流图对这两种序列多一条规则（`cfg.go` 的 `loadBoolContinuation`）：`LOADBOOL` 的落点上是对同一个寄存器的 `TEST` / `TESTSET` 时，这次测试的结果在编译时就知道，
+  `LOADBOOL` 的后继边直接连到测试会走的那一侧，`TESTSET` 要做的赋值由 `LOADBOOL` 的发射代码顺带做；测试指令留在原处，从别处跳到它上面的执行照常经过它。
+  这样恒假的一侧（`if false then … end` 的分支体、`while false do … end` 的循环体、`false and X` 和 `true or X` 的右操作数）不算可达，与字面量只是一条 `JMP` 时相同。
+  要这条规则是因为 `AnalyzeNative` 只检查可达的基本块，可达的块里读写表字段、读写全局变量的指令要有填好的内联缓存才翻译；从不执行的一侧内联缓存一直是空的，
+  把它算作可达，整个函数就留在解释器里。去掉这条规则时，耗时表最后两行的内核在 P4 上进入升层代码 0 次，六个排列的中位数是 388.33 和 444.51 ms。
+  省掉一次测试和一次跳转也使前面几行的 P4 少一点：去掉规则时第一、二、四、五行的中位数是 90.81、106.88、87.36、90.68 ms。P3 的翻译不依赖内联缓存，没有这条规则。
   第二种在 linux/arm64 的 P4 上碰到 [#396](https://github.com/Liam0205/wangshu/issues/396)（arm64 的 `TESTSET` 发射不看 `C`，`C` 为 0 时不赋值）：修改前这两类写法生成的是 `JMP` 加两条 `LOADBOOL`，没有 `TESTSET`，在 arm64 上是对的；
   只合入 #406 的修复会让它们在 arm64 上取到寄存器里原来的值（`local z = 7  z = false and b` 得到 7，默认阈值下就出现）。所以 #396 的修复和它的测试 `TestTiered_AndOr` 放在同一组提交里一起合入。
   在 `qemu-aarch64` 里把 arm64 的发射文件换回 #396 修复之前的内容：`TestTiered_BooleanLiteralShortCircuit` 失败（三种升层方式都与解释器不同），`TestTiered_AndOr` 十一段里七段失败；不换时都通过。amd64 上不编译这个文件。
@@ -2093,6 +2102,11 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
     第二个内核把五个以布尔字面量开头的 `and` / `or` 赋给已经有值的局部变量（字面量的测试是 `TESTSET`，没有赋值就留下原来的 7 或 `true`；五处 `LOADBOOL` 加 `TESTSET` 与 `luac5.1 -l` 相同，整个内核与它只差 `a ~= nil` 里的 `nil`，#407 登记的一行）。四种执行方式互相比较并与 `lua5.1` 比较。
     `TestTiered_BooleanLiteralCondition`（P3、P4）：三个内核，分别是用 `break` 退出的 `repeat … until false`、用 `return` 退出的同一种循环、`while false` 循环加上放在数值 for 里的 `if false … elseif`；
     三个内核单独执行时在 P3、P4 上都进入了升层代码。这些写法修改前的结果就是对的，这个测试在去掉修复时也通过，它看的是新的指令在升层代码里的结果。
+    两个测试都要求预热后强制升层的那一遍进入升层代码的次数正好是 8 次和 4 次（每个内核除了强制升层后的第一次调用以外的每一次），少一个内核被编译次数就对不上。
+  - `test/difftest` 的 `TestTiered_DeadBranchBehindBooleanLiteral`（P3、P4）七个内核：恒假的一侧里读表字段、写表字段、读全局变量，写法是 `if false`、`while false`、`elseif false`、
+    `false and G`、`true or t.missing`，后两种各有一个赋给已有值的局部变量的版本（测试是 `TESTSET`，赋值要发生）。要求正好进入升层代码 14 次。
+    `internal/gibbous/jit/peroptranslator` 的 `TestPJ10Native_CFG_LoadBoolPastItsTest`（P4）：手写的指令序列上，`LOADBOOL` 的后继和 `TESTSET` 的目标寄存器逐种核对
+    （字面量真假 × 测试的 `C` × `TEST` / `TESTSET`、测的是别的寄存器、后面不是测试、`C` 不为 0 的 `LOADBOOL`、序列在代码末尾）。
   - 去掉修复（`go test -overlay`）：`TestBooleanLiteralOperandIsTested` 三段、`TestBooleanLiteralConditionIsTested` 四段、`TestSetListBatchWordIsLeftAlone` 六段失败；`TestDiff_BooleanLiteralShortCircuit` 失败（4802 个里 980 个不同）；
     `TestDiff_StatementBeforeBooleanLiteral` 失败（816 次里 84 次不同）；`TestDiff_ConstructorBeforeBooleanLiteral` 五段失败；`TestTiered_BooleanLiteralShortCircuit` 在 P3、P4 上失败。
 - **变异**（默认构建，包与上一节的表相同，每行改一处）：
@@ -2102,6 +2116,20 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | `goIfTrue` 对字面量 `false` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestSetListBatchWordIsLeftAlone` 里五段（三段 `false and`、`while false`、`if false`），`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的四段（`true or` 以外的） |
   | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 三段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
   | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的三段（作条件的三种），另有 `TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
+
+  P4 控制流图的那条规则（`loadBoolContinuation`）另外做了七种改法，P4 构建，跑 `internal/gibbous/jit/peroptranslator`、`internal/crescent` 两个包，以及 `test/difftest` 里名字以 `TestTiered`、`TestP4`、`TestAuto` 开头的测试和上面三个 `TestDiff_`：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | 测试走哪一侧算成相反的 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 九段，`TestPJ10_Compare_NaN_LTLE` 两段，`TestTiered_BooleanLiteralShortCircuit`，`TestTiered_BooleanLiteralCondition`，`TestTiered_DeadBranchBehindBooleanLiteral` |
+  | 经过 `TESTSET` 时不做它的赋值 | `TestTiered_BooleanLiteralShortCircuit`，`TestTiered_DeadBranchBehindBooleanLiteral` |
+  | `TESTSET` 不走跳转的一侧时也赋值 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 两段（不赋值的两种） |
+  | 只认 `TEST`，不认 `TESTSET` | `TestPJ10Native_CFG_LoadBoolPastItsTest` 四段，`TestTiered_DeadBranchBehindBooleanLiteral` |
+  | `TEST` 测的是别的寄存器时也越过它 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段 |
+  | `TESTSET` 测的是别的寄存器时也越过它 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段 |
+  | 不看 `LOADBOOL` 自己的 `C` | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段，`TestPJ10_Compare_NaN_LTLE` 两段，`TestDiff_BooleanLiteralShortCircuit`，`TestTiered_StepBudgetLineInWhileAndRepeat` 两段，`TestTiered_ContextCancelLineInLoops` 两段 |
+
+  第三行和第五、六行只有手写指令序列的那个测试看得到：前端给布尔字面量生成的测试总是走跳转的一侧，测的也总是刚装进去的那个寄存器，另外几种情况脚本写不出来。
 
 ## 2026-12-02：内层函数用到的全局变量名被登记进外层函数的常量表（#415）
 
