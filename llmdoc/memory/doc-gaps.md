@@ -168,6 +168,9 @@
   或者共享表（8192 个槽位）占满之后没有槽位的函数直接递归，默认阈值下就出现。原因是 `p3Code.Run` 每次都用同一个 wazero `Function`，它在上一次调用返回之前不能再被调用。
   现在每一层嵌套各用一个，最外层返回时只留 64 个。记录在 [P3 implementation-progress §20](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
+- **P3 共享表占满之后，没有槽位的函数递归时每一层都嵌套一次 `Run`，再进入的水位管不到** — 结果正确，19000 层约 110 ms（解释器 5 ms），每层一个各占一段栈的 wazero `Function`。
+  登记在 [#417](https://github.com/Liam0205/wangshu/issues/417)。
+
 - **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
   登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
 
