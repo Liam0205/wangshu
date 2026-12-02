@@ -779,6 +779,11 @@ func emitTerminatorArm64(buf *codeBuf, c *cfg, bb *basicBlock, bbID int, ins byt
 		if len(bb.succs) != 1 {
 			return fmt.Errorf("LOADBOOL terminator with %d succs at pc %d", len(bb.succs), pc)
 		}
+		// The edge may pass a TESTSET of the loaded register
+		// (loadBoolContinuation); its store is done here.
+		if _, set := loadBoolContinuation(c.proto.Code, pc); set >= 0 {
+			emitLOADBOOLArm64_valueOnly(buf, uint8(set), b)
+		}
 		emitJMPArm64Fixup(buf, bb.succs[0])
 	case bytecode.TAILCALL:
 		// Issue #112: mono self-tail-call loops in-segment (mirror of

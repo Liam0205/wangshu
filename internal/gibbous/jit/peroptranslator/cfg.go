@@ -114,8 +114,9 @@ func (c *cfg) reachableBlocks() map[int]bool {
 }
 
 // linkSuccs connects a BB to its successors by terminator semantics — same
-// rules as P3 wasm CFG. LOADBOOL picks single live edge by C field
-// (mirrors the fix at internal/gibbous/wasm/cfg.go).
+// rules as P3 wasm CFG, but for LOADBOOL: its single live edge is picked by
+// the C field as there, and then taken past a test of the loaded register
+// (loadBoolContinuation).
 func (c *cfg) linkSuccs(bb *basicBlock) {
 	code := c.proto.Code
 	lastPC := bb.endPC - 1
@@ -152,16 +153,54 @@ func (c *cfg) linkSuccs(bb *basicBlock) {
 		addSucc(lastPC + 1)
 		addSucc(lastPC + 2)
 	case bytecode.LOADBOOL:
-		if bytecode.C(last) != 0 {
-			addSucc(lastPC + 2)
-		} else {
-			addSucc(lastPC + 1)
-		}
+		next, _ := loadBoolContinuation(code, lastPC)
+		addSucc(next)
 	case bytecode.RETURN, bytecode.TAILCALL:
 		// function exit — no successors
 	default:
 		addSucc(lastPC + 1)
 	}
+}
+
+// loadBoolContinuation returns the pc at which execution goes on after the
+// LOADBOOL at pc, and the register a TESTSET it passes on the way stores the
+// loaded value in (-1 when there is none).
+//
+// LOADBOOL goes on at pc+1, or at pc+2 when its C is set. When the instruction
+// there is a TEST or a TESTSET of the register just loaded, its outcome is
+// known, and the edge goes straight to the side it takes; the test stays where
+// it is for the jumps that reach it with another value in the register. This
+// is what a literal false as a condition compiles to (`if false then`, `while
+// false do`, `false and x`, `true or x`): LOADBOOL, TEST, JMP. Without it both
+// sides of the test count as reachable, and AnalyzeNative turns the whole
+// function down for a table or global access in the side that never runs: its
+// inline cache stays empty.
+func loadBoolContinuation(code []bytecode.Instruction, pc int32) (next int32, set int) {
+	ins := code[pc]
+	next = pc + 1
+	if bytecode.C(ins) != 0 {
+		next = pc + 2
+	}
+	if next+2 >= int32(len(code)) {
+		return next, -1
+	}
+	test := code[next]
+	// Both run the JMP behind them when the truth of the tested register
+	// equals C, and skip it otherwise; TESTSET stores before it jumps.
+	taken := (bytecode.B(ins) != 0) == (bytecode.C(test) != 0)
+	switch {
+	case bytecode.Op(test) == bytecode.TEST && bytecode.A(test) == bytecode.A(ins):
+		if taken {
+			return next + 1, -1
+		}
+		return next + 2, -1
+	case bytecode.Op(test) == bytecode.TESTSET && bytecode.B(test) == bytecode.A(ins):
+		if taken {
+			return next + 1, bytecode.A(test)
+		}
+		return next + 2, -1
+	}
+	return next, -1
 }
 
 // closurePseudoSkip returns the number of pseudo-instruction words that

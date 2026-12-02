@@ -1024,6 +1024,11 @@ func emitTerminator(buf *codeBuf, c *cfg, bb *basicBlock, bbID int, ins bytecode
 		if len(bb.succs) != 1 {
 			return fmt.Errorf("LOADBOOL terminator with %d succs at pc %d", len(bb.succs), pc)
 		}
+		// The edge may pass a TESTSET of the loaded register
+		// (loadBoolContinuation); its store is done here.
+		if _, set := loadBoolContinuation(c.proto.Code, pc); set >= 0 {
+			emitLOADBOOL_valueOnly(buf, uint8(set), b)
+		}
 		emitJMP(buf, bb.succs[0])
 	default:
 		// Non-terminator that happens to sit at BB end (rare): just
