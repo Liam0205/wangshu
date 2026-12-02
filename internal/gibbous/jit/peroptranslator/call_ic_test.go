@@ -181,3 +181,51 @@ func TestCallIC_ForgetIntrinsicCallee(t *testing.T) {
 		}
 	})
 }
+
+// TestCallIC_SettledForIntrinsic: the dispatcher skips PopulateHostIntrinsic
+// exactly where it would leave the slot's callee alone.
+func TestCallIC_SettledForIntrinsic(t *testing.T) {
+	callee := uint64(value.TagFunction)<<48 | 0x1230
+	other := uint64(value.TagFunction)<<48 | 0x4560
+	for _, c := range []struct {
+		name    string
+		prepare func(ic *CallIC)
+		want    bool
+	}{
+		{"an empty slot", func(*CallIC) {}, false},
+		{"the same closure and kind", func(ic *CallIC) { ic.PopulateHostIntrinsic(1, callee) }, true},
+		{"another closure", func(ic *CallIC) { ic.PopulateHostIntrinsic(1, other) }, false},
+		{"the same closure as another kind", func(ic *CallIC) { ic.PopulateHostIntrinsic(2, callee) }, false},
+		{"a Lua slot", func(ic *CallIC) { ic.Populate(5, 1, 4, 0) }, false},
+		{"a slot the closure was forgotten from", func(ic *CallIC) {
+			ic.PopulateHostIntrinsic(1, callee)
+			ic.ForgetIntrinsicCallee(callee)
+		}, false},
+		{"a slot stuck on two intrinsics", func(ic *CallIC) {
+			ic.PopulateHostIntrinsic(1, callee)
+			ic.PopulateHostIntrinsic(1, other)
+		}, true},
+		{"a slot stuck on a host function", func(ic *CallIC) { ic.Populate(0, 0, 0, CallICFlagIsHost) }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var ic CallIC
+			c.prepare(&ic)
+			before := ic
+			if got := ic.SettledForIntrinsic(1, callee); got != c.want {
+				t.Errorf("SettledForIntrinsic = %v, want %v (slot %+v)", got, c.want, ic)
+			}
+			if ic != before {
+				t.Errorf("SettledForIntrinsic changed the slot: %+v, was %+v", ic, before)
+			}
+			if !c.want {
+				return
+			}
+			misses := ic.Misses
+			ic.PopulateHostIntrinsic(1, callee)
+			ic.Misses = misses
+			if ic != before {
+				t.Errorf("PopulateHostIntrinsic changed a settled slot: %+v, was %+v", ic, before)
+			}
+		})
+	}
+}

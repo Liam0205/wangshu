@@ -587,6 +587,18 @@ func (ic *CallIC) PopulateHostIntrinsic(kind uint8, calleeVal uint64) {
 	storeByte(&ic.Flags, CallICFlagIsIntrinsic|CallICFlagIsHost)
 }
 
+// SettledForIntrinsic reports whether PopulateHostIntrinsic(kind, calleeVal)
+// would leave the slot's callee as it is: the slot is Stuck, or it caches
+// this very closure as this intrinsic already. Misses does not count the
+// observations this turns away at a Stuck slot.
+func (ic *CallIC) SettledForIntrinsic(kind uint8, calleeVal uint64) bool {
+	flags := loadByte(&ic.Flags)
+	if flags&CallICFlagStuck != 0 {
+		return true
+	}
+	return flags&CallICFlagIsIntrinsic != 0 && ic.IntrinsicCalleeVal == calleeVal && ic.IntrinsicID == kind
+}
+
 // ForgetIntrinsicCallee takes the slot off the intrinsic fast path if it
 // caches callee: the closure is being collected, so its value no longer
 // identifies it. The slot goes back to empty, as if the site had seen no
