@@ -47,8 +47,9 @@ var CallInlineFastHitCount atomic.Int64
 // Spike 1 probe).
 //
 // CallICPopulateCount: every observation populateCallIC hands to the
-// slot of its CALL site. It leaves out a callee the host could not
-// describe, which is dropped first.
+// slot of its CALL site. It leaves out the ones it drops first: a callee
+// the host could not describe, and a math intrinsic the slot is settled
+// for.
 // CallICWarmedCount: subset that transitioned an empty slot to
 // populated (first-time observation with a non-zero, non-host protoID).
 //
@@ -423,7 +424,6 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 	if observed == 0 {
 		return
 	}
-	CallICPopulateCount.Add(1)
 	// Math-intrinsic host closure (issue #77): kind rides bits 56..63 and
 	// the closure GCRef rides bits 0..47. Reconstruct the full callee
 	// value (MakeGC(TagFunction, gcref)) for the segment's identity guard
@@ -432,12 +432,21 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 	if kind := observedIntrinsicKind(observed); kind != 0 {
 		gcref := observed & 0x0000_FFFF_FFFF_FFFF
 		calleeVal := uint64(value.TagFunction)<<48 | gcref
+		// This branch runs before the call (see the HelperCall case), on
+		// every call of a site that does not inline its intrinsic: one
+		// with three arguments or more, or a Stuck one. Nothing is left to
+		// record for those once the first call has been seen.
+		if c.callICs[idx].SettledForIntrinsic(kind, calleeVal) {
+			return
+		}
+		CallICPopulateCount.Add(1)
 		c.callICs[idx].PopulateHostIntrinsic(kind, calleeVal)
 		if c.callICs[idx].Flags&CallICFlagStuck == 0 {
 			CallICIntrinsicCount.Add(1)
 		}
 		return
 	}
+	CallICPopulateCount.Add(1)
 	protoID := uint32(observed)
 	numParams := uint8(observed >> 32)
 	maxStack := uint8(observed >> 40)

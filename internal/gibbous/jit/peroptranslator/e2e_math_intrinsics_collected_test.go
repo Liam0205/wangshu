@@ -304,3 +304,56 @@ end`)
 		})
 	}
 }
+
+// TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain is about the sites
+// that call a math intrinsic through the host every time: one that passes
+// three arguments, which the segment does not inline, and one that went Stuck
+// on a second intrinsic. The dispatcher looks at the callee before each of
+// those calls (see CalleeCollectedDuringItsFirstCall for why before); once the
+// slot is settled there is nothing to record, and the slot is left alone.
+func TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain(t *testing.T) {
+	const kernel = `
+function G372(n)
+  local s = 0
+  for i = 1, n do
+    local t = i + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10
+    s = s + %s + t
+  end
+  return s
+end
+local r
+for w = 1, 300 do r = G372(3) end
+return r`
+	for _, c := range []struct {
+		name, call, settle, want string
+	}{
+		// t adds up to 500500 + 1000 * 55; the call to 7 * 7 + (8 + ... + 1000).
+		{"three arguments", "math.max(i, 3, 7)", ``, "1056021"},
+		// The site is warmed up on math.sqrt; math.abs makes it Stuck.
+		{"a stuck site", "math.sqrt(i)", `math.sqrt = math.abs`, "1056000"},
+	} {
+		for _, tier := range intrinsicTiers {
+			t.Run(c.name+"/"+tier.name, func(t *testing.T) {
+				st := wangshu.NewState(wangshu.Options{})
+				tier.setup(st)
+				runOn(t, st, strings.Replace(kernel, "%s", c.call, 1))
+				runOn(t, st, c.settle+` return G372(3)`)
+
+				entries := st.GibbousEntries()
+				helpers, populated := peroptranslator.DispatchHelperCount.Load(), peroptranslator.CallICPopulateCount.Load()
+				if got := runOn(t, st, `return G372(1000)`); got != c.want {
+					t.Errorf("G(1000) = %s, want %s", got, c.want)
+				}
+				if st.GibbousEntries() == entries {
+					t.Fatalf("the kernel did not run as compiled code")
+				}
+				if n := peroptranslator.DispatchHelperCount.Load() - helpers; n < 1000 {
+					t.Fatalf("the kernel went to the host %d times in 1000 iterations: its call is not the kind this test is about", n)
+				}
+				if n := peroptranslator.CallICPopulateCount.Load() - populated; n != 0 {
+					t.Errorf("the settled site was handed its callee %d more times", n)
+				}
+			})
+		}
+	}
+}
