@@ -56,9 +56,9 @@ func fullCallTablePrefix() string {
 // entered again before its own helper has returned (issue #399): a recursive function without
 // a slot in the call table. Its call of itself goes to Go, which enters its compiled code
 // once more, so a recursion n levels deep is n entries nested in one another, each of which
-// needs a stack of its own. The depths go past the number of nested entry functions a code
-// keeps between calls, and come back to small ones afterwards; level 70 recurses a second
-// time after its first recursion has returned, with more levels still open above it.
+// needs a stack of its own. The last two depths go past the number of nested entry functions
+// a code keeps between calls; level 70 recurses a second time after its first recursion has
+// returned, with more levels still open above it.
 //
 // The run under force-all enters compiled code 577 times when it goes that way: for every
 // depth n but the first one (whose calls compile R and rec and still run in the interpreter),
