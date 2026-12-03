@@ -106,6 +106,7 @@ func registerNamespaced(st *crescent.State, ns string, fns []entry, intrinsics m
 		st.SetTableField(tbl, e.name, value.MakeGC(value.TagFunction, cl))
 	}
 	st.SetGlobal(ns, value.MakeGC(value.TagTable, tbl))
+	st.KeepLibTable(tbl)
 	return tbl
 }
 

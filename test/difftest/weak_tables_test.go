@@ -146,6 +146,31 @@ prev = nil
 collectgarbage() collectgarbage()
 return count(own), count(plain), count(a), count(b), count(chain), head ~= nil`,
 		"100\t0\t100\t100\t100\ttrue"},
+	// The global table with weak values: the library tables stay, lua5.1 holds them in its
+	// registry as well. SCRATCH is held by the global table only and goes, which shows that the
+	// mode took effect. The functions of the global table are saved and put back, because the
+	// harness that prints the results for lua5.1 looks its functions up after the chunk returns.
+	{"library_tables_outlive_a_weak_global_table", `
+local saved = {}
+for k, v in pairs(_G) do if type(v) == "function" then saved[k] = v end end
+local type, pairs, rawget, setmetatable, collectgarbage = type, pairs, rawget, setmetatable, collectgarbage
+local names = {"string", "table", "math", "os", "io", "coroutine", "debug"}
+local function probe(weaken)
+  SCRATCH = {}
+  weaken()
+  collectgarbage() collectgarbage()
+  local out = ""
+  for i = 1, #names do out = out .. names[i] .. "=" .. type(rawget(_G, names[i])) .. " " end
+  out = out .. "SCRATCH=" .. type(SCRATCH) .. " floor=" .. type(math and math.floor) .. " stdout=" .. type(io and io.stdout)
+  setmetatable(_G, nil)
+  for k, v in pairs(saved) do _G[k] = v end
+  return out
+end
+local a = probe(function() setmetatable(_G, {__mode = "v"}) end)
+local b = probe(function() local mt = {} setmetatable(_G, mt) mt.__mode = "v" end)
+return a, b, a == b`,
+		"string=table table=table math=table os=table io=table coroutine=table debug=table SCRATCH=nil floor=function stdout=userdata\t" +
+			"string=table table=table math=table os=table io=table coroutine=table debug=table SCRATCH=nil floor=function stdout=userdata\ttrue"},
 }
 
 // runWeakCase runs src on a fresh State. stress collects at every safepoint.
