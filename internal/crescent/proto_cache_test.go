@@ -85,3 +85,94 @@ func TestProtoCache_ArenaStaysProportionalToTheLoads(t *testing.T) {
 	}
 	checkProtoCache(t, st)
 }
+
+// TestProtoCache_OneLoadThatNeedsTheRoomDoubledTwice: a chunk can bring more
+// protos than twice the room there is, and the first chunk a State loads can
+// have more than the sixteen the first segment holds.
+func TestProtoCache_OneLoadThatNeedsTheRoomDoubledTwice(t *testing.T) {
+	chunk := func(functions int) compiled {
+		src := "local fs = {}\n"
+		for i := 0; i < functions; i++ {
+			src += "fs[#fs + 1] = function(a, b) return a end\n"
+		}
+		prog := mustCompile(t, []byte(src+"return fs"))
+		if len(prog.protos) != functions+1 {
+			t.Fatalf("the chunk of %d functions has %d protos", functions, len(prog.protos))
+		}
+		return prog
+	}
+	st := New()
+	// 41 protos into an empty cache: 16 is doubled to 32 and to 64.
+	small := chunk(40)
+	st.LoadProgram(small.mainID, small.protos)
+	checkProtoCache(t, st)
+	if st.protoCacheCap != 64 {
+		t.Errorf("room for %d protos after loading 41, want 64", st.protoCacheCap)
+	}
+	// 501 more make 542: 128 and 256 and 512 are too small.
+	large := chunk(500)
+	st.LoadProgram(large.mainID, large.protos)
+	checkProtoCache(t, st)
+	if st.protoCacheCap != 1024 {
+		t.Errorf("room for %d protos after loading 542, want 1024", st.protoCacheCap)
+	}
+}
+
+// TestProtoCache_AllocationFailsWhenTheSegmentMoves: the arena can be at its
+// limit when the cache needs a larger segment, and a State is used again after
+// such a failure. The State must not be left recording a segment it has freed:
+// the next load would free it a second time, and the allocator would hand the
+// same block out twice.
+func TestProtoCache_AllocationFailsWhenTheSegmentMoves(t *testing.T) {
+	prog := mustCompile(t, []byte(`return 0`))
+	st := NewWithOptions(arena.Options{MaxBytes: 64 << 10})
+	for i := 0; i < int(protoCacheMinCap); i++ {
+		st.LoadProgram(prog.mainID, prog.protos)
+	}
+	checkProtoCache(t, st)
+	// Fill the arena until it cannot give the 32 words the next segment needs.
+	func() {
+		defer func() { _ = recover() }()
+		for {
+			st.arena.AllocWords(32)
+		}
+	}()
+	for st.arena.FreeBytes() >= 16 {
+		func() {
+			defer func() { _ = recover() }()
+			st.arena.AllocWords(2)
+		}()
+	}
+	seg, room, free := st.protoCacheRef, st.protoCacheCap, st.arena.FreeBytes()
+	for attempt := 1; attempt <= 3; attempt++ {
+		failed := func() (failed bool) {
+			defer func() { failed = recover() != nil }()
+			st.LoadProgram(prog.mainID, prog.protos)
+			return false
+		}()
+		if !failed {
+			t.Fatalf("load %d after the arena filled up succeeded; the test did not fill the arena", attempt)
+		}
+		if st.protoCacheRef != seg || st.protoCacheCap != room {
+			t.Fatalf("after failed load %d the cache is at %#x with room for %d, want %#x and %d",
+				attempt, uint32(st.protoCacheRef), st.protoCacheCap, uint32(seg), room)
+		}
+		if got := st.arena.FreeBytes(); got > free {
+			t.Fatalf("failed load %d put %d bytes on the free lists: the segment in use was freed", attempt, got-free)
+		}
+		if base := uint32(st.arena.WordAt(st.protoCacheBaseRef)); base != uint32(seg) {
+			t.Fatalf("after failed load %d the base mirror word is %#x, segment at %#x", attempt, base, uint32(seg))
+		}
+	}
+	// The words of the sixteen protos that were cached are still theirs.
+	for pid := uint32(0); pid < protoCacheMinCap; pid++ {
+		p := st.protos[pid]
+		want := uint64(p.MaxStack) | uint64(p.NumParams)<<16
+		if p.IsVararg {
+			want |= 1 << 24
+		}
+		if got := st.arena.WordAt(arena.GCRef(uint32(seg) + pid*8)); got != want {
+			t.Fatalf("cache word of proto %d = %#x after the failed loads, want %#x", pid, got, want)
+		}
+	}
+}
