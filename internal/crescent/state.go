@@ -334,8 +334,8 @@ type State struct {
 	// TailCall; publishRegBase also writes it from okStatus, when a helper
 	// found the value stack moved, and from TForLoop when the loop ends. Every
 	// reader reads the word before it calls anything else, so a value is never
-	// read after a later write. 0 = not allocated (also allocated in non-p3 builds, so the
-	// offset logic is unified).
+	// read after a later write. 0 = not allocated (also allocated in non-p3
+	// builds, so the offset logic is unified).
 	ciTransferRef arena.GCRef
 
 	// ciDepthRef is the linear-memory mirror word of the main thread's frame depth

@@ -20,3 +20,7 @@ const stackMoveKernelEntries = 0
 // reentryKernelEntries is 0 for P4, as stackMoveKernelEntries is: the kernels of
 // TestTiered_KernelEnteredAgainFromItsOwnHelper only have their results compared.
 const reentryKernelEntries = 0
+
+// reentryCallerEntries is 0 for P4 for the same reason: the kernels of
+// TestTiered_CallerEnteredAgainFromItsCalleesHelper only have their results compared.
+const reentryCallerEntries = 0

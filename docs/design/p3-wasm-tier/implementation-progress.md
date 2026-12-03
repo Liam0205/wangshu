@@ -955,9 +955,9 @@ end
 
   | 改法 | 失败的测试 |
   |---|---|
-  | `syncCurFromSeg` 不读栈顶字 | `TestPW10ZeroCross_GoTopAfterReturnFast`、`TestSyncCurFromSeg_TakesTheTopFromItsWord`、`TestTiered_CallbackAfterCompiledCall` 的十一段、`TestTiered_StackGrowsAfterCompiledCall`、`TestTiered_CallbackAfterCalleeRunThroughRun`、`TestSafepoint_FinalizerAfterReturnFast` 的两段（§19） |
+  | `syncCurFromSeg` 不读栈顶字 | `TestPW10ZeroCross_GoTopAfterReturnFast`、`TestSyncCurFromSeg_TakesTheTopFromItsWord`、`TestTiered_CallbackAfterCompiledCall` 的十一段、`TestTiered_StackGrowsAfterCompiledCall`、`TestTiered_CallbackAfterCalleeRunThroughRun`、`TestSafepoint_FinalizerAfterReturnFast` 的三段（§19） |
   | 只在帧深度变了的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（帧深度没变的那一半）、`TestTiered_CallbackAfterCalleeRunThroughRun` |
-  | 只在帧深度没变的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（另一半）、`TestTiered_CallbackAfterCompiledCall` 的两段（操作数是参数的 `__add`、`__concat`）、`TestSafepoint_FinalizerAfterReturnFast` 的两段 |
+  | 只在帧深度没变的时候读 | `TestSyncCurFromSeg_TakesTheTopFromItsWord`（另一半）、`TestTiered_CallbackAfterCompiledCall` 的两段（操作数是参数的 `__add`、`__concat`）、`TestSafepoint_FinalizerAfterReturnFast` 的三段 |
   | `arena_p3.go` 里的 `wasmTier` 改成 `false` | 第一行的全部，加上 §19 的 `TestTiered_ValueStackMovesInAMetamethod` 十五段、`TestAllocatingHelpers_FinalizerMovesTheStack` 三段，以及另外两个测试里泛型 for 的各一段（`TestTiered_ClosureAtTheEndOfABlock`、`TestTiered_KernelEnteredAgainFromItsOwnHelper`） |
 
   第二种改法由共享表占满的那个测试发现（第二到第六次调用返回的和是 26 而不是 78）：被调函数经 `code.Run` 执行完时 Go 已经同步过帧深度，调用方之后才在 Wasm 里写回自己的栈顶，加法的助手进来时帧深度没变、栈顶是旧的。
@@ -1024,9 +1024,10 @@ end
   `CLOSURE` 的 Wasm 代码也只认状态 1。
 - **修法**：`Safepoint` 在回收之前先做一次同步（`syncCurFromSeg`）；终结器的帧让值栈搬了位置时，它和 §19.2 的助手一样返回 2，Wasm 一侧用 `emitHelperStatus` 处理。
   `NewTable`、`SetList`、`Closure` 成功时也返回 `okStatus`；`CLOSURE` 的 Wasm 代码改用 `emitHelperStatus`（`NEWTABLE`、`SETLIST` 本来就经过它）。
-- **验证**：`internal/crescent`（P3 构建）的 `TestSafepoint_FinalizerAfterReturnFast` 两段。`f` 调用 `work`（两个都升层），声明十六个局部变量，再执行一个 `while` 循环；循环体只有数字加法和比较，到 Go 的唯一途径是循环跳回处的检查点。
-  测试手工登记一个 `__gc` 是 Lua 函数的 userdata，打开「每个安全点都回收」。一段的终结器有六个局部变量；另一段的终结器递归 300 层，让值栈搬位置。
-  两段都断言 `f` 的结果、终结器正好执行一次、`work` 经 `call_indirect` 到达、检查点助手至少被调用一次。
+- **验证**：`internal/crescent`（P3 构建）的 `TestSafepoint_FinalizerAfterReturnFast` 三段。`f` 调用 `work`（两个都升层），声明十六个局部变量，再执行一个 `while` 循环；循环体只有数字加法和比较，到 Go 的唯一途径是循环跳回处的检查点。
+  测试手工登记一个 `__gc` 是 Lua 函数的 userdata，打开「每个安全点都回收」。一段的终结器有六个局部变量；另两段的终结器递归 300 层，让值栈搬位置，其中一段先给 State 设一个步数预算：
+  检查点助手在启用了步数预算或 context 时先记账、查预算，从另一个出口返回。
+  三段都断言 `f` 的结果、终结器正好执行一次、`work` 经 `call_indirect` 到达、检查点助手至少被调用一次。
   `TestAllocatingHelpers_FinalizerMovesTheStack` 三段，每个助手一段：`f` 没有循环，十六个局部变量之后只有一条被测的语句（`local tt = {}`、`local tt = {b, drop(), b}`、
   `local tt = function() return b end`），终结器递归 300 层。带元素的表构造式先执行 `NEWTABLE` 再执行 `SETLIST`，为了让回收落在 `SETLIST` 的助手里，那个 userdata 先由一个 upvalue 持有，
   构造式中间调用的 `drop()` 才放开它（给 upvalue 赋值和返回都不经过回收点）。三段都断言 `f` 的结果、进入升层代码正好一次、终结器正好执行一次。
@@ -1038,7 +1039,7 @@ end
   | 改法 | 失败的测试 |
   |---|---|
   | `TailCall` 不写中转字 | `TestTiered_CalleeEndsInATailCall` 的前五段 |
-  | `okStatus` 总是返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的前十二段、`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的一段、`TestAllocatingHelpers_FinalizerMovesTheStack` 的三段 |
+  | `okStatus` 总是返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的前十二段、`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的两段、`TestAllocatingHelpers_FinalizerMovesTheStack` 的三段 |
   | `okStatus` 返回 2 但不写中转字 | 同上 |
   | `Arith` 成功时返回 0 | `TestTiered_ValueStackMovesInAMetamethod` 的 `add` |
   | `Unm` 成功时返回 0 | 同一个测试的 `unary_minus` |
@@ -1051,13 +1052,15 @@ end
   | `Compare` 不带 bit2 | `lt`、`le`、`lt_as_a_condition` |
   | `Eq` 不带 bit2 | `eq` |
   | `Compare` 把这一位放在 bit3 | `lt`、`le`、`lt_as_a_condition` |
-  | `emitHelperStatus` 收到 2 时不重新读 `$base` | `add`、`unary_minus`、`concat`、`index`、`newindex`、`method_lookup`、`global_read`、`global_write`，`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的一段，`TestAllocatingHelpers_FinalizerMovesTheStack` 的三段 |
+  | `emitHelperStatus` 收到 2 时不重新读 `$base` | `add`、`unary_minus`、`concat`、`index`、`newindex`、`method_lookup`、`global_read`、`global_write`，`TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的两段，`TestAllocatingHelpers_FinalizerMovesTheStack` 的三段 |
   | `emitHelperStatus` 把不是 0 的状态都当成出错 | 同上 |
   | `emitUnpackCompare` 只看 bit1 | `lt`、`le`、`lt_as_a_condition`、`eq` |
   | `emitUnpackCompare` 看到 bit2 时不重新读 `$base` | 同上 |
-  | `Safepoint` 不同步 | `TestSafepoint_FinalizerAfterReturnFast` 的两段 |
-  | `Safepoint` 成功时返回 0 | 同一个测试值栈搬位置的一段 |
-  | 检查点处的 Wasm 代码只认状态 1 | 同上 |
+  | `Safepoint` 不同步 | `TestSafepoint_FinalizerAfterReturnFast` 的三段 |
+  | `Safepoint` 成功时返回 0（两个出口都改） | 同一个测试值栈搬位置的两段 |
+  | 只改没有启用步数预算和 context 时的那个出口 | 同一个测试的 `a_handler_that_moves_the_value_stack` |
+  | 只改启用了步数预算或 context 时的那个出口 | 同一个测试的 `a_handler_that_moves_the_value_stack_under_a_step_budget` |
+  | 检查点处的 Wasm 代码只认状态 1 | `TestSafepoint_FinalizerAfterReturnFast` 值栈搬位置的两段 |
   | `TForLoop` 结束循环时不写中转字 | `TestTiered_ValueStackMovesInAMetamethod` 的三段泛型 for，`TestTiered_ClosureAtTheEndOfABlock` 的 `the_last_statement_of_a_generic_for`，`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `a_generic_for` |
   | `TFORLOOP` 的退出分支不读中转字 | `TestTiered_ValueStackMovesInAMetamethod` 的 `a_generic_for_whose_last_call_moves_the_stack`、`a_generic_for_whose_host_iterator_moves_the_stack` |
   | `NewTable` 成功时返回 0 | `TestAllocatingHelpers_FinalizerMovesTheStack` 的 `newtable` |
@@ -1067,7 +1070,7 @@ end
 
   倒数第六行失败的五段里有三段的值栈并没有在最后一次调用里搬位置：退出分支现在每次都读中转字，Go 一侧不写的话读到的是别处留下的旧值。
 
-- **批量内核**：§18 的独立审查生成了 11424 个内核（被调函数 8 种 × 调用点 8 种 × 调用之后的局部变量 1、16、60 个 × 调用之后执行的语句 42 种，另有四种外层写法），参照输出来自 `lua5.1`。
+- **批量内核**：§18 的独立审查生成了 11424 个内核（被调函数 8 种、调用点 8 种、调用之后的局部变量 1、16、60 个、调用之后执行的语句 42 种、四种外层写法互相搭配；不是全部组合，各种被调函数的个数在 1008 到 1680 之间），参照输出来自 `lua5.1`。
   在 P3 上按四种方式各执行一遍（一开始就强制升层、预热后强制升层、降低阈值、默认阈值），与参照不同的个数：
 
   | 版本 | 强制升层（两种） | 降低阈值、默认阈值 |
@@ -1078,8 +1081,8 @@ end
   每种方式下进入过升层代码的内核个数两个版本相同（强制升层 8553 个，另外两种 5774 个），没有内核因为这些修改不再升层。
   另一段脚本来自 #388 的独立审查：调用方在调用前后累加 upvalue、往表里追加记录，被调函数里比较两个带 `__eq` 的对象，另有两层、三层的调用链和五层的递归。
   P3 一开始就强制升层时，master 上处理函数的执行次数和 upvalue 的累加值都偏少（13 行输出全部与 `lua5.1` 不同），这条分支上全部相同；把 `okStatus` 改成总是返回 0，这 13 行又不同，所以它是 #394 的一例。
-  下一轮独立审查另外生成了三组内核，参照输出同样来自 `lua5.1`：A 组 33150 个（被调函数 30 种 × 调用点 9 种 × 调用之后的局部变量 1、16、60 个 × 之后执行的语句 65 种），
-  B 组 8804 个（会回调的语句 × 回调里做的事 6 种：递归、回收、出错被里面的 `pcall` 接住、出错传到外层、协程里 `yield`、再进入升层函数 × 局部变量 4、16 个 × 被调函数 4 种 × 外层 4 种），
+  下一轮独立审查另外生成了三组内核，参照输出同样来自 `lua5.1`：A 组 33150 个（被调函数 30 种、调用点 9 种、调用之后的局部变量 1、16、60 个、之后执行的语句 65 种互相搭配，不是全部组合），
+  B 组 8804 个（会回调的语句、回调里做的事 6 种：递归、回收、出错被里面的 `pcall` 接住、出错传到外层、协程里 `yield`、再进入升层函数，局部变量 4、16 个，被调函数 4 种，外层 4 种，互相搭配），
   C 组 1348 个（同一个函数里连续两条会回调的语句）；另有 120 个先把共享表占满的内核和它们的 70 个对照（内核改成带可变参数的函数），以及带 context 或步数预算的 6000 个抽样。
   P3 上与参照不同的个数，「泛型 for 和三个助手之前」是这条分支上只有 §18、§19.1 和 §19.2 助手状态那几处修改时的提交：
 
@@ -1193,16 +1196,18 @@ end
   （高 2.8%，重叠；这种内核同一个程序执行三次能差 20 ms）。
   `pow` 每次迭代都经 `Arith` 助手，助手入口多了 §18 的读取，出口多了 §19.2 的 `okStatus`；中位数差 2 到 2.5 ms，合每次迭代约 1 纳秒。
   独立审查量过两次 `pow`：一次是 119.25 对 121.97 ms（高 2.3%，7 个排列下范围分开），与上面相符；另一次 6 个排列量到的是 123.9 对 121.2 ms，修改后更快。
+  后一次的「修改后」与这里一致，不同的是「修改前」比这里三次量到的都高 4 ms 左右；它的测量程序不在仓库里，原因没有查清。
+  `table_get` 上那一轮量到过 219.55 对 225.29 ms（高 2.6%，范围重叠），这里两次量的比值是 0.996 和 0.999。
   后一轮独立审查用同样的量法各量 6 个排列（每个排列一次，1 分钟 load 6.2 到 7.6）：`pow` 119.82 / 121.76 / 128.96 对 121.22 / 121.75 / 122.36 ms（比值 1.000，重叠）；
   `closure` 96.69 / 97.49 / 97.86 对 98.00 / 98.28 / 100.83 ms（高 0.8%，范围分开）；`index_meta` 307.61 / 313.31 / 322.09 对 313.90 / 324.25 / 338.54 ms（高 3.5%，6 对全部更慢，范围重叠）；
-  `table_get`、`upvalue`、`setlist`、`tfor_exit`、`entry` 的比值是 1.004、1.002、0.996、0.977、0.993。`index_meta` 是这几种里差得最多的；它每次迭代经 `GetTable` 助手沿 `__index` 的表查一次，这种内核自己的波动也大（上面说过同一个程序执行三次能差 20 ms）。
+  `table_get`、`upvalue`、`setlist`、`tfor_exit`、`entry` 的比值是 1.004、1.002、0.996、0.977、0.993。再后一轮独立审查在 `entry` 上量到 308.73 对 314.62 ms（高 1.9%，6 对里 5 对更慢，范围重叠）；
+  同一种内核它在 P4 的两个排列上也量到高 2.3% 和 0.6%，而 P4 不经过 `p3Code.Run`、几个助手的机器码修改前后逐行相同，所以这个差别归不到 `Run` 里的计数上。`entry` 上三次量到 1.001、0.993、1.019。`index_meta` 是这几种里差得最多的；它每次迭代经 `GetTable` 助手沿 `__index` 的表查一次，这种内核自己的波动也大（上面说过同一个程序执行三次能差 20 ms）。
   `index_meta` 之后又有三次测量。两轮独立审查各量 6 个排列：一轮是 314.20 / 317.14 / 318.20 对 311.88 / 321.66 / 327.01 ms（高 1.4%，6 对里 4 对更慢）；
   另一轮是 325.24 / 335.20 / 348.23 对 320.77 / 322.87 / 337.26 ms（低 3.7%，6 对全部是修改后更快），它把两个版本执行的先后调换再量，各对的比值是 1.016、0.904、1.011、0.980、0.968、0.953。
   这边再量一次：8 个排列，每个排列每个版本执行 5 次取中位数，单数种子先执行修改前、双数种子先执行修改后，1 分钟 load 6.5 到 7.5，
   311.17 / 315.94 / 321.04 对 318.00 / 323.73 / 329.47 ms（高 2.5%，8 对全部更慢，范围重叠；先执行修改前的 4 个排列高 3.3%，先执行修改后的 4 个高 2.2%）。
   六次合起来（表里的 1.1%，上面的 2.8%、3.5%，这里的 1.4%、低 3.7%、2.5%），各次的范围都重叠，方向不完全一致，差别在百分之几以内；这一种内核上有没有代价没有定论。
-  后一次的「修改后」与这里一致，不同的是「修改前」比这里三次量到的都高 4 ms 左右；它的测量程序不在仓库里，原因没有查清。
-  `table_get` 上它量到过 219.55 对 225.29 ms（高 2.6%，范围重叠），这里两次量的比值是 0.996 和 0.999。P4 构建不做 §18 的读取，P4 的 `pow` 一行比值是 0.999。
+  P4 构建不做 §18 的读取，P4 的 `pow` 一行比值是 0.999。
 
 ## 20. issue #399 升层函数在自己的助手返回之前被再次进入（2026-11-30）
 
@@ -1223,6 +1228,7 @@ end
      泛型 for 一行的脚本把 `it` 定义成 `K` 前面的局部函数（`local function it(s, k) if k == 0 then inner() return 1 end end`）。括号里的数是留在返回值位置上的一个寄存器地址，不是固定的：
      它随脚本的写法变（`it` 改成全局函数、驱动的循环包进一个函数，得到的数都不同），同一段脚本换一个执行它的程序或者换一个代码块名也会变。
      最后一行那几种写法为什么没有出错没有查；另外试过的三种（`local z = a + b` 之后再用、一条语句里两次 `__add`、`if a + b == 1 then`）在 master 上也正确。
+     这张表只对这一个骨架成立，不能读成这几种助手不受影响：被再进入的换成调用内核的那个升层函数（下面验证里的第二个测试），十种语句在只用一个 `Function` 时全部出错。
   2. 升层函数互相调用用的共享表（8192 个槽位）占满之后，新升层的函数没有槽位，升层代码调用它们要经 Go（`DoCall` 里的 `code.Run`）。这样的函数直接递归时，每一层都是一次再进入。
      先定义并调用 8300 个小函数，再定义 `local function rec(n) if n == 0 then return 0 end … local r = rec(n - 1) return 1 + r end` 和 `function R(n) local r = rec(n) return r end`，
      强制升层下 `R(0)` 到 `R(6)` 在 master 上输出 `0` 之后报 `attempt to call upvalue 'rec' (a number value)`，应为 `0 1 2 3 4 5 6`。
@@ -1252,6 +1258,11 @@ end
     内核调用三次、每次 20 轮循环，每轮循环引出一次 3 轮的内层调用。四种执行方式同 §18，结果与解释器、与 `lua5.1` 比较；
     P3 上要求预热后强制升层的那一遍正好进入升层代码 62 次：内核的第二、第三次调用各一次，三次调用各引出的 20 次内层调用各一次（第一次调用还由解释器执行，它引出的内层调用已经进入升层代码）。
     把 `Run` 改回每层都用同一个 `Function`，`lt`、`le`、`eq`、`a_generic_for` 四段失败。P4 上只比较结果，`eq` 一段跳过（原因同 §18）。
+  - `test/difftest` 的 `TestTiered_CallerEnteredAgainFromItsCalleesHelper`（P3、P4 都构建）：同样十种语句，被再进入的不是正在执行助手的内核，而是调用它的那个升层函数 `W`。
+    `W` 的循环体调用内核两次，内核的处理函数里再调用 `W`；`W` 和内核都写成局部函数（P3 不编译调用全局函数的函数）。`W` 调内核走 `call_indirect`，留在 `W` 的那段栈上，
+    内核自己没有经过 `Run`，处理函数再调 `W` 时只有 `W` 的 `active` 说明这段栈正在用。P3 上要求预热后强制升层的那一遍正好进入升层代码 123 次
+    （`W` 的三次调用各引出 40 次内层的 `W`，各进入一次；第一次调用还由解释器执行，它的第二次内核调用进入一次；后两次各进入一次）。
+    内核改成带可变参数时是 0 次，`W` 改成带可变参数时是 245 次。把 `Run` 改回每层都用同一个 `Function`，十段全部失败。
   - `test/difftest` 的 `TestTiered_RecursionThroughRunWithAFullCallTable`（只在 P3 构建）：共享表占满之后的递归，深度依次是 0 到 6、100、300，第 70 层在第一次递归返回之后再递归一次；
     断言结果与解释器、与 `lua5.1` 相同，进入升层代码正好 577 次（除第一个深度之外，每个深度 n 是 `R` 一次、`rec` n + 1 次，到得了第 70 层的两个深度各多 70 次）。
   - 上面表里的十种语句和另外试的三种，这条分支上默认阈值和强制升层下每次调用的结果都正确；共享表占满之后 `R(0)` 到 `R(6)`、`R(150)`、`R(190)`、`R(250)`、`R(5000)` 强制升层下与 `lua5.1` 相同。批量内核里共享表占满的一组见 §19.4。
@@ -1259,7 +1270,7 @@ end
 
   | 改法 | 失败的测试 |
   |---|---|
-  | 每一层都用编译时取的那个 `Function` | `TestRun_EnteredAgainFromAHelper`、`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `lt`、`le`、`eq`、`a_generic_for`、`TestTiered_RecursionThroughRunWithAFullCallTable` |
+  | 每一层都用编译时取的那个 `Function` | `TestRun_EnteredAgainFromAHelper`、`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `lt`、`le`、`eq`、`a_generic_for`、`TestTiered_CallerEnteredAgainFromItsCalleesHelper` 的十段、`TestTiered_RecursionThroughRunWithAFullCallTable` |
   | 第二层起都用 `nested` 里的第一个 | `TestRun_EnteredAgainFromAHelper`、`TestTiered_RecursionThroughRunWithAFullCallTable` |
   | 最外层返回时不放掉 | `TestRun_EnteredAgainFromAHelper` |
   | 放掉时只把切片截短（底下的数组还留着那些 `Function`） | `TestRun_EnteredAgainFromAHelper` |

@@ -541,8 +541,9 @@ func (c *Compiler) emitSelf(em *emitter, proto *bytecode.Proto, ins bytecode.Ins
 // bulk write + possible rehash all complete synchronously inside the imported
 // helper, and GC is done by the time the helper returns. What the Wasm side
 // sees of it is the status: 2 when a finalizer the collection ran moved the
-// value stack (emitHelperStatus). Inline translation is complex and low-yield (table construction is
-// not the body of a hot loop) → the helper is simplest (02 §3.4.6/§3.4.7).
+// value stack (emitHelperStatus). Inline translation is complex and low-yield
+// (table construction is not the body of a hot loop) → the helper is simplest
+// (02 §3.4.6/§3.4.7).
 
 // emitNewTable NEWTABLE A B C —— R(A) := {} (via h_newtable; allocation +
 // setReg + safepoint all inside the helper).

@@ -112,10 +112,17 @@ func TestSyncCurFromSeg_TakesTheTopFromItsWord(t *testing.T) {
 // safepoint then has to tell f that its registers are somewhere else, as the other helpers do
 // (issue #394). No script reaches either case yet, because nothing registers a finalizer
 // outside tests.
+//
+// The safepoint has two ways out: with a step budget armed it charges the work done and
+// checks the budget first. The third case goes that way.
 func TestSafepoint_FinalizerAfterReturnFast(t *testing.T) {
-	for _, c := range []struct{ name, handler string }{
-		{"a_handler_with_a_frame_of_its_own", "shallow"},
-		{"a_handler_that_moves_the_value_stack", "deep"},
+	for _, c := range []struct {
+		name, handler string
+		budget        int64
+	}{
+		{"a_handler_with_a_frame_of_its_own", "shallow", 0},
+		{"a_handler_that_moves_the_value_stack", "deep", 0},
+		{"a_handler_that_moves_the_value_stack_under_a_step_budget", "deep", 1 << 30},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			src := `
@@ -174,10 +181,14 @@ return g, f, work, count, ` + c.handler
 			st.SetGlobal("meta395", value.MakeGC(value.TagTable, meta))
 			st.gc.RegisterFinalizer(ud)
 
+			if c.budget > 0 {
+				st.SetStepBudget(c.budget)
+			}
 			st.SetGCStressMode(true)
 			beforeSafe, beforeInd := st.safepointCalls, st.indirectCalls
 			got, e = st.Call(value.GCRefOf(gVal), args, 1)
 			st.SetGCStressMode(false)
+			st.SetStepBudget(0)
 			if e != nil {
 				t.Fatalf("g(20) with f and work promoted: %v", e)
 			}
