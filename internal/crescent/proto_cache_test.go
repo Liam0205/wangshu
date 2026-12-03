@@ -130,21 +130,27 @@ func TestProtoCache_AllocationFailsWhenTheSegmentMoves(t *testing.T) {
 		st.LoadProgram(prog.mainID, prog.protos)
 	}
 	checkProtoCache(t, st)
-	// Fill the arena until it cannot give the 32 words the next segment needs.
-	func() {
-		defer func() { _ = recover() }()
-		for {
-			st.arena.AllocWords(32)
-		}
-	}()
-	for st.arena.FreeBytes() >= 16 {
+	// Set three two-word blocks aside, fill the arena, and give the three back:
+	// each load below gets the main closure of its chunk and fails at the 32
+	// words the next segment needs.
+	var aside [3]arena.GCRef
+	for i := range aside {
+		aside[i] = st.arena.AllocWords(2)
+	}
+	for _, words := range []uint32{32, 2} {
 		func() {
 			defer func() { _ = recover() }()
-			st.arena.AllocWords(2)
+			for {
+				st.arena.AllocWords(words)
+			}
 		}()
+	}
+	for _, ref := range aside {
+		st.arena.Free(ref, 16)
 	}
 	seg, room, free := st.protoCacheRef, st.protoCacheCap, st.arena.FreeBytes()
 	for attempt := 1; attempt <= 3; attempt++ {
+		closures := len(st.loadedCls)
 		failed := func() (failed bool) {
 			defer func() { failed = recover() != nil }()
 			st.LoadProgram(prog.mainID, prog.protos)
@@ -153,12 +159,17 @@ func TestProtoCache_AllocationFailsWhenTheSegmentMoves(t *testing.T) {
 		if !failed {
 			t.Fatalf("load %d after the arena filled up succeeded; the test did not fill the arena", attempt)
 		}
+		// The chunk's main closure is allocated before the cache is extended.
+		if len(st.loadedCls) != closures+1 {
+			t.Fatalf("load %d failed before it got to the cache", attempt)
+		}
 		if st.protoCacheRef != seg || st.protoCacheCap != room {
 			t.Fatalf("after failed load %d the cache is at %#x with room for %d, want %#x and %d",
 				attempt, uint32(st.protoCacheRef), st.protoCacheCap, uint32(seg), room)
 		}
-		if got := st.arena.FreeBytes(); got > free {
-			t.Fatalf("failed load %d put %d bytes on the free lists: the segment in use was freed", attempt, got-free)
+		// Only the main closures have come off the free lists.
+		if got, want := st.arena.FreeBytes(), free-16*uint64(attempt); got != want {
+			t.Fatalf("after failed load %d the free lists hold %d bytes, want %d: the segment in use was freed", attempt, got, want)
 		}
 		if base := uint32(st.arena.WordAt(st.protoCacheBaseRef)); base != uint32(seg) {
 			t.Fatalf("after failed load %d the base mirror word is %#x, segment at %#x", attempt, base, uint32(seg))
