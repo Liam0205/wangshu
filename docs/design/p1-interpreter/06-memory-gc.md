@@ -332,6 +332,9 @@ GC 根 = **不经其它对象就能被程序直接触达的 arena 对象**。漏
 > 所以主线程的栈和开放 upvalue 只在 Run / Call 进行中(它是 `runningThread`)或在 resume 链上时被扫;两次 Run 之间
 > 不是根，`callOnStack` 返回的切片只在下次进入 VM 或宿主触发收集(`Collect()`,或越过阈值的 `MaybeCollectNow()`)之前有效，出错返回前要先关闭 upvalue
 > ([05](./05-interpreter-loop.md) §9.3)。协程的 R4 见 [08](./08-coroutines.md) §6.1。
+>
+> R2 在实现里没有对应的表。官方靠注册表保着的东西里，脚本看得出差别的是库表（`luaL_register` 把每张库表存进注册表的 `_LOADED`，全局表不再引用它时它还在）：
+> 标准库的每张库表登记在 `State.libTables` 里（`KeepLibTable`），由 `visitExtraRefs` 当根扫，所以把全局表设成弱值表、或者把 `math` 这样的全局名字赋成 nil 之后，库表都不会被回收。
 
 **为什么 R5「值栈/CallInfo 本身在 arena 且被 GC 直接当根扫描」而 R7 shadow stack 另设——澄清(任务点名):**
 

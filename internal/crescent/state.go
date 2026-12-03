@@ -97,6 +97,7 @@ type State struct {
 	hostFns       hostFnRegistry    // host function registry (M12)
 	stringLib     arena.GCRef       // string library table (per-type __index for string values, 07 §1.2)
 	stringMeta    arena.GCRef       // shared metatable for string values {__index = string} (PUC parity; getmetatable("") returns it)
+	libTables     []arena.GCRef     // the standard library's tables, roots of every collection (KeepLibTable)
 	cos           coRegistry        // coroutine registry (08; coID = the index a thread object carries)
 
 	// uvOwner records which thread's stack each [open] upvalue belongs to (the
@@ -453,6 +454,14 @@ func (st *State) CompileAndLoad(src []byte, chunkname string) (value.Value, erro
 // __index for string values (backs the `("x"):upper()` syntax, 07 §1.2).
 func (st *State) SetStringLib(t arena.GCRef) { st.stringLib = t }
 
+// KeepLibTable makes a standard library's table a root of every collection.
+// lua5.1 holds each library table in the registry as well as in the global
+// table (luaL_register stores it in _LOADED), so a library stays whole when
+// the script drops its global name or gives the global table weak values:
+// what is still held elsewhere, a function of the library or io.stdout, goes
+// on finding its library.
+func (st *State) KeepLibTable(t arena.GCRef) { st.libTables = append(st.libTables, t) }
+
 // SetStringMeta registers the REAL shared string metatable (PUC shape:
 // {__index = string}). getmetatable("") returns it, and the string
 // __index path reads its __index field live, so scripts mutating the
@@ -659,6 +668,9 @@ func (st *State) visitExtraRefs(visit func(arena.GCRef)) {
 	// build that added the table).
 	if !st.stringMeta.IsNull() {
 		visit(st.stringMeta)
+	}
+	for _, t := range st.libTables {
+		visit(t)
 	}
 	for _, r := range st.pinnedRefs {
 		if !r.IsNull() {
