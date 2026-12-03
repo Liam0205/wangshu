@@ -5,12 +5,13 @@
 // one word longer than the one it freed, so n loads took about 4*n*n bytes of
 // the arena: loadstring("return 0") hit the 2 GiB arena limit between 23000
 // and 23200 loads with "internal VM panic: arena: cannot grow", an error pcall
-// does not catch, and the State was of no use afterwards. lua5.1 runs the
-// same loop in 29 KB.
+// does not catch, and the State could not load another chunk afterwards.
+// lua5.1 runs the same loop in 29 KB.
 
 package regression
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Liam0205/wangshu"
@@ -28,7 +29,10 @@ return sum`
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	st := wangshu.NewState(wangshu.Options{})
+	// The limit keeps the test small when the growth is back: without the fix the
+	// loop fails here after 0.1 s; with the default 2 GiB limit it takes 4 s and
+	// more than 4 GB before it does.
+	st := wangshu.NewState(wangshu.Options{MaxArenaBytes: 64 << 20})
 	res, err := prog.Run(st)
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -44,5 +48,78 @@ return sum`
 	}
 	if res, err = again.Run(st); err != nil || len(res) != 1 || res[0].Display() != "2" {
 		t.Fatalf("after the loads: result = %v, err = %v, want 2", res, err)
+	}
+}
+
+// TestIssue420_StateAfterTheArenaLimitIsReachedByLoading: a State whose arena
+// reached its limit is used again; what ran before goes on running. The cache
+// of proto fields is the largest single allocation of a load, so the limit is
+// often reached exactly where that cache moves to a larger segment. A State
+// that then still recorded the segment it had freed freed it again on the next
+// load, over whatever had been allocated there since: a string read back with
+// length 0, and the next collection did not return.
+//
+// Each step below either fails with the arena's error or gives the right
+// values.
+func TestIssue420_StateAfterTheArenaLimitIsReachedByLoading(t *testing.T) {
+	compile := func(src string) *wangshu.Program {
+		p, err := wangshu.Compile([]byte(src), "i420-limit")
+		if err != nil {
+			t.Fatalf("compile %q: %v", src, err)
+		}
+		return p
+	}
+	for _, limit := range []uint32{192 << 10, 384 << 10, 768 << 10} {
+		st := wangshu.NewState(wangshu.Options{MaxArenaBytes: limit})
+		makeA := compile(`A = string.rep("a", 60000) return #A`)
+		readA := compile(`return A and #A, A and A:sub(1, 4), A and A:sub(-4)`)
+		makeB := compile(`B = string.rep("b", 60000) return #B`)
+		readB := compile(`return B and #B, B and B:sub(1, 4), B and B:sub(-4)`)
+		clear := compile(`A, B = nil, nil collectgarbage() return 0`)
+		for _, p := range []*wangshu.Program{makeA, readA, makeB, readB, clear} {
+			if _, err := p.Run(st); err != nil {
+				t.Fatalf("limit %d: before the loads: %v", limit, err)
+			}
+		}
+		if _, err := compile(`for i = 1, 1e9 do loadstring("return 0") end`).Run(st); err == nil {
+			t.Fatalf("limit %d: a billion loads did not reach the arena limit", limit)
+		}
+		// step runs p and returns what it gave, or "" when the arena was full.
+		step := func(name string, p *wangshu.Program) string {
+			res, err := p.Run(st)
+			if err != nil {
+				if !strings.Contains(err.Error(), "arena") {
+					t.Fatalf("limit %d: %s: %v", limit, name, err)
+				}
+				return ""
+			}
+			out := ""
+			for _, v := range res {
+				out += v.Display() + " "
+			}
+			return out
+		}
+		check := func(name string, p *wangshu.Program, wants ...string) {
+			got := step(name, p)
+			for _, w := range wants {
+				if got == w {
+					return
+				}
+			}
+			t.Fatalf("limit %d: %s gave %q, want one of %q", limit, name, got, wants)
+		}
+		const a, b = "60000 aaaa aaaa ", "60000 bbbb bbbb "
+		const none = "nil nil nil "
+		check("make A", makeA, "", "60000 ")
+		check("read A", readA, a, none)
+		// A chunk that was never loaded: the load that fails once more.
+		step("load another chunk", compile(`return 1`))
+		check("read A after the failed load", readA, a, none)
+		check("make B", makeB, "", "60000 ")
+		check("read A after B", readA, a, none)
+		check("read B", readB, b, none)
+		step("another failed load", compile(`return 2`))
+		check("read A at the end", readA, a, none)
+		check("read B at the end", readB, b, none)
 	}
 }

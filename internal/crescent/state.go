@@ -1241,14 +1241,19 @@ func (st *State) extendProtoCache() {
 	a := st.arena
 	n := uint32(len(st.protos))
 	if n > st.protoCacheCap {
-		if st.protoCacheRef != 0 {
-			a.Free(st.protoCacheRef, st.protoCacheCap*8)
-		}
 		newCap := max(st.protoCacheCap*2, protoCacheMinCap)
 		for newCap < n {
 			newCap *= 2
 		}
-		st.protoCacheRef = a.AllocWords(newCap)
+		// The new segment first: AllocWords panics when the arena is at its
+		// limit, and the State goes on being used after that (Program.Run
+		// returns the panic as an error). Until the allocation has succeeded
+		// the State must have the old segment, whole and not on a free list.
+		fresh := a.AllocWords(newCap)
+		if st.protoCacheRef != 0 {
+			a.Free(st.protoCacheRef, st.protoCacheCap*8)
+		}
+		st.protoCacheRef = fresh
 		st.protoCacheCap = newCap
 		st.protoCacheLen = 0
 		a.SetWordAt(st.protoCacheBaseRef, uint64(uint32(st.protoCacheRef)))
