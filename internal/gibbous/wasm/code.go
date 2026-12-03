@@ -30,7 +30,9 @@ type p3Code struct {
 
 	// active counts the Run calls on this code that have not returned, and nested holds
 	// one more entry function for each level of that nesting beyond the first (see Run).
-	// Between calls nested keeps at most maxKeptNested of them.
+	// Between calls nested keeps at most maxKeptNested of them. Neither field is
+	// synchronized: a p3Code belongs to the Compiler of one State (every State makes its
+	// own Bridge and Compiler), and a State runs on one goroutine at a time.
 	active int
 	nested []api.Function
 

@@ -843,9 +843,10 @@ func (b *Bridge) ForgetHostCallee(callee uint64) {
 // wazero execution; nil ⇒ take the interpreter (not promoted / TierStuck).
 //
 // Reads the gibbousCodes map (only grows after installGibbous, stable at
-// runtime; multiple States share the same GibbousCode, 04 §6.4). Hot-path
-// query — a map hit is one hash; when profileEnabled is off, crescent does
-// not call this function at all (compile-time elimination).
+// runtime; every State makes its own Bridge, so a GibbousCode is run by one
+// State only). Hot-path query — a map hit is one hash; when profileEnabled
+// is off, crescent does not call this function at all (compile-time
+// elimination).
 func (b *Bridge) GibbousCodeOf(proto *bytecode.Proto) GibbousCode {
 	if b.tierOff || len(b.gibbousCodes) == 0 {
 		return nil
