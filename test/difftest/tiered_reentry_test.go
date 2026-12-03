@@ -90,3 +90,60 @@ return c, INNER399`
 		})
 	}
 }
+
+// TestTiered_CallerEnteredAgainFromItsCalleesHelper: the function that is entered again need
+// not be the one whose helper is running. W calls the kernel from compiled code, which on P3
+// stays on W's native stack (call_indirect); the kernel's handler then calls W. The kernel has
+// not been entered through Run at that point, so nothing but W's own entry says that a call
+// is in progress on that stack. With one entry function for every level, only the comparisons
+// and the generic for of the kernels above fail when the kernel is entered again; here every
+// kernel fails. W and the kernel are locals: P3 does not compile a function that calls a
+// global.
+func TestTiered_CallerEnteredAgainFromItsCalleesHelper(t *testing.T) {
+	oracle := findOracle()
+	for _, c := range tieredReentryCases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.eq && !eqMetamethodRunsCompiled {
+				t.Skip("compiled code on this build does not call __eq")
+			}
+			warm := fmt.Sprintf(`
+local mt = {}
+local depth = 0
+INNER399 = 0
+local W
+local function inner(...)
+  if depth == 0 then
+    depth = 1
+    INNER399 = INNER399 + W(P399, Q399, 3)
+    depth = 0
+  end
+end
+%s
+local function K(a, b, n)
+  local c = 0
+  for i = 1, n do
+    %s
+  end
+  return c
+end
+W = function(a, b, n)
+  local s = 0
+  for j = 1, 2 do s = s + K(a, b, n) end
+  return s
+end
+W399 = W
+X399, Y399 = setmetatable({v = 1}, mt), setmetatable({v = 2}, mt)
+P399, Q399 = setmetatable({v = 1}, mt), setmetatable({v = 2}, mt)
+for i = 1, 4 do W399(X399, Y399, 20) end`, c.setup, c.stmt)
+			run := `
+local c
+for i = 1, 3 do c = W399(X399, Y399, 20) end
+return c, INNER399`
+			tiered := runWarmThenForcedOn(t, oracle, warm, run, reentryCallerEntries != 0)
+			if n := tiered.GibbousEntries(); reentryCallerEntries != 0 && n != reentryCallerEntries {
+				t.Errorf("warm, then force-all entered compiled code %d times, want %d: W399 or the kernel was not compiled",
+					n, reentryCallerEntries)
+			}
+		})
+	}
+}

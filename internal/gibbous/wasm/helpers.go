@@ -148,9 +148,9 @@ type HostState interface {
 	// callee frame's base, which the caller wasm passes as the call_indirect argument. The base of the
 	// frame that goes on running is written by DoReturn and TailCall, or in Wasm by the callee's
 	// return fast path (the caller reads it after call_indirect returns), by a helper that reports
-	// a moved value stack (status 2, or bit2 of
-	// Compare and Eq; read by emitHelperStatus and emitUnpackCompare) and by TForLoop when the loop
-	// ends (read by the exit branch of TFORLOOP). The address is constant over the State's lifetime.
+	// a moved value stack (status 2, or bit2 of Compare and Eq; read by emitHelperStatus and
+	// emitUnpackCompare) and by TForLoop when the loop ends (read by the exit branch of TFORLOOP).
+	// The address is constant over the State's lifetime.
 	CITransferAddr() uint32
 
 	// CIDepthAddr returns the linear-memory byte address of the ci-depth cursor word (arena GCRef,

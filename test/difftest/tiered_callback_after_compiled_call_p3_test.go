@@ -38,6 +38,14 @@ const stackMoveKernelEntries = 2
 // code). With an interpreted kernel the count is 0.
 const reentryKernelEntries = 62
 
+// reentryCallerEntries is the same count for TestTiered_CallerEnteredAgainFromItsCalleesHelper
+// when both W and the kernel are compiled. Each of the three calls of W makes forty inner
+// calls of W, which enter compiled code once each: the kernel they call is reached through
+// call_indirect. The first call of W still runs in the interpreter and enters the kernel
+// once, for the second of its two calls; the other two enter W. With an interpreted W the
+// count is 245, with an interpreted kernel it is 0.
+const reentryCallerEntries = 123
+
 // fullCallTablePrefix is the start of a chunk that, under force-all, compiles more functions
 // than the table compiled functions call each other through holds (8192): it defines 8300
 // small functions and calls each once, leaving their sum in the local filled. Functions
