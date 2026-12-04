@@ -3131,7 +3131,8 @@ return u4(32, 1, 2, 3)
   | 去掉回收的一行 | 45.75 / 45.81 / 45.86 | 45.91 / 45.96 / 46.05 | 45.94 / 46.00 / 46.02 |
   | 预热循环里不调 `myfloor`（换上去的是一个从没调用过的函数） | 258.92 / 259.69 / 261.10，进入 2000020 次 | 273.40 / 274.94 / 279.71，进入 2000020 次 | 256.37 / 257.33 / 260.33，进入 2000020 次 |
 
-  前两行现在与修改前进入升层代码的次数相同，耗时高 0.3% 到 0.4%（范围分开），是 §31.1 那 12 字节带来的：第二行里置成 Stuck 的写法没有走到回收，也高 0.3%。
+  前两行现在与修改前进入升层代码的次数相同，耗时高 0.3% 到 0.4%（范围分开）。换上去之后这两行是「循环里经段间直接调用一个单参数 Lua 函数」，与 §31.1 末尾那张表的第三行是同一类内核，
+  那里量到的 0.3% 是 #380 的检查本身的（空指令一列与修改前重叠）；这里不是「忘掉槽位」带来的：第二行里置成 Stuck 的写法没有走到回收，也高 0.3%。
   第三行三个版本每次调用都经宿主，现在与修改前的范围重叠，置成 Stuck 的写法高 6%。这一行慢不是回收带来的：调用点第一次登记 Lua 被调函数时记下它的原生代码入口，
   那时它还没有被编译，之后不再补，master 上任何调用点都是这样，登记在 [#416](https://github.com/Liam0205/wangshu/issues/416)。
 - 回调发生在清扫过程中，这时没有原生代码在执行（回收只在安全点发起），新对象也还不可能分配到这个地址。
@@ -3196,6 +3197,49 @@ issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核�
 （官方和解释器是 `E`：上一层是尾调用，没有位置），`debug.getinfo` 看到的上两层是 `Lua:4 Lua:5`（官方是 `tail:-1 Lua:5`）。从头强制升层时 `RT` 没有类型反馈，不走这个模板，结果相同。
 帧建立内联（§9.20）只对不是尾调用的写法打开，这次改动碰不到它。
 
+**被尾调用的函数由谁执行。** 改成尾调用之后，方法不再经 `ExecuteCalleeFromInlineFrame`（它会进入方法的编译产物），而是经宿主的 `TailCall`。`TailCall` 原来在 `doTailCall` 换好帧之后一律交给解释器（`executeFrom`），
+被调用的方法即使有原生代码也从头解释执行：只修上面那个字段的话，`RT` 升层之后反而比不升层慢（不升层时由解释器执行 `RT`，解释器的 TAILCALL 会进入方法的原生代码）。
+这不是专用模板独有的：master 上升层函数里的每一种 Lua 尾调用（普通尾调用的模板、原生翻译器的 `HelperTailCall`）都是这样，被调函数里有循环时整段循环由解释器执行。
+现在 `TailCall` 按解释器的 TAILCALL 用的同一组条件决定（`nativeCodeForTailCallee`）：被调函数有原生翻译器的编译产物（`isPJ10NativeCode`，只有它按 `DoReturn` 的约定拆一个重用的尾调用帧），
+并且 Go 的嵌套深度在再进入水位（`gibbousReentryCCallCap`）之下，就在换好的帧上直接执行它的原生代码（`runTailCalleeNative`）；否则照旧交给解释器。
+每进一层记一次 `luaReentry`：两个升层函数互相尾调用时每一层是一次嵌套的 Go 调用，到水位为止，之后的整条链由解释器执行，不再占 Go 栈，所以尾递归的深度仍然没有上限。
+被调函数的帧标成「执行升层代码的帧」，出错时它留着，由进入 `RT` 的那一方弹掉（`enterGibbous` 在出错时弹掉栈顶带这个标记的帧，它本来要弹的就是这个位置上的帧）。
+
+每一次升层代码里的尾调用都要问一次「被调函数有没有原生代码」，量过的脚本里答案多数是没有，所以这一问要便宜。两处：
+编译产物不是原生翻译器的那一种时，`State` 按原型编号记下来（`codeNotNative`，编译产物装上之后不会再换），下次不再问 bridge，也省掉一次接口断言；
+bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物另记在 `ProfileData` 里，查的时候是一次下标访问，不查以原型指针为键的 map），被调函数没有被编译时每次都要查，走的是它。
+
+**耗时。** 量法同 §31.1：amd64，`GOMAXPROCS=1`，每个版本 6 个函数排列不同的 P4 测试程序，每段脚本单独启动一次程序、在 9 个新建的 State 上各执行一遍取中位数，每个排列量两遍取平均，各版本交替；
+表里是 6 个排列的最小值 / 中位数 / 最大值，单位 ms；1 分钟 load 6.0 到 7.2。「master」是基线 `b2f6aa0`，「只带上标记」是上面那个字段的修复、`TailCall` 不动，「现在」是两处都改；最后一列是默认构建的解释器。
+前七段的被调函数都是 `local s = 0 for i = 1, n do s = s + i * a end return s + b + c + d + e` 这一个循环（由原生翻译器编译），调用它的函数各不相同；后四段的方法很短，由形状模板编译或者没有被编译。
+
+| 脚本 | master | 只带上标记 | 现在 | 解释器 |
+|---|---|---|---|---|
+| `return o:m(n, 2, 3, 4, 5, 6)`，`m` 是 `o` 自己的字段，循环 5000 圈，调 400 次 | 6.90 / 6.91 / 6.92 | 23.37 / 23.48 / 24.38 | 6.91 / 6.91 / 6.92 | 29.83 / 29.92 / 30.45 |
+| 同上，循环 20 圈，调 20 万次 | 55.66 / 55.80 / 56.49 | 125.09 / 126.42 / 132.87 | 56.50 / 57.11 / 59.14 | 101.95 / 102.66 / 105.50 |
+| `return o:m(n, 2, 3, 4, 5, 6)`，`m` 经 `__index` 取到，循环 5000 圈，调 400 次 | 23.43 / 23.52 / 23.64 | 23.45 / 23.48 / 24.52 | 6.94 / 6.95 / 6.96 | 29.86 / 29.98 / 30.05 |
+| 同上，循环 20 圈，调 20 万次 | 148.64 / 150.11 / 153.47 | 146.19 / 148.93 / 156.56 | 77.98 / 81.26 / 85.09 | 113.59 / 114.85 / 121.95 |
+| 同第三行，写成 `local r = o:m(…) return r`（不是尾调用） | 6.95 / 6.95 / 6.96 | 6.95 / 6.95 / 6.96 | 6.94 / 6.95 / 6.96 | 29.81 / 29.95 / 29.98 |
+| `return g(n, 2, 3, 4, 5, 6)`，`g` 是局部函数（普通尾调用的模板），循环 5000 圈，调 400 次 | 23.44 / 23.50 / 23.59 | 23.33 / 23.42 / 24.41 | 6.91 / 6.92 / 6.93 | 29.80 / 29.87 / 30.18 |
+| 调用者自己先有一个 10 圈的循环再 `return g(n, w)`（调用者由原生翻译器编译），循环 5000 圈，调 400 次 | 31.68 / 31.78 / 31.98 | 31.63 / 31.73 / 33.19 | 6.93 / 6.94 / 6.94 | 29.86 / 29.92 / 30.07 |
+| `return o:m(n, 2, 3, 4, 5, 6)`，`m` 是 `local s = 0 for i = 1, n do s = s + i end return s`，5000 圈，调 400 次 | 6.92 / 6.92 / 6.94 | 18.23 / 18.28 / 18.87 | 6.92 / 6.92 / 6.94 | 20.48 / 20.55 / 20.59 |
+| 同上，`m` 是 `return n + a`，调 200 万次 | 384.84 / 389.11 / 400.75 | 331.18 / 336.23 / 347.77 | 339.93 / 348.47 / 358.51 | 291.20 / 294.20 / 299.77 |
+| 同上，`m` 是 `return n + 1`，调 200 万次 | 384.04 / 390.09 / 400.88 | 331.43 / 338.13 / 347.84 | 340.50 / 347.16 / 358.10 | 291.95 / 295.15 / 301.30 |
+| 同上，`m` 是 `return self.x`（`m` 没有被编译），调 200 万次 | 353.75 / 358.85 / 378.62 | 349.22 / 355.01 / 368.27 | 356.81 / 368.58 / 374.99 | 302.20 / 306.62 / 308.80 |
+
+- 第一、二、八行是「只带上标记」变慢的那一种：master 上这三段的方法经 `ExecuteCalleeFromInlineFrame` 进入原生代码，只带上标记之后由解释器执行，慢到 2.3 到 3.4 倍；现在回到 master 的水平。
+  第二行现在比 master 高 2.4%（6 个排列都高，范围分开）：每次调用约 6.5 纳秒，是尾调用本身比普通调用多做的事（换帧、把实参挪到被替换的帧的位置）。另一次三个版本的测量里（那时还没有下面说的「按编号查」和「记答案」两处），把标记去掉、`TailCall` 照改，这一行与 master 重叠（56.41 对 56.24），带着标记是 57.92，高 3.0%。
+- 第三、四、六、七行在 master 上就由解释器执行被调函数（三种调用者都经 `TailCall`；第三行在 master 上进入升层代码 399 次，方法一次都没有以原生代码执行，与「只带上标记」相同），现在快到 3.4 到 4.6 倍（第四行 1.8 倍）。
+- 第五行不是尾调用，三列相同。
+- 后三行的方法很短，`TailCall` 每次都要问一次、答案都是「不执行它的原生代码」。现在比「只带上标记」的中位数高 3.6%、2.7%、3.8%，6 个排列都高，范围重叠。这三段另外量过四次（每次 6 个排列，现在对「只带上标记」）：
+  1.022 / 1.018 / 1.020、1.004 / 1.007 / 1.007、1.013 / 1.012 / 1.011、1.017 / 1.014 / 1.037，范围每一次都重叠。也就是这一问的代价在这三段上是 0.4% 到 3.8%，每次调用约 1 到 7 纳秒，没有哪一次量到范围分开。
+  拿「`TailCall` 里完全不问」作对照量的一次是 1.015 / 1.021 / 1.014（重叠）。
+- 两处省事的写法各自的作用（同样三段，6 个排列，对「只带上标记」）：每次都查 map、不记答案是 1.033 / 1.024 / 1.027，前两段范围分开；每次按编号查、不记答案是 1.030 / 1.030 / 1.026，前两段范围分开；
+  按编号查并且记答案（现在的写法）是 1.013 / 1.012 / 1.011，重叠。所以在这三段上起作用的是「记下答案」。按编号查在被调函数没有被编译时起作用（这时没有答案可记，每次都查）：另量的两段
+  （方法是带可变参数的函数；方法里调用一个局部函数，两种都不可编译），现在的写法是 1.024 和 1.016（重叠，6 个排列里 4 个高），换成查 map 是 1.050 和 1.027（重叠，6 个排列里 5 个和 6 个高）。
+- 后三行无论哪个版本都比解释器慢两成上下，master 上就是这样（方法只有一两条指令，由形状模板编译，每次调用都经宿主进入它），与这次改动无关，登记在 [#425](https://github.com/Liam0205/wangshu/issues/425)。
+- P3 构建的升层代码也经过 `TailCall`，那里没有原生翻译器的编译产物，这一问的回答总是「交给解释器」。量了一段（调用者自己有一个 3 圈的循环、再 `return g(n, w)`，`g` 是 `return n + a`，调 100 万次，进入升层代码 999800 次；6 个排列，现在对「只带上标记」）：348.78 对 348.64 ms，范围重叠，6 个排列里 3 个高。
+
 ### 31.6 测试
 
 - `internal/gibbous/jit/peroptranslator`：`TestClosureHostHeaderBit`；`TestCallIC_ForgetIntrinsicCallee`（记着这个闭包的槽位、之后见到 Lua 函数、之后见到内建函数、已经 Stuck 的、记着别的闭包的、空的、记着 Lua 函数的）；
@@ -3219,6 +3263,18 @@ issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核�
   `TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（三个实参的 `math.max`、Stuck 的调用点两种内核，1000 圈里每圈经宿主一次，断言登记的次数是 0）。
 - #419：`internal/gibbous/jit/peroptranslator` 的 `TestPJ5_SelfTailCall_LeavesNoFrame`（先在解释器里预热再强制升层，方法里看上两层的 `debug.getinfo`、用 `error("E", 2)` 报错；
   断言有函数经专用模板编译、进入过升层代码）和 `test/difftest` 的 `TestTiered_MethodTailCallLeavesNoFrame`（同一个内核按四种升层方式执行并与 `lua5.1` 比较，P3、P4 都构建）。
+  `test/difftest` 的 `TestTiered_MethodTailCallCalleeKinds`（P3、P4 都构建）是模板的尾调用一支上「方法不是预热时那个 Lua 函数」的十五种：宿主函数（一个、两个、零个结果，报错的），带 `__call` 的表（正常、报错、从一开始就是），
+  数字、字符串、nil、普通的表，带可变参数的 Lua 函数、另一个 Lua 函数；两个调用者（六个常量实参、寄存器实参），经不是尾调用的函数调用它们并数返回值的个数，四种升层方式互相比较并与 `lua5.1` 比较。
+- 被尾调用的函数由谁执行（§31.5）：
+  - `internal/gibbous/jit/peroptranslator` 的 `TestPJ10_TailCalleeRunsItsNativeCode`：三种调用者（方法调用的模板、普通尾调用的模板、原生翻译器），被调函数是同一个循环；
+    各自断言调用者确实是按这一种方式编译和执行的（`SpecSelfCallSpecHits`、`SpecTailCallHits`、`TailCallRunCount`），以及 20 次调用进入升层代码 61 次（外层一次，另外每次调用三次：不是尾调用的那一层、调用者、被调函数）。
+    `TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater`：原生循环先在没有步数预算的时候执行过，之后宿主设预算，再经升层函数的尾调用进入这个循环，断言按预算停下、报错的位置在循环那一行、这一次进入升层代码 3 次。
+  - `test/difftest` 的 `TestTiered_TailCalleeOfCompiledCode`（P3、P4 都构建）：同样三种调用者，被调函数里加一个全局变量，它依次是数字、`__add` 处理函数里看上三层 `debug.getinfo` 的表、处理函数用 `error("E", 2)` 和 `error("E", 3)` 报错的表、nil（被调函数自己的算术错误），
+    四种升层方式互相比较并与 `lua5.1` 比较；P4 上另外断言「先解释再强制升层」的那一遍进入升层代码 33 次（三个调用者各调 6 次：第一次调用时调用者还由解释器执行，进入一次；另外五次各两次）。
+  - `internal/crescent` 的 `TestTailCalleeNativeChainStopsAtTheWatermark`：两个有原生代码的方法互相尾调用 1 层到 30 万层，链的末端经 `__add` 的宿主处理函数读出 `luaReentry`、帧深度和当前帧有没有「执行升层代码」的标记。
+    断言水位之下每一层多进入一次升层代码、多记一次再进入，过了水位只再多一次（解释器接手之后不再增加），帧深度始终不变，末端的帧在水位之下带标记、过了水位不带，调用返回之后 `luaReentry` 回到 0。
+    `TestTailCalleeCodeOfAnotherKindIsRemembered`：一个由形状模板编译的短方法和一个有原生代码的方法各被尾调用 300 次，断言记下来的只有前一个的原型编号。
+  - `internal/bridge` 的 `TestGibbousCodeOfID_AgreesWithTheMap`：六个原型按各种先后经过「按编号进入、不按编号进入、升层、下标表扩大、map 里已经有编译产物时升层、升层开关关掉再打开」，每一步之后两种查法的回答相同。
 - linux/arm64 上用 `qemu-aarch64` 执行过上面全部测试（P4 构建）。
 
 把改动的文件换回修改前的内容（`go test -overlay`）之后的结果，amd64 上量的。linux/arm64（模拟器）上重做了其中三处：`TestP4_CallSiteWarmed…` 同样失败，
@@ -3229,6 +3285,7 @@ issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核�
 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused` | 两种升层方式都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` | 两种都失败：返回 2。只把登记的时机改回调用之后（其余修复保留）也失败 |
 | `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` | 两种都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
+| `TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain` | 四段都失败：调用点在 1000 圈里又登记了 1000 次 |
 | `TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` | 失败：`host closure cannot enter Lua frame` |
 | `TestP4_SegmentCallSiteGetsAHostFunctionWithItsCalleesNumber` | 测试进程崩溃（`SIGSEGV`） |
 | `TestTiered_CallSiteGetsAHostFunction` 经宿主建帧的八段 | 全部失败，每段在一个垫数上（`tonumber` 2、`tostring` 1、`type` 3、`math.sin` 26、`math.random` 42、`os.time` 72、`os.clock` 73、`gcinfo` 95） |
@@ -3239,6 +3296,12 @@ issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核�
 | `TestTiered_CallSiteSeesACallableValueFirst` | 默认阈值一段失败：返回 `15 3 10`；强制升层一段通过 |
 | `TestPJ5_SelfTailCall_LeavesNoFrame` | 失败：上两层是 `Lua:16 Lua:17`，应为 `tail:-1 Lua:17`；报错消息多出 `…:16:` |
 | `TestTiered_MethodTailCallLeavesNoFrame` | 「先解释再强制升层」和「按热度升层」两种方式与解释器不同（同样两处） |
+| `TestTiered_MethodTailCallCalleeKinds` | 十五段里一段失败（带 `__call` 的表报错的一段，报错的位置不同）；另外十四段通过，它们看着的是 #419 修复之后才走得到的那一支（见变异表） |
+| `TestPJ10_TailCalleeRunsItsNativeCode` | 普通尾调用的模板、原生翻译器两段失败：进入升层代码 41 次，应为 61 次；方法调用的模板一段通过（master 上那次调用不是尾调用，方法经帧建立内联进入原生代码）。只带上 #419 的标记、`TailCall` 不改时三段都失败 |
+| `TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater` | 失败：设了预算的那一次进入升层代码 2 次，应为 3 次（循环由解释器执行，照样按预算停下） |
+| `TestTiered_TailCalleeOfCompiledCode` | 失败：两种升层方式的结果与解释器不同（#419 的两处），进入升层代码 23 次，应为 33 次。只带上 #419 的标记时结果相同，进入 18 次 |
+
+`TestTailCalleeNativeChainStopsAtTheWatermark`、`TestTailCalleeCodeOfAnotherKindIsRemembered`、`TestGibbousCodeOfID_AgreesWithTheMap` 三个白盒测试读的是这次新加的字段和函数，换回修改前的文件就编译不过，它们的作用看下面变异表的最后十六行。
 
 **变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./internal/gc/ ./test/difftest/ ./test/regression/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
 
@@ -3268,12 +3331,31 @@ issue 里的脚本（调用点先在宿主函数 `os.clock` 上预热，内核�
 | `SettledForIntrinsic` 对 Stuck 的槽位回答「要登记」 | `TestCallIC_SettledForIntrinsic`（两段）、`TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（Stuck 的两段） |
 | `SettledForIntrinsic` 不比较记下的闭包 | `TestCallIC_SettledForIntrinsic`（记着另一个闭包的一段） |
 | `SettledForIntrinsic` 不比较内建函数的种类 | `TestCallIC_SettledForIntrinsic`（同一个闭包、另一种的一段） |
+| `runSpecSelfCall` 的尾调用一支把「宿主函数的尾调用已经完成」当成出错 | `TestTiered_MethodTailCallCalleeKinds`（宿主函数的五段） |
+| `TailCall` 不问被调函数有没有原生代码，一律交给解释器 | `TestPJ10_TailCalleeRunsItsNativeCode`（三段）、`TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater`、`TestTiered_TailCalleeOfCompiledCode`、`TestTailCalleeNativeChainStopsAtTheWatermark`、`TestTailCalleeCodeOfAnotherKindIsRemembered` |
+| `nativeCodeForTailCallee` 不看再进入水位 | `TestTailCalleeNativeChainStopsAtTheWatermark` |
+| 同一处，编译产物不管是哪一种都执行 | `TestTailCalleeCodeOfAnotherKindIsRemembered`、`TestTiered_TableAtAReusedAddress`（方法调用的 90 段：结果相同，进入升层代码 2 次，应为 1 次，多出来的一次是形状模板编译的方法） |
+| 同一处，从不记「不是原生翻译器的编译产物」 | `TestTailCalleeCodeOfAnotherKindIsRemembered` |
+| 同一处，有原生代码的也记成「不是」 | 与「一律交给解释器」一行相同的七个 |
+| 同一处，还没有编译产物时就记成「不是」 | `TestTailCalleeNativeChainStopsAtTheWatermark` |
+| `runTailCalleeNative` 不记 `luaReentry` | `TestTailCalleeNativeChainStopsAtTheWatermark` |
+| 同一处，不给帧加「执行升层代码」的标记 | `TestTailCalleeNativeChainStopsAtTheWatermark` |
+| 同一处，被调函数出错也返回 0 | `TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater`、`TestTiered_TailCalleeOfCompiledCode` |
+| 同一处，`Run` 返回之后不从帧深度的镜像字同步 | 没有测试失败 |
+| 同一处，出错时自己把被调函数的帧弹掉 | 没有测试失败 |
+| `installGibbous` 不把编译产物记进 `ProfileData` | `TestGibbousCodeOfID_AgreesWithTheMap` 和「一律交给解释器」一行的七个 |
+| `GibbousCodeOfID` 不看升层开关 | `TestGibbousCodeOfID_AgreesWithTheMap` |
+| `GibbousCodeOfID` 下标表里没有时不查 map | `TestGibbousCodeOfID_AgreesWithTheMap` |
+| 升层时 map 里已经有编译产物的那一支不记进 `ProfileData` | `TestGibbousCodeOfID_AgreesWithTheMap` |
 | 进来时不把升层代码加的那层帧深度减回去 | 29 个：`TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`，§32 的 `TestInlineFrameWritesInsideTheCallInfoSegment`、`TestTiered_MethodCallAtTheEndOfTheCallInfoSegment`，加上 `TestPJ5_FrameInline_E2E_*`（5 个）和 `TestPJ5_SelfCall_E2E_SpecTemplate_*`（20 个）里原有的 25 个 |
 
 「只清记下的值」「不清记下的值」「不清种类」三行只有单元测试失败，端到端测试照常通过：标志位清掉之后没有代码读另外两个字段；
 只清值时标志位还在，但记下的值是 0，任何闭包的值都对不上，调用点之后见到 Lua 函数时照样按第一次见到登记。
 三样都清是为了让被清的槽位和从没见过被调函数的槽位完全一样。别的路径上槽位里可以留着一个已经释放的地址：调用点先记着内建函数、没有回收就见到 Lua 函数或别的宿主函数时，
 `Populate` 只换标志位，记下的值还在，那个闭包之后被回收也不会来清（槽位已经没有内建函数标记）。读这两个字段的三处（`PopulateHostIntrinsic`、`ForgetIntrinsicCallee`、两个架构的发射代码）都先看内建函数标记，所以留着的值没有读者。
+「`Run` 返回之后不同步」和「出错时自己弹帧」两行没有测试失败，是等价的改法。前一种：原生翻译器的代码现在不写帧深度的镜像字（段间直接调用不建帧，要建帧的调用都经宿主），
+给这一处加上「同步之后帧深度变了就 panic」的探针，P4 构建的七个包没有一次触发；留着这一步是与解释器的 TAILCALL 分派、`enterGibbous` 的写法一致，原生代码以后自己加减帧深度时不用再回来补。
+后一种：出错之后帧深度只在保护边界把它截回去之前有差别，报错的位置、栈回溯和 xpcall 的处理函数在出错的那一刻（`raiseGibbous`）已经取好；不弹是为了与 `enterGibbous` 的约定一致（谁进入谁弹）。
 「把已经 Stuck 的槽位也清回空」同样只有单元测试失败：Stuck 的槽位不在内建函数的快路径上，清不清都不会认错闭包；保持 Stuck 是为了与别的 Stuck 槽位一致（见过不止一个被调函数的调用点不再登记）。
 
 ## 32. issue #384 帧建立内联的模板写到 CallInfo 段外（2026-11-29）
