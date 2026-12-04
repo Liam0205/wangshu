@@ -448,6 +448,7 @@ call rcx                             ; jit→jit 直跳
 ```
 
 **TAILCALL**:复用与解释器相同的 helper(承 P3 PW6)——TAILCALL 在 BB 终结子位置(后随死代码 RETURN)→ jit 内不优化为直接跳目标(那要重写帧),走 `HelperTailCall` 把帧改造交解释器。收益:proper TCO 拿 O(1) 栈免费(承 P3 PW6 教训 2 红利)。
+被尾调用的函数接下来由谁执行：它有原生翻译器的编译产物、Go 的嵌套深度还在再进入水位之下时，宿主的 `TailCall` 直接在换好的帧上执行它的原生代码；其余情况（没有升层、编译产物是别的模板、过了水位）交给解释器，解释器里的尾调用链不占 Go 栈（implementation-progress §31.5）。
 
 **RETURN**:把 R(A..A+B-2) 写到调用方期望位置(NaN-box memmove,承 04 §3.2)→ 跳回 trampoline 出口。
 
