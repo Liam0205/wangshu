@@ -438,8 +438,9 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 		// not of an inlined shape (it does not ask for exactly one
 		// result, or passes an argument count the intrinsic's fast path
 		// does not take, such as three to math.max), an argument is not a
-		// number, or the slot is Stuck. Nothing is left to record for
-		// those once the first call has been seen.
+		// number, the result is a NaN (math.sqrt of a negative number), or
+		// the slot is Stuck. Nothing is left to record for those once the
+		// first call has been seen.
 		if c.callICs[idx].SettledForIntrinsic(kind, calleeVal) {
 			return
 		}

@@ -1,20 +1,17 @@
 //go:build wangshu_p4
 
-// call_ic.go — per-CALL-site inline cache (issue #50 Spike 1
-// infrastructure).
+// call_ic.go — per-CALL-site inline cache (issue #50).
 //
-// Each CALL bytecode in a Proto gets one CallIC slot indexed by pc. On
-// first execution the exit-reason CALL dispatcher (translator_native_dispatch)
-// records the callee proto meta (protoID + NumParams + MaxStack + Flags);
-// subsequent executions can consult the slot from inside the mmap segment
-// to gate an EmitCallInline fast path (Spike 2+).
-//
-// Spike 1 mission: land the plumbing (types + population + probes) with
-// zero behavior change — emitCALL still lowers to the historical
-// HelperCall exit-reason regardless of IC state, and Run's dispatcher
-// simply fills the slot after invoking host.CallBaseline. Once the
-// probes prove the slot gets populated on the call-heavy kernels, Spike
-// 2 wires the segment-side guard + segment-side frame build.
+// Each CALL bytecode in a Proto gets one CallIC slot indexed by pc. The
+// first execution of the CALL leaves the segment through the HelperCall
+// exit reason, and the dispatcher (translator_native_dispatch) records
+// what it called: a Lua callee's proto meta (protoID + NumParams +
+// MaxStack + Flags) and the entry address of its native segment, or a
+// math intrinsic's kind and closure. Later executions read the slot from
+// inside the mmap segment: the guards of emitCallInlineFastPath and
+// emitCallIntrinsicFastPath (and their arm64 counterparts) compare R(A)
+// with it and, on a match, ask the host for the callee's frame, call the
+// callee's segment directly, or compute the intrinsic inline.
 package peroptranslator
 
 import (
@@ -28,14 +25,15 @@ import (
 // shape-monomorphic policy). All heavy Lua benchmarks in scope
 // (fib/binary-trees/fannkuch) issue each CALL against a stable callee.
 //
-// Fields are read/written with atomic ops so the mmap segment guard
-// (Spike 2+) can inspect the slot under race with the Go-side dispatcher
-// populate.
+// The dispatcher and the segment run on one goroutine, so the slot is
+// never read and written at once (see PopulateCallIC); the atomic
+// accessors on some fields keep `go test -race` quiet for white-box
+// probes.
 //
-//   - CalleeProtoID: the callee Proto ID at the last known hit.
-//     0 = unpopulated. Populated on first Hit; a subsequent miss with
-//     a differing protoID clears it back to 0 (megamorphic → slow path
-//     again forever, tracked via Flags).
+//   - CalleeProtoID: the callee's proto id plus one; 0 = no Lua callee
+//     recorded. Set at the first observation of a Lua callee; a later
+//     observation of another callee clears it back to 0 and sets
+//     CallICFlagStuck (slow path from then on).
 //   - CalleeNumParams: proto.NumParams (0..255).
 //   - CalleeMaxStack:  proto.MaxStack (0..255 in practice — Lua 5.1
 //     luac never generates a Proto with MaxStack > 250 in benchmark
@@ -55,9 +53,10 @@ type CallIC struct {
 	// SSE/NEON op to emit after the callee-identity guard passes.
 	IntrinsicID uint8
 
-	// Hits: increments on every EmitCallInline fast-path hit
-	// (Spike 2+). Currently unused (Spike 1 only populates the slot;
-	// no fast path yet).
+	// Hits has no writer: the fast paths count their hits in package-level
+	// probes (CallInlineFastHitCount and the like). The field keeps
+	// CalleeSegAddr at the offset the emitted code reads it from
+	// (callICSegAddrByteOffset).
 	Hits uint32
 	// Misses: exit-reason path increments on shape change (differing
 	// callee protoID) or host/vararg observation. Prove-the-path tests
@@ -541,7 +540,7 @@ func (ic *CallIC) Populate(protoID uint32, numParams, maxStack, flags uint8) {
 		atomic.StoreUint32(&ic.CalleeProtoID, 0)
 		return
 	}
-	// Same shape: no-op (Spike 2+ increments Hits from the segment side).
+	// Same shape: no-op.
 }
 
 // PopulateHostIntrinsic records a recognized math-intrinsic host closure
@@ -649,13 +648,9 @@ func FlagsFromProto(isVararg, needsArg bool) uint8 {
 	return f
 }
 
-// storeByte / loadByte: aligned single-byte reads/writes are atomic on
-// amd64/arm64 (the platforms this project targets); sync/atomic doesn't
-// expose byte-sized primitives, so the go race detector treats these
-// as races if we ever ran with -race across concurrent write and read.
-// Segments (Spike 2+ readers) do a whole-uint32 load of the second
-// 4-byte word (NumParams/MaxStack/Flags/pad) — the Flags byte is only
-// read in Go, so a plain byte write is race-safe under the sequentially
-// consistent Go memory model on those architectures.
+// storeByte / loadByte read and write the Flags byte. sync/atomic has no
+// byte-sized primitives and none are needed: the segment's guards read the
+// byte too, but the segment and the dispatcher that writes it run on one
+// goroutine (see PopulateCallIC), so the two never overlap.
 func storeByte(p *uint8, v uint8) { *p = v }
 func loadByte(p *uint8) uint8     { return *p }

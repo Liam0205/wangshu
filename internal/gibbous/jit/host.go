@@ -586,8 +586,11 @@ type P4HostState interface {
 	//
 	// When R(A) is not a function value the observation is zero. Such
 	// a call either raises in host.CallBaseline or goes through __call;
-	// the dispatcher records nothing for it in either case. No function
-	// has a zero observation: maxStack is at least 2. Never raises.
+	// the dispatcher records nothing for it in either case. So is the
+	// observation of a Lua closure whose proto id the host does not know.
+	// No function the host can describe has a zero observation: a Lua
+	// function's maxStack is at least 2, and a host function has the
+	// IsHost flag. Never raises.
 	ObserveCallCallee(base int32, a int32) uint64
 }
 
