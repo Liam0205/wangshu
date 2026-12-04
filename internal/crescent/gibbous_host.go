@@ -1401,11 +1401,13 @@ func (st *State) CallBaseline(base, pc, a, b, c int32) int32 {
 //   - plain Lua closure / __call: doTailCall closes upvalues, shifts args down,
 //     pops this frame (G), and pushes the callee frame (reusing G's funcIdx,
 //     nresults inherits G's nresults). This function then drives the callee
-//     chain to completion via executeFrom — **tail recursion iterates at O(1)
-//     stack/CallInfo depth inside the interpreter** (when the callee itself
+//     to completion and returns 0; the gibbous function then directly returns
+//     0 (this frame has been replaced, skipping the trailing RETURN). A callee
+//     with native code runs it on the new frame (nativeCodeForTailCallee);
+//     any other callee is interpreted via executeFrom, where **tail recursion
+//     iterates at O(1) stack/CallInfo depth** (when the callee itself
 //     TAILCALLs again, doTailCall pops+pushes at the same depth, continuing in
-//     the same execute loop), returning 0; the gibbous function then directly
-//     returns 0 (this frame has been replaced, skipping the trailing RETURN).
+//     the same execute loop).
 //   - host fn: doTailCall internally callHosts (result lands at base+a), and
 //     the G frame is not popped -> returns 2; the gibbous falls through to the
 //     trailing RETURN, with DoReturn doing the final return (mirroring the
@@ -1437,6 +1439,9 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 		st.raiseGibbous(e)
 		return 1
 	}
+	if code := st.nativeCodeForTailCallee(next); code != nil {
+		return st.runTailCalleeNative(th, next, code)
+	}
 	st.luaReentry++
 	entryDepth := th.ciDepth - 1
 	e2 := st.executeFrom(th, entryDepth)
@@ -1446,6 +1451,73 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 		return 1
 	}
 	return 0
+}
+
+// nativeCodeForTailCallee returns the native code a Lua tail callee is to run on
+// the frame doTailCall just entered for it, or nil when the interpreter has to
+// run it. The conditions are the ones the interpreter's TAILCALL enters native
+// code under (executeLoop): a Go depth under the re-entry watermark, and code
+// that tears down a reused tail-call frame the way DoReturn expects
+// (isPJ10NativeCode). Past the watermark the callee is interpreted, and from
+// there a chain of tail calls costs no Go depth at all. The thread needs no
+// check: TailCall is called by compiled code, which runs on the main thread
+// only.
+func (st *State) nativeCodeForTailCallee(ci *callInfo) bridge.GibbousCode {
+	if !profileEnabled || st.goDepth() >= gibbousReentryCCallCap {
+		return nil
+	}
+	// Every tail call of compiled code comes through here, most of them for a
+	// callee the interpreter has to run, so that answer is kept cheap. A proto
+	// whose code is of another kind is remembered: its code is installed once and
+	// never replaced, and asking the code what it is costs an interface assertion.
+	// doTailCall has entered the callee's frame, so the bridge has the proto under
+	// its id and finds its code without a map lookup.
+	pid := ci.protoID
+	if int(pid) < len(st.codeNotNative) && st.codeNotNative[pid] {
+		return nil
+	}
+	code := st.bridge.GibbousCodeOfID(st.protoOf(ci), pid)
+	if code == nil {
+		return nil
+	}
+	if !isPJ10NativeCode(code) {
+		if int(pid) >= len(st.codeNotNative) {
+			grown := make([]bool, len(st.protos))
+			copy(grown, st.codeNotNative)
+			st.codeNotNative = grown
+		}
+		st.codeNotNative[pid] = true
+		return nil
+	}
+	return code
+}
+
+// runTailCalleeNative runs a tail callee's native code on its frame ci and
+// returns TailCall's status: 0 when the callee has returned (its RETURN popped
+// the frame and left the results where the replaced frame's were due), 1 on an
+// error. On an error the callee's frame stays: it stands where the replaced
+// frame stood, and whoever entered that frame's code pops it, as it would have
+// popped that frame.
+func (st *State) runTailCalleeNative(th *thread, ci *callInfo, code bridge.GibbousCode) int32 {
+	st.gibbousEntries++
+	ci.SetGibbous(true)
+	th.reMirrorTop()
+	baseByte := (th.stackBaseW + uint32(ci.base)) * 8
+	st.luaReentry++
+	status := code.Run(st.gibbousStack(), baseByte)
+	st.luaReentry--
+	th.syncCurFromSeg()
+	if status == 0 {
+		return 0
+	}
+	if st.gibbousPendingErr == nil {
+		if gerr := code.PendingErr(); gerr != nil {
+			st.raiseGibbous(&LuaError{Msg: "gibbous: " + gerr.Error()})
+		} else {
+			st.raiseGibbous(errf("gibbous: run failed (status=%d)", status))
+		}
+	}
+	return 1
 }
 
 // ExecuteCalleeFromInlineFrame runs the callee of a `t:m(...)` call for a
