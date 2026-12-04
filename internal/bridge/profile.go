@@ -91,6 +91,10 @@ type ProfileData struct {
 	TierState    TierState // TierInterp / TierGibbous / TierStuck
 	CompileTried bool      // whether compilation has been attempted (prevents TierStuck from retrying repeatedly, 04 §3.2)
 
+	// code is the proto's entry in Bridge.gibbousCodes, nil until it is
+	// promoted. GibbousCodeOfID reads it instead of the map.
+	code GibbousCode
+
 	// recheckedAtEntry dedups recheckCompilabilityRuntime while the
 	// forceAll retry window holds a declined proto on TierInterp
 	// (issue #40). It stores EntryCount+1 as of the last recheck
