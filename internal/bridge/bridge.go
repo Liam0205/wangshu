@@ -723,7 +723,7 @@ func (b *Bridge) considerPromotion(proto *bytecode.Proto, pd *ProfileData, onMai
 	// installed first → reuse the existing GibbousCode, do not recompile
 	// (04 §4.5).
 	if existing, ok := b.gibbousCodes[proto]; ok {
-		_ = existing
+		pd.code = existing
 		pd.TierState = TierGibbous
 		pd.CompileTried = true
 		if b.logger != nil {
@@ -749,7 +749,7 @@ func (b *Bridge) considerPromotion(proto *bytecode.Proto, pd *ProfileData, onMai
 	}
 
 	// (P3-success) promotion succeeded: register the gibbous code + go to TierGibbous
-	b.installGibbous(proto, code)
+	b.installGibbous(proto, pd, code)
 	pd.TierState = TierGibbous
 	if b.logger != nil {
 		b.logger.LogPromoted(proto, pd)
@@ -795,8 +795,9 @@ func (b *Bridge) tryCompile(proto *bytecode.Proto, fb *TypeFeedback) (code Gibbo
 // source). The Proto's tierState transition to TierGibbous is written by
 // considerPromotion into ProfileData.TierState; crescent doCall queries this
 // table via GibbousCodeOf to decide whether to take the gibbous branch (VS0-d).
-func (b *Bridge) installGibbous(proto *bytecode.Proto, code GibbousCode) {
+func (b *Bridge) installGibbous(proto *bytecode.Proto, pd *ProfileData, code GibbousCode) {
 	b.gibbousCodes[proto] = code
+	pd.code = code
 }
 
 // PromotionCount returns the number of Protos already promoted on the current
@@ -847,6 +848,27 @@ func (b *Bridge) ForgetHostCallee(callee uint64) {
 // not call this function at all (compile-time elimination).
 func (b *Bridge) GibbousCodeOf(proto *bytecode.Proto) GibbousCode {
 	if b.tierOff || len(b.gibbousCodes) == 0 {
+		return nil
+	}
+	return b.gibbousCodes[proto]
+}
+
+// GibbousCodeOfID is GibbousCodeOf for a caller that has the proto's id at
+// hand. A proto that has been entered has its ProfileData in the id-indexed
+// slice (OnEnterID puts it there), and the answer is read from that: a bounds
+// check and two loads where the map costs a hash of the pointer, on a path
+// taken once per call. A proto the slice does not have yet is looked up in
+// the map.
+func (b *Bridge) GibbousCodeOfID(proto *bytecode.Proto, pid uint32) GibbousCode {
+	if b.tierOff {
+		return nil
+	}
+	if int(pid) < len(b.pdByID) {
+		if pd := b.pdByID[pid]; pd != nil {
+			return pd.code
+		}
+	}
+	if len(b.gibbousCodes) == 0 {
 		return nil
 	}
 	return b.gibbousCodes[proto]
