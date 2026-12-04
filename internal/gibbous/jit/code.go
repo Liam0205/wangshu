@@ -818,9 +818,9 @@ func (c *p4Code) Run(stack []uint64, base uint32) int32 {
 			switch st {
 			case 0:
 				// Lua tail complete: this frame has been replaced by the callee
-				// frame + executeFrom synchronously drove the callee chain to
-				// completion. Return 0 directly, skip the trailing DoReturn (this
-				// frame already popped).
+				// frame + the callee was driven to completion synchronously.
+				// Return 0 directly, skip the trailing DoReturn (this frame
+				// already popped).
 				_ = stack
 				return 0
 			case 1:

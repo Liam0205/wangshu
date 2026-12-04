@@ -239,6 +239,10 @@ type State struct {
 	// mainTh is the main-thread cache (State.Call reuses it across Runs, avoiding a newThread each time).
 	mainTh *thread
 
+	// codeNotNative[pid] is set once proto pid is known to have compiled code that
+	// cannot run on a reused tail-call frame (nativeCodeForTailCallee).
+	codeNotNative []bool
+
 	// pinnedRefs is the table of GCRef handles held by public-facing Values
 	// (R8-class resident root: after the facade GetGlobal hands out a
 	// function/table the user holds it long-term; without a root, overwriting the

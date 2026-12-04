@@ -325,10 +325,12 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 			//
 			// Re-entry watermark (gibbousReentryCCallCap, taken against
 			// goDepth): a gibbous tail callee that itself TAILCALLs re-enters
-			// Go per level (Run → host.TailCall → executeFrom → here → Run
-			// ...), so unbounded proper tail recursion — legal in PUC 5.1 —
-			// would exhaust the Go-stack budget. Past the watermark, keep interpreting: the
-			// interp TAILCALL is O(1) depth with zero Go re-entry.
+			// Go per level (Run → host.TailCall → Run ...; TailCall counts
+			// each level in luaReentry), so unbounded proper tail recursion —
+			// legal in PUC 5.1 — would exhaust the Go-stack budget. Past the
+			// watermark TailCall hands the callee to the interpreter, and
+			// this dispatch keeps interpreting: the interp TAILCALL is O(1)
+			// depth with zero Go re-entry.
 			//
 			// Only after a LUA tail call (next != nil), which entered a fresh frame at pc 0.
 			// A host tail call leaves ci on the caller's own half-executed frame, and if

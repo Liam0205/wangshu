@@ -304,7 +304,8 @@ type P4HostState interface {
 	// TailCall handles the baseline synchronous path of TAILCALL A B C
 	// (per docs/design/p4-method-jit/05-system-pipeline.md §4.3 +
 	// p1-interpreter/05-interpreter-loop.md §8.4 — tail call reuses the
-	// frame + executeFrom synchronously drives the callee chain).
+	// frame, and the callee is driven to completion synchronously: by its
+	// native code when it has some, by the interpreter otherwise).
 	//
 	// Params base/pc as in CallBaseline; a/b/c are the three TAILCALL A B C
 	// fields (luac emits C=0):
@@ -318,8 +319,8 @@ type P4HostState interface {
 	//
 	// Returns (tri-state branch, same as crescent.State.TailCall):
 	//   - 0 = Lua tail call completed. The caller frame has been replaced
-	//     by the callee frame + executeFrom synchronously drove the callee
-	//     chain to completion + nresults written back to the parent funcIdx.
+	//     by the callee frame + the callee was driven to completion
+	//     synchronously + nresults written back to the parent funcIdx.
 	//     The Run side **skips DoReturn** (this frame is already popped) and
 	//     returns 0 directly.
 	//   - 1 = ERR (raise pending → ERR bubbles up to the caller).
