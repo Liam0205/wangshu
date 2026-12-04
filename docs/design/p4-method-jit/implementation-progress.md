@@ -3211,7 +3211,7 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 
 **耗时。** 量法同 §31.1：amd64，`GOMAXPROCS=1`，每个版本 6 个函数排列不同的 P4 测试程序，每段脚本单独启动一次程序、在 9 个新建的 State 上各执行一遍取中位数，每个排列量两遍取平均，各版本交替；
 表里是 6 个排列的最小值 / 中位数 / 最大值，单位 ms；1 分钟 load 6.0 到 7.2。「master」是基线 `b2f6aa0`，「只带上标记」是上面那个字段的修复、`TailCall` 不动，「现在」是两处都改；最后一列是默认构建的解释器。
-前七段的被调函数都是 `local s = 0 for i = 1, n do s = s + i * a end return s + b + c + d + e` 这一个循环（由原生翻译器编译），调用它的函数各不相同；后四段的方法很短，由形状模板编译或者没有被编译。
+前七段的被调函数都是 `local s = 0 for i = 1, n do s = s + i * a end return s + b + c + d + e` 这一个循环（由原生翻译器编译），调用它的函数各不相同；第八段的方法是另一个循环，也由原生翻译器编译；后三段的方法只有一两条指令，由形状模板编译或者没有被编译。
 
 | 脚本 | master | 只带上标记 | 现在 | 解释器 |
 |---|---|---|---|---|
@@ -3236,7 +3236,8 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
   拿「`TailCall` 里完全不问」作对照量的一次是 1.015 / 1.021 / 1.014（重叠）。
 - 两处省事的写法各自的作用（同样三段，6 个排列，对「只带上标记」）：每次都查 map、不记答案是 1.033 / 1.024 / 1.027，前两段范围分开；每次按编号查、不记答案是 1.030 / 1.030 / 1.026，前两段范围分开；
   按编号查并且记答案（现在的写法）是 1.013 / 1.012 / 1.011，重叠。所以在这三段上起作用的是「记下答案」。按编号查在被调函数没有被编译时起作用（这时没有答案可记，每次都查）：另量的两段
-  （方法是带可变参数的函数；方法里调用一个局部函数，两种都不可编译），现在的写法是 1.024 和 1.016（重叠，6 个排列里 4 个高），换成查 map 是 1.050 和 1.027（重叠，6 个排列里 5 个和 6 个高）。
+  （方法是带可变参数的函数；方法里调用一个局部函数；两种方法都没有被编译），两次测量合起来 18 个排列，现在的写法是 1.007 和 1.015（重叠，18 个排列里 11 个高），换成查 map 是 1.027 和 1.024（重叠，14 个和 15 个高）；
+  同一个排列上按编号查比查 map 低的，两段都是 18 个里 15 个。
 - 后三行无论哪个版本都比解释器慢两成上下，master 上就是这样（方法只有一两条指令，由形状模板编译，每次调用都经宿主进入它），与这次改动无关，登记在 [#425](https://github.com/Liam0205/wangshu/issues/425)。
 - P3 构建的升层代码也经过 `TailCall`，那里没有原生翻译器的编译产物，这一问的回答总是「交给解释器」。量了一段（调用者自己有一个 3 圈的循环、再 `return g(n, w)`，`g` 是 `return n + a`，调 100 万次，进入升层代码 999800 次；6 个排列，现在对「只带上标记」）：348.78 对 348.64 ms，范围重叠，6 个排列里 3 个高。
 
@@ -3263,12 +3264,12 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
   `TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（三个实参的 `math.max`、Stuck 的调用点两种内核，1000 圈里每圈经宿主一次，断言登记的次数是 0）。
 - #419：`internal/gibbous/jit/peroptranslator` 的 `TestPJ5_SelfTailCall_LeavesNoFrame`（先在解释器里预热再强制升层，方法里看上两层的 `debug.getinfo`、用 `error("E", 2)` 报错；
   断言有函数经专用模板编译、进入过升层代码）和 `test/difftest` 的 `TestTiered_MethodTailCallLeavesNoFrame`（同一个内核按四种升层方式执行并与 `lua5.1` 比较，P3、P4 都构建）。
-  `test/difftest` 的 `TestTiered_MethodTailCallCalleeKinds`（P3、P4 都构建）是模板的尾调用一支上「方法不是预热时那个 Lua 函数」的十五种：宿主函数（一个、两个、零个结果，报错的），带 `__call` 的表（正常、报错、从一开始就是），
+  `test/difftest` 的 `TestTiered_MethodTailCallCalleeKinds`（P3、P4 都构建）是模板的尾调用一支上「方法不是预热时那个 Lua 函数」的十五种：宿主函数（一个、两个、零个结果，报错的，从一开始就是宿主函数，宿主函数换成 Lua 函数），带 `__call` 的表（正常、报错、从一开始就是），
   数字、字符串、nil、普通的表，带可变参数的 Lua 函数、另一个 Lua 函数；两个调用者（六个常量实参、寄存器实参），经不是尾调用的函数调用它们并数返回值的个数，四种升层方式互相比较并与 `lua5.1` 比较。
 - 被尾调用的函数由谁执行（§31.5）：
   - `internal/gibbous/jit/peroptranslator` 的 `TestPJ10_TailCalleeRunsItsNativeCode`：三种调用者（方法调用的模板、普通尾调用的模板、原生翻译器），被调函数是同一个循环；
     各自断言调用者确实是按这一种方式编译和执行的（`SpecSelfCallSpecHits`、`SpecTailCallHits`、`TailCallRunCount`），以及 20 次调用进入升层代码 61 次（外层一次，另外每次调用三次：不是尾调用的那一层、调用者、被调函数）。
-    `TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater`：原生循环先在没有步数预算的时候执行过，之后宿主设预算，再经升层函数的尾调用进入这个循环，断言按预算停下、报错的位置在循环那一行、这一次进入升层代码 3 次。
+    `TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater`：原生循环先在没有步数预算的时候执行过，之后宿主设预算，再经升层函数的尾调用进入这个循环，断言按预算停下（报的是预算用完的错误）、这一次进入升层代码 3 次。
   - `test/difftest` 的 `TestTiered_TailCalleeOfCompiledCode`（P3、P4 都构建）：同样三种调用者，被调函数里加一个全局变量，它依次是数字、`__add` 处理函数里看上三层 `debug.getinfo` 的表、处理函数用 `error("E", 2)` 和 `error("E", 3)` 报错的表、nil（被调函数自己的算术错误），
     四种升层方式互相比较并与 `lua5.1` 比较；P4 上另外断言「先解释再强制升层」的那一遍进入升层代码 33 次（三个调用者各调 6 次：第一次调用时调用者还由解释器执行，进入一次；另外五次各两次）。
   - `internal/crescent` 的 `TestTailCalleeNativeChainStopsAtTheWatermark`：两个有原生代码的方法互相尾调用 1 层到 30 万层，链的末端经 `__add` 的宿主处理函数读出 `luaReentry`、帧深度和当前帧有没有「执行升层代码」的标记。
@@ -3301,9 +3302,9 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 | `TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater` | 失败：设了预算的那一次进入升层代码 2 次，应为 3 次（循环由解释器执行，照样按预算停下） |
 | `TestTiered_TailCalleeOfCompiledCode` | 失败：两种升层方式的结果与解释器不同（#419 的两处），进入升层代码 23 次，应为 33 次。只带上 #419 的标记时结果相同，进入 18 次 |
 
-`TestTailCalleeNativeChainStopsAtTheWatermark`、`TestTailCalleeCodeOfAnotherKindIsRemembered`、`TestGibbousCodeOfID_AgreesWithTheMap` 三个白盒测试读的是这次新加的字段和函数，换回修改前的文件就编译不过，它们的作用看下面变异表的最后十六行。
+`TestTailCalleeCodeOfAnotherKindIsRemembered`、`TestGibbousCodeOfID_AgreesWithTheMap` 两个白盒测试读的是这次新加的字段和函数，换回修改前的文件就编译不过（`TestTailCalleeNativeChainStopsAtTheWatermark` 与前一个在同一个文件里）；这三个测试各自看着什么，见下面变异表的最后十六行。
 
-**变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./internal/gc/ ./test/difftest/ ./test/regression/ ./test/api/`，每行改一处，经 `go test -overlay` 施加）：
+**变异**（P4 构建，`./internal/gibbous/jit/peroptranslator/ ./internal/crescent/ ./internal/gc/ ./test/difftest/ ./test/regression/ ./test/api/`，每行改一处，经 `go test -overlay` 施加；最后十六行是尾调用的，包的清单是 `./internal/bridge/ ./internal/crescent/ ./internal/gibbous/jit/... ./test/difftest/ ./test/regression/ ./test/api/ ./test/luasuite/ ./test/conformance/`）：
 
 | 改法 | 失败的测试 |
 |---|---|
@@ -3331,6 +3332,7 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 | `SettledForIntrinsic` 对 Stuck 的槽位回答「要登记」 | `TestCallIC_SettledForIntrinsic`（两段）、`TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（Stuck 的两段） |
 | `SettledForIntrinsic` 不比较记下的闭包 | `TestCallIC_SettledForIntrinsic`（记着另一个闭包的一段） |
 | `SettledForIntrinsic` 不比较内建函数的种类 | `TestCallIC_SettledForIntrinsic`（同一个闭包、另一种的一段） |
+| 进来时不把升层代码加的那层帧深度减回去 | 29 个：`TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`，§32 的 `TestInlineFrameWritesInsideTheCallInfoSegment`、`TestTiered_MethodCallAtTheEndOfTheCallInfoSegment`，加上 `TestPJ5_FrameInline_E2E_*`（5 个）和 `TestPJ5_SelfCall_E2E_SpecTemplate_*`（20 个）里原有的 25 个 |
 | `runSpecSelfCall` 的尾调用一支把「宿主函数的尾调用已经完成」当成出错 | `TestTiered_MethodTailCallCalleeKinds`（宿主函数的五段） |
 | `TailCall` 不问被调函数有没有原生代码，一律交给解释器 | `TestPJ10_TailCalleeRunsItsNativeCode`（三段）、`TestPJ10_TailCalleeNativeLoopStopsAtAStepBudgetSetLater`、`TestTiered_TailCalleeOfCompiledCode`、`TestTailCalleeNativeChainStopsAtTheWatermark`、`TestTailCalleeCodeOfAnotherKindIsRemembered` |
 | `nativeCodeForTailCallee` 不看再进入水位 | `TestTailCalleeNativeChainStopsAtTheWatermark` |
@@ -3347,7 +3349,6 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 | `GibbousCodeOfID` 不看升层开关 | `TestGibbousCodeOfID_AgreesWithTheMap` |
 | `GibbousCodeOfID` 下标表里没有时不查 map | `TestGibbousCodeOfID_AgreesWithTheMap` |
 | 升层时 map 里已经有编译产物的那一支不记进 `ProfileData` | `TestGibbousCodeOfID_AgreesWithTheMap` |
-| 进来时不把升层代码加的那层帧深度减回去 | 29 个：`TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`，§32 的 `TestInlineFrameWritesInsideTheCallInfoSegment`、`TestTiered_MethodCallAtTheEndOfTheCallInfoSegment`，加上 `TestPJ5_FrameInline_E2E_*`（5 个）和 `TestPJ5_SelfCall_E2E_SpecTemplate_*`（20 个）里原有的 25 个 |
 
 「只清记下的值」「不清记下的值」「不清种类」三行只有单元测试失败，端到端测试照常通过：标志位清掉之后没有代码读另外两个字段；
 只清值时标志位还在，但记下的值是 0，任何闭包的值都对不上，调用点之后见到 Lua 函数时照样按第一次见到登记。
