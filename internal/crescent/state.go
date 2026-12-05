@@ -456,10 +456,10 @@ func (st *State) SetStringLib(t arena.GCRef) { st.stringLib = t }
 
 // KeepLibTable makes a standard library's table a root of every collection.
 // lua5.1 holds each library table in the registry as well as in the global
-// table (luaL_register stores it in _LOADED), so a library stays whole when
-// the script drops its global name or gives the global table weak values:
-// what is still held elsewhere, a function of the library or io.stdout, goes
-// on finding its library.
+// table (luaL_register stores it in _LOADED), and a script can see that in
+// two ways: with weak values on the global table the library names keep their
+// tables, and a weak reference to a library table outlives the library's
+// global name being set to nil.
 func (st *State) KeepLibTable(t arena.GCRef) { st.libTables = append(st.libTables, t) }
 
 // SetStringMeta registers the REAL shared string metatable (PUC shape:
