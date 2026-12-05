@@ -23,6 +23,9 @@
 - **【未做，登记】终结器里新建的对象下一轮回收不被扫描** — 现在没有入口能登记终结器，脚本走不到；接上 userdata 的 `__gc` 之前要先修。
   见 [#385](https://github.com/Liam0205/wangshu/issues/385)。
 
+- **【未做，登记】给 `io` 表本身设弱值、脚本另留着一个 io 函数时，回收之后 `io.stdout`、`io.stdin` 没有了** — 官方把这两个句柄另存在 io 函数共用的环境表里，望舒只有 `io` 表一份引用。
+  见 [#426](https://github.com/Liam0205/wangshu/issues/426)。
+
 - **【已完成 2026-11-29，#367】弱表模式在 `setmetatable` 时缓存** — 回收器每轮回收读一次元表的 `__mode`，不再在 `setmetatable` 时记进表自己的表头。
   记录在 [P1 implementation-progress 的 2026-11-29 一节](../../docs/design/p1-interpreter/implementation-progress.md)，机制在 06 §8.4 第 1 点。`__mode` 里带 `\0` 时与官方的差别没有动，仍在 [#355](https://github.com/Liam0205/wangshu/issues/355) 里。
 
