@@ -68,6 +68,10 @@ func (st *State) Register(name string, fn HostFn) {
 // the table itself is only populated at the moment of creation, and the ability
 // of the Lua side to dynamically write to / overwrite this table follows normal
 // Lua table semantics (no read-only protection).
+//
+// The global name is the only reference to the table. It is not a root of the
+// collector the way a standard library's table is, so a script that gives the
+// global table weak values finds the name nil after the next collection.
 func (st *State) RegisterModule(name string, fns map[string]HostFn) {
 	tbl := st.core.NewLibTable(uint32(len(fns)))
 	for fname, fn := range fns {

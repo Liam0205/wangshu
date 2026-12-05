@@ -335,6 +335,8 @@ GC 根 = **不经其它对象就能被程序直接触达的 arena 对象**。漏
 >
 > R2 在实现里没有对应的表。官方靠注册表保着的东西里，脚本看得出差别的是库表（`luaL_register` 把每张库表存进注册表的 `_LOADED`，全局表不再引用它时它还在）：
 > 标准库的每张库表登记在 `State.libTables` 里（`KeepLibTable`），由 `visitExtraRefs` 当根扫，所以把全局表设成弱值表、或者把 `math` 这样的全局名字赋成 nil 之后，库表都不会被回收。
+> 宿主用 `RegisterModule` 注册的模块表不在其列：它只有全局表这一份引用，全局表是弱值表时，下一轮回收之后这个名字是 nil
+> （官方的宿主用 `luaL_register` 注册的模块表存在 `_LOADED` 里，回收之后还在）。
 
 **为什么 R5「值栈/CallInfo 本身在 arena 且被 GC 直接当根扫描」而 R7 shadow stack 另设——澄清(任务点名):**
 
