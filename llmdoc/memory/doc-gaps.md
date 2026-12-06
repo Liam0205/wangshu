@@ -174,6 +174,9 @@
 - **【未修，产品缺陷】P3 升层的循环执行当中，宿主函数启用步数预算或者换上已取消的 context，这个循环看不到** — 循环配额字只在进入升层代码和配额用完时装填，
   `SetStepBudget`、`SetContext` 不动它；循环开始之前就启用的预算和 context 不受影响。登记在 [#431](https://github.com/Liam0205/wangshu/issues/431)。
 
+- **【未改，待决定】接近调用深度上限时与官方的层数不同** — 望舒的 Lua 调用深度上限是固定的 20000；官方在一个从没有溢出过的 State 上第一次溢出发生在 CallInfo 用到 16384 个的时候（数组翻倍会超过 20000），溢出过一次之后才是 20000 上下。
+  所以递归 16380 到 19990 层的脚本在官方上第一次报 `stack overflow`，望舒各种构建都成功。见 [#397](https://github.com/Liam0205/wangshu/issues/397)。
+
 - **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
   登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
 
