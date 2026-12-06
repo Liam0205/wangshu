@@ -1462,7 +1462,7 @@ wazero 默认已开若干优化(闭包逃逸分析、内联等),**待 spike 验�
 承 ../p3-wasm-tier §10 不变式 1/2/3 在翻译器层的展开,本文新增 4/5/6:
 
 1. **翻译输出与解释器 byte-equal**:每个 opcode 的翻译形式(§3)与 execute.go 对应段逐句同构;快路径是语义分发非投机 guard(失败走慢路径助手,零 deopt);慢路径助手复用 execute.go 中同样的 Go 代码(§7.3)。NaN 规范化(§3.2.1)、EQ 的 f64.eq(§3.3.3)等是 byte-equal 的精确执行点。
-2. **NaN-box 编码两层逐位同一**:Wasm 侧不引入任何私有值表示([../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §7「值表示一次定死」)——`IsNumber` 用 NaN-box 单比较(§3.2.1)、tag 提取用位移(§3.2.5)、常量烧 raw u64 立即数(§3.1.2),全是 P1 NaN-box 编码的逐位直译。
+2. **NaN-box 编码两层逐位同一**:Wasm 侧不引入任何私有值表示([../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §7「值表示一次定死」)——`IsNumber` 用 NaN-box 单比较(§3.2.1)、tag 提取用位移(§3.4.2 的 `$is_table`:`vt >> 48` 与 `TagTable` 比较)、常量烧 raw u64 立即数(§3.1.2),全是 P1 NaN-box 编码的逐位直译。
 3. **pc 物化让 traceback 一致**:直线代码无运行期 pc,编译期已知 pc 作为立即数传给助手,助手写回 CallInfo.savedPC(§4)——gibbous 帧的错误位置、traceback 与解释执行逐字节一致,差分不开豁免。
 4. **SupportsAllOpcodes 保守缺省**:不在白名单的 opcode 一律返 false(§5.2);未识别编号(38..63 预留区)返 false;VARARG 永不加入白名单(§3.7.3)。渐进白名单按 PW 扩充(§1.3)。
 5. **编译失败 panic 不穿越本接口**:P3 后端实现 bug 经 §5.5 defer recover 转 `*CompileError(Kind=BackendPanic)`,不让 panic 穿越 Compile 接口让 P1 主循环崩溃。
