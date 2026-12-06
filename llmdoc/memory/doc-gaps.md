@@ -51,10 +51,6 @@
 - **【未定，要决定】PW10 留下的原型字段缓存和 `fastCallHits` 镜像字没有读它们的代码** — 两处都是为「在 Wasm 里建被调函数的帧」准备的，翻译器从来没有发射过读它们的代码；
   原型字段缓存每次加载都要维护（#420 出在这里）。留着还是去掉见 [#421](https://github.com/Liam0205/wangshu/issues/421)。
 
-- **【未修，产品缺陷】`Options.MaxArenaBytes` 不是 8 的倍数时，arena 扩到上限报 `arena: backing size mismatch`** — `grow64` 把新容量直接取成上限，
-  底层数组按字分配、比它短 1 到 7 个字节；容量字段先改了，之后同一个 State 上的执行可能报下标越界。三种构建相同。
-  见 [#429](https://github.com/Liam0205/wangshu/issues/429)。
-
 - **【未做，等维护者决定】每个升层的函数在 Go 堆上留几十 KB** — P4 约 67 KB（每个 `JITContext` 一块 64 KiB 的 spill stack），P3 约 30 KB（没有拆开量），
   都不在 `MaxArenaBytes` 和 `collectgarbage("count")` 里。量的是一种带小循环的函数。见 [#430](https://github.com/Liam0205/wangshu/issues/430)。
 

@@ -1481,6 +1481,34 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 - **没有在这里做的**：加载中途分配失败时，这次加载的原型已经追加进 `State` 的原型表、主闭包也可能已经记下，宿主每重试一次就再追加一份（上面第四个缓存测试里三次失败的加载各留下一个主闭包）。
   修改前也是这样；arena 到达上限之后 `State` 该是什么状态要一起决定，记在 [#376](https://github.com/Liam0205/wangshu/issues/376)。
 
+## 2026-12-06：arena 的上限不是 8 的倍数时，扩到上限报 `backing size mismatch`（#429）
+
+- **现象**：`Options.MaxArenaBytes` 不是 8 的倍数（例如 100001、300001）时，arena 第一次要扩到上限，报的是内部错误 `arena: backing size mismatch: want >=100001 bytes, got 100000`，
+  这时离上限还远（上限 100001 时底层数组还是 64 KiB）；之后 arena 记的容量比底层数组长，同一个 `State` 上后面的执行可能报 Go 的下标越界。三种构建相同。
+- **原因**：`grow64` 在容量超过上限的一半时把新容量直接取成上限，底层数组按字分配（`newCap / 8` 向下取整），比容量短 1 到 7 个字节；容量字段先赋了值，`setBacking` 随后才发现数组不够长而 panic。
+  `arena.New` 对初始容量向上取整到 8，对上限没有处理。
+- **修法**（`internal/arena/arena.go`）：
+  - `arena.New` 把上限向下取到 8 的倍数。上限是「不能超过」的数，所以向下；这样 `grow64` 和 `Compact` 里不会再出现不是 8 的倍数的容量。
+  - `setBacking` 多带一个参数（新的容量），检查通过之后才在同一步里改容量字段和底层数组。底层数组的工厂函数交回的数组不够长时照样 panic，但 arena 还是原来的样子。
+- **测试**：
+  - `internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`：九个上限（8 的倍数和不是的，其中 100008、100012、100015 用来分清取整到 8 和取整到 16），把 arena 填到报 `cannot grow`，
+    断言容量正好是不超过上限的 8 的倍数、底层数组与容量一样长，剩下的位置逐字分得出去，再要一个字又报 `cannot grow`。
+    `TestGrow_BackingTooShortLeavesTheArenaAlone`：工厂函数交回少一个字的数组，断言 panic 之后容量、底层数组、之前写的字都不变，下一次分配同样报错，工厂函数恢复之后扩容成功。
+  - `test/regression` 的 `TestIssue429_ArenaLimitNotAMultipleOfEight`（三种构建）：七个上限，一段脚本把 arena 占满（只接受 arena 到达上限的两种错误），断言容量正好是不超过上限的 8 的倍数，
+    之后同一个 `State` 上再执行会分配和不会分配的两段脚本各三次、中间 `Collect()`，每一步要么结果正确要么报到达上限的错误。
+  - 把 `arena.go` 换回修改前（`go test -overlay`）：三个测试都失败，`TestNew_MaxBytesRoundedDownToWords` 所在的测试进程另报下标越界；回归测试在三种构建上都报 `backing size mismatch`。
+- **变异**（默认构建，`./internal/arena/ ./internal/crescent/` 和 `test/regression` 的 #420、#429 两组，经 `go test -overlay` 施加）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | 上限不取整 | `TestNew_MaxBytesRoundedDownToWords`、`TestIssue429_ArenaLimitNotAMultipleOfEight` |
+  | 上限向上取整 | 同上两个 |
+  | 上限取到 16 的倍数 | 同上两个 |
+  | 容量字段在检查之前赋值 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
+  | 不检查数组够不够长 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
+  | `setBacking` 不改容量字段 | 九个：上面三个，加 `TestGrowPreservesContent`、`TestCustomBacking` 和四个 `TestCompact_*` |
+- **没有在这里做的**：arena 到达上限之后 `State` 该是什么状态（会分配的执行大多失败，要宿主 `Collect()`）是 [#376](https://github.com/Liam0205/wangshu/issues/376)、[#378](https://github.com/Liam0205/wangshu/issues/378) 的范围。
+
 ## 相关
 
 [00-overview](./00-overview.md) · [../engineering](../engineering.md) ·
