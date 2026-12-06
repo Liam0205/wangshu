@@ -209,3 +209,77 @@ func TestPJ10Native_CFG_LoadBoolPastItsTest(t *testing.T) {
 		}
 	})
 }
+
+// TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides: the blocks counted
+// for a function's size. A comparison stored in a register and tested next is
+// LT, JMP, LOADBOOL, LOADBOOL, TEST, JMP: both LOADBOOLs go past the TEST, so
+// reachableBlocks leaves the TEST out, and reachableBlocksByPlainEdges has it.
+// After a literal the side the test never takes is left out as well, and the
+// plain edges reach that too. Without a LOADBOOL the two sets are the same.
+func TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		code           []bytecode.Instruction
+		reached, sized int
+	}{
+		// `local x = a < b  if x then c = c + 1 end  return c`
+		{"a comparison that is tested", []bytecode.Instruction{
+			bytecode.EncodeABC(bytecode.LT, 1, 0, 1),
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABC(bytecode.LOADBOOL, 3, 0, 1),
+			bytecode.EncodeABC(bytecode.LOADBOOL, 3, 1, 0),
+			bytecode.EncodeABC(bytecode.TEST, 3, 0, 0),
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABC(bytecode.ADD, 2, 2, 256),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+		}, 7, 8},
+		// `local x = false  if x then c = c + 1 end  return c`
+		{"a literal that is tested", []bytecode.Instruction{
+			bytecode.EncodeABC(bytecode.LOADBOOL, 3, 0, 0),
+			bytecode.EncodeABC(bytecode.TEST, 3, 0, 0),
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABC(bytecode.ADD, 2, 2, 256),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+		}, 3, 5},
+		// The plain edge of a LOADBOOL with C set is the one over the next
+		// instruction: the RETURN it skips is not counted.
+		{"a LOADBOOL that skips an instruction on its way to the test", []bytecode.Instruction{
+			bytecode.EncodeABC(bytecode.LOADBOOL, 3, 1, 1),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+			bytecode.EncodeABC(bytecode.TEST, 3, 0, 0),
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABC(bytecode.ADD, 2, 2, 256),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+		}, 3, 5},
+		{"no LOADBOOL", []bytecode.Instruction{
+			bytecode.EncodeABC(bytecode.TEST, 0, 0, 0),
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABC(bytecode.ADD, 2, 2, 256),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+		}, 4, 4},
+		// Only a LOADBOOL has a plain edge: what a JMP goes over stays out.
+		{"an instruction a JMP goes over", []bytecode.Instruction{
+			bytecode.EncodeAsBx(bytecode.JMP, 0, 1),
+			bytecode.EncodeABC(bytecode.ADD, 2, 2, 256),
+			bytecode.EncodeABC(bytecode.RETURN, 2, 2, 0),
+		}, 2, 2},
+	} {
+		g := buildCFG(&bytecode.Proto{Code: c.code, MaxStack: 4})
+		reach, plain := g.reachableBlocks(), g.reachableBlocksByPlainEdges()
+		reached, sized := 0, 0
+		for id, bb := range g.blocks {
+			if reach[id] && !plain[id] {
+				t.Errorf("%s: the block at pc %d is reachable and not reached by the plain edges", c.name, bb.startPC)
+			}
+			if reach[id] {
+				reached += int(bb.endPC - bb.startPC)
+			}
+			if plain[id] {
+				sized += int(bb.endPC - bb.startPC)
+			}
+		}
+		if reached != c.reached || sized != c.sized {
+			t.Errorf("%s: %d instructions reachable, %d by plain edges; want %d and %d", c.name, reached, sized, c.reached, c.sized)
+		}
+	}
+}

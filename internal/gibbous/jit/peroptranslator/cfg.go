@@ -180,6 +180,15 @@ func (c *cfg) linkSuccs(bb *basicBlock) {
 // sides of the test count as reachable, and AnalyzeNative turns the whole
 // function down for a table or global access in the side that never runs: its
 // inline cache stays empty.
+//
+// The rule is on every LOADBOOL, not on those of literals alone. A comparison
+// whose result is stored (`local x = a < b`) ends in two LOADBOOLs, and when
+// the next statement tests the register (`if x then`) both go past that TEST:
+// the one that loads false to the side a false value takes, the other to the
+// side a true value takes. The TEST is then in no reachable block, and neither
+// is the side of a test that a literal kept in a local never takes
+// (`local dbg = false  if dbg then`). AnalyzeNative counts those blocks for
+// the size of the function all the same (reachableBlocksByPlainEdges).
 func loadBoolContinuation(code []bytecode.Instruction, pc int32) (next int32, set int) {
 	ins := code[pc]
 	next = pc + 1
@@ -206,6 +215,53 @@ func loadBoolContinuation(code []bytecode.Instruction, pc int32) (next int32, se
 		return next + 2, -1
 	}
 	return next, -1
+}
+
+// reachableBlocksByPlainEdges is reachableBlocks with one more edge out of
+// every block that ends in a LOADBOOL: the one to the instruction the LOADBOOL
+// goes on at by its C alone, which is the test that loadBoolContinuation takes
+// the block's own edge past. It is what is reachable when nothing is known
+// about the outcome of a test, a superset of reachableBlocks: it adds the
+// tests that LOADBOOLs pass and the sides of them that the loaded values
+// never take.
+//
+// AnalyzeNative sizes a function by it for the CALL density, so that how a
+// function counts does not depend on whether one of its tests has a known
+// outcome: a comparison whose result goes to a local that is tested next
+// (`local x = a < b  if x then`) compiles to LT, JMP, two LOADBOOLs and a TEST
+// that both LOADBOOLs pass, and the function is as much work as it would be
+// with the TEST in a reachable block. The side a literal's test never takes
+// counts as well, also where the literal is the condition itself
+// (`if false then ... end`).
+func (c *cfg) reachableBlocksByPlainEdges() map[int]bool {
+	code := c.proto.Code
+	seen := map[int]bool{c.entry: true}
+	stack := []int{c.entry}
+	visit := func(id int) {
+		if !seen[id] {
+			seen[id] = true
+			stack = append(stack, id)
+		}
+	}
+	for len(stack) > 0 {
+		bb := c.blocks[stack[len(stack)-1]]
+		stack = stack[:len(stack)-1]
+		for _, s := range bb.succs {
+			visit(s)
+		}
+		last := code[bb.endPC-1]
+		if bytecode.Op(last) != bytecode.LOADBOOL {
+			continue
+		}
+		plain := bb.endPC
+		if bytecode.C(last) != 0 {
+			plain++
+		}
+		if id, ok := c.pcToBB[plain]; ok {
+			visit(id)
+		}
+	}
+	return seen
 }
 
 // closurePseudoSkip returns the number of pseudo-instruction words that

@@ -517,12 +517,19 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 	callCount := 0
 	totalOps := 0
 	tailCallCount := 0
+	// The size of the function is counted over the blocks its plain edges
+	// reach (reachableBlocksByPlainEdges); its calls and its exits are those
+	// that can run.
+	sized := c.reachableBlocksByPlainEdges()
 	for id, bb := range c.blocks {
-		if !reach[id] {
+		if !sized[id] {
 			continue
 		}
 		for pc := bb.startPC; pc < bb.endPC; pc = nextRealPC(proto, pc) {
 			totalOps++
+			if !reach[id] {
+				continue
+			}
 			switch bytecode.Op(proto.Code[pc]) {
 			case bytecode.RETURN:
 				returnCount++
