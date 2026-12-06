@@ -18,12 +18,16 @@ import (
 // 400 times under the default thresholds and has to be entered as compiled code from the
 // call that makes it hot on; one kernel is an instruction short and is not compiled.
 //
-// Only the size is counted that way. A call in the side a literal never takes is not one of
-// the function's calls: the kernel with one there has two CALLs in fewer than thirty-two
-// instructions and is compiled. A RETURN that cannot run is not one of its exits: the last
-// kernel leaves by an error only, its one RETURN is behind `until false`, and it stays in the
-// interpreter. It is called through pcall, which does not enter compiled code, so what the
-// test has of it is the number of functions promoted.
+// A call in the side a literal never takes is not one of the function's calls: the kernel
+// with one there has two CALLs in fewer than thirty-two instructions and is compiled.
+//
+// The translator wants a RETURN or a TAILCALL in a function, and looks for one the way it
+// sizes the function. The last three kernels leave by an error only. The first has its one
+// RETURN on the side a literal in a local never takes, bytecode that had the RETURN in a
+// reachable block before the CFG knew the outcome of that test, and it is compiled as it was
+// then. The second has it behind `until false` and is compiled as well. The third has none
+// but the one the compiler appends after its endless loop, which no edge leads to, and stays
+// in the interpreter. They are called through a function that is too short to be promoted.
 func TestP4_FunctionSizeCountsWhatALoadBoolPasses(t *testing.T) {
 	const call = "out = K(i % 3, 1, i)"
 	for _, c := range []struct {
@@ -79,14 +83,35 @@ local function K(a, b, c)
   local rs = tostring(c)
   return rs
 end`, call, 200, 1},
-		{"no_exit_that_can_run", `
+		{"the_only_exit_on_the_side_a_literal_never_takes", `
+local function K(a, b, c)
+  local none
+  local dbg = false
+  if dbg then return 0 end
+  while true do
+    c = c + a  c = c + b  c = c + 1  c = c + a  c = c + b  c = c + 1
+    if c > 40 then c = c + none end
+  end
+end
+local function D(i) K(i % 3, 1, i) end`, "out = pcall(D, i)", 200, 1},
+		{"the_only_exit_behind_until_false", `
 local function K(a, b, c)
   local none
   repeat
     c = c + a  c = c + b  c = c + 1  c = c + a  c = c + b  c = c + 1
     if c > 40 then c = c + none end
   until false
-end`, "out = pcall(K, i % 3, 1, i)", 0, 0},
+end
+local function D(i) K(i % 3, 1, i) end`, "out = pcall(D, i)", 200, 1},
+		{"no_exit_an_edge_leads_to", `
+local function K(a, b, c)
+  local none
+  while true do
+    c = c + a  c = c + b  c = c + 1  c = c + a  c = c + b  c = c + 1
+    if c > 40 then c = c + none end
+  end
+end
+local function D(i) K(i % 3, 1, i) end`, "out = pcall(D, i)", 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			src := c.kernel + `
