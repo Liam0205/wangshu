@@ -58,7 +58,8 @@ type Options struct {
 	// InitialBytes is the initial capacity (bytes, rounded up to a multiple of 8).
 	// Zero value = 64 KiB.
 	InitialBytes uint32
-	// MaxBytes is the ceiling (bytes). Zero value = arena.MaxBytes.
+	// MaxBytes is the ceiling (bytes, rounded down to a multiple of 8: the
+	// capacity is a whole number of words). Zero value = arena.MaxBytes.
 	MaxBytes uint32
 	// NewBacking is the backing factory; nil uses DefaultBacking.
 	NewBacking BackingFn
@@ -129,12 +130,16 @@ func New(opts Options) *Arena {
 		cap = 64 * 1024
 	}
 	cap = roundUp8(cap)
-	max := opts.MaxBytes
-	if max == 0 {
-		max = MaxBytes
+	given := opts.MaxBytes
+	if given == 0 {
+		given = MaxBytes
 	}
+	// The backing is allocated in words, so a ceiling with a remainder could
+	// never be reached: grow64 would ask for it and get a backing that is
+	// 1 to 7 bytes short (issue #429).
+	max := given &^ 7
 	if cap > max {
-		panic(fmt.Sprintf("arena: InitialBytes %d exceeds MaxBytes %d", cap, max))
+		panic(fmt.Sprintf("arena: InitialBytes %d exceeds MaxBytes %d", cap, given))
 	}
 	bf := opts.NewBacking
 	if bf == nil {
@@ -142,25 +147,28 @@ func New(opts Options) *Arena {
 	}
 	a := &Arena{
 		bump:    nullReserve,
-		cap:     cap,
 		maxCap:  max,
 		backing: bf,
 		inPlace: opts.InPlaceBacking,
 	}
-	a.setBacking(bf(cap / 8))
+	a.setBacking(bf(cap/8), cap)
 	return a
 }
 
-// setBacking installs a fresh backing slice and re-derives the byte view.
+// setBacking installs a fresh backing slice as the arena's capBytes bytes and
+// re-derives the byte view. The capacity changes here, together with the
+// slice: a backing that cannot hold capBytes panics before either is touched,
+// so the arena a caller recovers with is the one it had.
 //
 // Note the dual-view construction order: derive bytes from words (06 §1.1: a
 // []byte start address is not guaranteed 8-aligned, and deriving in reverse
 // would trigger unaligned uint64 reads on some platforms).
-func (a *Arena) setBacking(words []uint64) {
-	if len(words)*8 > int(a.maxCap) || len(words)*8 < int(a.cap) {
-		// Defensive: the backing must be able to hold a.cap bytes.
-		panic(fmt.Sprintf("arena: backing size mismatch: want >=%d bytes, got %d", a.cap, len(words)*8))
+func (a *Arena) setBacking(words []uint64, capBytes uint32) {
+	if len(words)*8 > int(a.maxCap) || len(words)*8 < int(capBytes) {
+		// Defensive: the backing must be able to hold capBytes bytes.
+		panic(fmt.Sprintf("arena: backing size mismatch: want >=%d bytes, got %d", capBytes, len(words)*8))
 	}
+	a.cap = capBytes
 	a.words = words
 	if len(words) == 0 {
 		a.bytes = nil
@@ -228,8 +236,7 @@ func (a *Arena) Compact(target uint64) {
 	}
 	newWords := a.backing(uint32(newCap / 8))
 	copy(newWords, a.words[:a.bump/8]) // copy only [0..bump); the rest is unallocated
-	a.cap = uint32(newCap)
-	a.setBacking(newWords)
+	a.setBacking(newWords, uint32(newCap))
 }
 
 // AllocBytes allocates nbytes bytes (rounded up to 8), returning the starting
@@ -356,8 +363,7 @@ func (a *Arena) grow64(minBytes uint64) {
 	if !a.inPlace {
 		copy(newWords, a.words)
 	}
-	a.cap = newCap
-	a.setBacking(newWords)
+	a.setBacking(newWords, newCap)
 }
 
 func roundUp8(n uint32) uint32 { return (n + 7) &^ 7 }
