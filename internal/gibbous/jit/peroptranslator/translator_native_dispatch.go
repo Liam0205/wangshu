@@ -239,9 +239,10 @@ func (c *nativeCode) dispatchHelper(base int32) bool {
 		// safepoint that ends a host call may collect. Recorded after
 		// that, the slot would cache the address of a freed closure
 		// (issue #372), so populateCallIC drops the observation when a
-		// host closure was freed since forgets was read. The arm does
-		// nothing else for it: looking at the observation here, before
-		// the call, made every call of a plain host function slower.
+		// host closure was freed since forgets was read. Nothing here
+		// may branch on the observation before the call: every call
+		// that comes through this arm would pay for it, the calls of
+		// plain host functions included.
 		observed := c.snapshotCallCallee(base, a)
 		forgets := c.hostCalleeForgets
 		if st := c.host.CallBaseline(base, pc, a, b, cc); st != 0 {
