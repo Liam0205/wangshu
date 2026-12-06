@@ -72,8 +72,7 @@ var methodNameRegisterErrorCases = []struct{ name, body, want, wantFits string }
 // constantOperandCases are the other instructions that take a constant as an RK operand, with
 // constants beyond the range of one: each loads its operand to a register instead, and none of
 // them writes a register before it has read its operands, so the register the frontend picks
-// is free in every case. They show that method calls were the only instruction with an order
-// to respect; lua5.1 and wangshu agreed on these before the fix as well.
+// is free in every case: a method call is the only instruction with an order to respect.
 var constantOperandCases = []struct{ name, src, want string }{
 	{"arithmetic", `
 local a = 7

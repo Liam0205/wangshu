@@ -151,9 +151,9 @@ return table.concat(out, " | ")`
 // TestTiered_DeadBranchBehindBooleanLiteral has kernels in which the side a literal false (or
 // a literal true before or) never takes reads or writes a table field or a global. That
 // access never runs, so its inline cache stays empty, and P4 declines a function with such an
-// access in a reachable block. The literal is loaded and tested since #406 where it used to be
-// an unconditional JMP; the P4 CFG follows the LOADBOOL past the test of its register
-// (loadBoolContinuation), so the dead side is still unreachable there. The last two kernels
+// access in a reachable block. The literal is loaded into a register and tested; the P4 CFG
+// follows the LOADBOOL past the test of its register (loadBoolContinuation), so the dead
+// side is unreachable there. The last two kernels
 // assign to a local that already holds a value: the test is a TESTSET, and it stores on the
 // side that is taken.
 func TestTiered_DeadBranchBehindBooleanLiteral(t *testing.T) {
