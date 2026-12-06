@@ -43,7 +43,7 @@ const reentryKernelEntries = 62
 // calls of W, which enter compiled code once each: the kernel they call is reached through
 // call_indirect. The first call of W still runs in the interpreter and enters the kernel
 // once, for the second of its two calls; the other two enter W. With an interpreted W the
-// count is 245, with an interpreted kernel it is 0.
+// count is 245, with an interpreted kernel 122.
 const reentryCallerEntries = 123
 
 // fullCallTablePrefix is the start of a chunk that, under force-all, compiles more functions

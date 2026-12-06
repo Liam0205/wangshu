@@ -712,10 +712,10 @@ func (b *Bridge) considerPromotion(proto *bytecode.Proto, pd *ProfileData, onMai
 	}
 
 	// (P3) try-compile
-	// Lock: when multiple States share a Proto, let only one State actually
-	// compile (the 04 §4.5 (A) design). profileTable is State-private, but
-	// gibbousCodes is Bridge-shared — the lock guards the latter together
-	// with the trampoline-registration critical section.
+	// Lock: the 04 §4.5 (A) design, in which States share a Bridge and only
+	// one of them compiles a Proto: gibbousCodes belongs to the Bridge, and
+	// the lock guards it together with the trampoline registration. Every
+	// State makes its own Bridge, so nothing contends for the lock.
 	b.compileMu.Lock()
 	defer b.compileMu.Unlock()
 
@@ -810,9 +810,9 @@ func (b *Bridge) installGibbous(proto *bytecode.Proto, pd *ProfileData, code Gib
 // a p3 build measures are the interpreter-path numbers, nearly indistinguishable
 // from p1, and unreadable (see the prove-the-path-under-test guide).
 //
-// Form: non-decreasing (promotion only grows, never shrinks); when multiple
-// States share one Bridge it returns the total; under a single State it is
-// enough as a "promoted at least one" criterion. The return value is an upper
+// Form: non-decreasing (promotion only grows, never shrinks). A Bridge belongs
+// to one State, so this is that State's count, and it is enough as a
+// "promoted at least one" criterion. The return value is an upper
 // bound on the number of installGibbous calls (in fact just the gibbousCodes
 // map size, essentially equivalent but with clearer semantics).
 //
