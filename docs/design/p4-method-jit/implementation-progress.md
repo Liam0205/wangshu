@@ -3108,18 +3108,33 @@ return r
 量到检查本身有代价的是 `t4`、`u4`、`b3` 三段，没有量到的是上面变慢的六段（递归 150 层的三段、`f3(30, 1, 2)`、`f3(33, 1, 2)`、`fib2(32, 1)`）。`b3` 只有三个参数，`f3` 也是三个参数的二叉递归，所以这不按参数个数分；
 为什么这三段有、那六段没有，没有查（多读一次闭包头，或者多一个分支占了预测器的一项，都没有验证）。
 
-上面的脚本除了「经宿主建帧的调用」和「§32 的方法调用脚本」（循环里调一个方法）都是递归。再量三段循环里的调用（内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + <调用> + t`，预热 400 次 `K(3)` 之后调 `K(100000)` 20 次；三个版本各 6 个排列）：
+上面的脚本除了「经宿主建帧的调用」和「§32 的方法调用脚本」（循环里调一个方法）都是递归。再量五段循环里的调用（内核 `K(n)` 的循环体是 `local t = i + 1 + 2 + … + 10  s = s + <调用> + t`，预热 400 次 `K(3)` 之后调 `K(100000)` 20 次；
+每个版本 6 个排列，每个排列量一遍，1 分钟 load 2.5 到 3.9，最后一个排列开始时是 7.3）：
 
 | 循环里的调用 | 修改前 | 12 字节空指令、不检查 | 修改后 |
 |---|---|---|---|
-| `math.sin(i)`（普通宿主函数，每次经宿主） | 203.79 / 205.11 / 207.30 | 212.25 / 213.06 / 213.34 | 210.70 / 212.60 / 214.31 |
-| `math.sqrt(i)`（内联的内建函数） | 35.64 / 35.66 / 35.69 | 36.11 / 36.16 / 36.16 | 35.90 / 35.91 / 36.06 |
-| `f(i + 0.5)`（一个参数的 Lua 函数，经段间直接调用） | 43.80 / 43.84 / 43.91 | 43.77 / 43.81 / 43.86 | 43.93 / 43.98 / 44.04 |
+| `math.sin(i)`（普通宿主函数，每次经宿主） | 203.55 / 208.81 / 212.16 | 210.36 / 210.94 / 213.04 | 207.90 / 210.06 / 212.20 |
+| `math.cos(i)`（同上） | 209.80 / 211.86 / 212.50 | 212.60 / 213.24 / 214.80 | 211.89 / 212.73 / 213.66 |
+| `math.fmod(i, 7)`（同上） | 336.81 / 338.42 / 342.11 | 338.42 / 340.80 / 342.16 | 339.33 / 340.76 / 341.01 |
+| `math.sqrt(i)`（内联的内建函数） | 35.63 / 35.67 / 35.72 | 36.12 / 36.16 / 36.24 | 35.92 / 35.96 / 36.02 |
+| `f(i + 0.5)`（一个参数的 Lua 函数，经段间直接调用） | 43.80 / 43.89 / 43.99 | 43.87 / 43.89 / 44.07 | 43.96 / 44.00 / 44.05 |
 
-第一段修改后高 3.7%、空指令一列高 3.9%，两列重叠，与修改前都分开：代价跟着那 12 字节走。第二段修改后高 0.7%，空指令一列高 1.4%，三列互相分开。
-第三段修改后高 0.3%（范围分开），空指令一列与修改前重叠：这 0.3% 是检查本身的。所以这 12 字节的代价不只落在递归脚本上，循环里每圈调一次 `math.sin` 的内核同样量得到。幅度随被调的宿主函数变：独立审查在同一个内核上换函数再量（4 到 6 个排列），
-`math.sin(i)` 高 2.8%、`math.cos(i)` 高 2.1%（这两段范围分开），`math.fmod(i, 7)` 高 0.5% 到 0.8%（两次的范围都重叠）；空指令一列在这三段上与修改后重叠或者更高。
-第三段的 0.3% 只是那一个内核的数。后一轮独立审查另写了两段（4 个排列，每个版本 7 个数）：循环体更短、每圈两次段间直接调用（两个参数的 Lua 函数）的一段修改后高 1.7%，空指令一列高 0.1%；
+经宿主的三段修改后高 0.6%、0.4%、0.7%，范围都与修改前重叠；空指令一列高 1.0%、0.6%、0.7%（`math.cos` 一段与修改前隔 0.1 ms，另两段重叠）。第四段修改后高 0.8%，空指令一列高 1.4%，三列互相分开。
+第五段修改后高 0.3%（6 个排列里 5 个更高，范围重叠），空指令一列的中位数与修改前相同。
+经宿主的调用再量一次，排列加到 12 个、每个排列量两遍取平均（1 分钟 load 1.8 到 3.0），多一个对照「修改后、只把 `emit_ops_amd64.go` 换回修改前」（没有检查，也没有那 12 字节）；第三段脚本换成预热在 `math.floor` 上、之后 `math.floor = math.sin` 并回收两次的写法：
+
+| 循环里的调用 | 修改前 | 只把 `emit_ops_amd64.go` 换回 | 12 字节空指令、不检查 | 修改后 |
+|---|---|---|---|---|
+| `math.sin(i)` | 206.45 / 208.51 / 211.75 | 207.58 / 209.62 / 211.67 | 208.09 / 210.31 / 210.65 | 208.28 / 209.97 / 228.15 |
+| `math.cos(i)` | 209.01 / 211.26 / 214.16 | 210.93 / 211.91 / 214.90 | 211.21 / 212.66 / 213.62 | 211.14 / 212.25 / 222.57 |
+| `math.floor(i + 0.5)`，换成 `math.sin` 之后 | 209.29 / 211.03 / 213.35 | 209.45 / 211.60 / 214.22 | 209.32 / 211.09 / 214.18 | 208.18 / 212.52 / 229.10 |
+
+四列的范围互相重叠。修改后的中位数高 0.7%、0.5%、0.7%，12 个排列里更慢的是 9、9、7 个；两种对照高 0.0% 到 0.9%。修改后一列的最大值都来自同一个排列：这个程序在三段脚本上都比修改前同一个种子的程序慢 6% 到 9%，两遍测量都是这样，
+去掉它之后三段的最大值是 218.22、213.38、217.30。第三次（6 个排列，load 2.0 到 2.4）只量了 `math.sin` 一段：修改后 208.18 / 209.62 / 214.33 对修改前 203.04 / 205.53 / 207.80，高 2.0%，范围分开，
+这一次修改前的六个程序比另两次的快 3 ms 上下，修改后的与另两次相同。`math.sin` 一段三次合起来 24 个排列，按种子配对，修改后对修改前的比值中位数是 1.010，20 个排列更高；空指令一列 18 个排列是 1.008，只换回发射代码一列 12 个排列是 1.007。
+所以量过的这几段（循环里每圈调一次 `math.sin`、`math.cos`、`math.fmod`，以及换成 `math.sin` 的 `math.floor`）上，前两次测量修改后的中位数高 0.4% 到 0.7%、范围与修改前重叠，第三次高 2.0%、范围分开；
+没有那 12 字节的对照（只换回发射代码）上也高 0.3% 到 0.5%，所以不是那 12 字节带来的，是哪一处带来的没有查。
+段间直接调用一段的 0.3% 只是那一个内核的数。后一轮独立审查另写了两段（4 个排列，每个版本 7 个数）：循环体更短、每圈两次段间直接调用（两个参数的 Lua 函数）的一段修改后高 1.7%，空指令一列高 0.1%；
 三个参数的另一种二叉递归（两次自调用的结果存进局部变量再相加）修改后高 1.3%，空指令一列高 0.2%。两段都是修改后与修改前、与空指令一列的范围分开，也就是这两段上的代价几乎全是检查那两条指令本身的。
 
 ### 31.2 #372：闭包被回收时，调用点忘掉它
@@ -3153,23 +3168,30 @@ return r
 带内建函数标记的宿主函数只有六个，每个通常只有一个闭包，被回收是少见的事；回调里的遍历只在这时发生，正常的回收不经过它
 （先看宿主函数的标记，不是内建函数就不通知）。
 
-**登记的时机。** 调用缓存原来是在通用调用完成之后登记的。内建函数的那一次调用本身就可能是闭包的最后一次使用：`R(A)` 是最后一个引用，
+**登记的时机。** 调用缓存在通用调用完成之后登记（`dispatchHelper` 的 `HelperCall` 一支：调用之前取被调函数的描述，调用成功之后交给 `populateCallIC`）。内建函数的那一次调用本身就可能是闭包的最后一次使用：`R(A)` 是最后一个引用，
 调用的结果写回 `R(A)` 把它盖掉，宿主调用结束时的安全点回收把闭包释放，这之后才登记，记下的就是一个已经释放的地址，而释放时调用缓存里还没有它，
-通知也就落空了。所以内建函数的登记挪到调用之前（`dispatchHelper` 的 `HelperCall` 一支），其余被调函数仍然在调用之后登记。
-调用出错时多登记了一次没有关系：快路径自己检查实参。
+通知也就落空了。所以原生代码另外数自己收到的通知（`nativeCode.hostCalleeForgets`，`ForgetHostCallee` 每来一次加一）：`HelperCall` 一支在调用之前读这个数，
+`populateCallIC` 登记内建函数之前再比一次，变了就说明调用期间有内建函数的闭包被释放，可能就是这一个，这次不登记，调用点在以后的调用里再登记。
+Lua 函数和普通宿主函数的登记不看这个数，它们的描述里没有地址。
 
-排在调用之前的登记有代价，所以登记之前先问槽位（`CallIC.SettledForIntrinsic`）：槽位已经记着同一个闭包、同一种内建函数，或者已经是 Stuck，这次登记不会改变它，就不做。
+内建函数的登记不能挪到调用之前。那样结果也对（槽位先登记，回收时照常被清），但 `HelperCall` 一支要先看描述是不是内建函数，按 `go tool objdump` 里归到这一支的指令数，它从 38 条变成 61 条（现在是 41 条），
+每一次经这一支的调用都多执行这些指令，普通宿主函数也在内。§31.1 末尾那张十二个排列的表的同一次测量里，那种写法在三段上是 213.09 / 214.69 / 228.66、214.56 / 215.94 / 225.98、218.91 / 220.82 / 233.76 ms，
+比修改前高 3.0%、2.2%、4.6%，12 个排列全部更慢，范围与修改前分开（它也有一个整体偏慢的排列，去掉之后最大值是 215.43、217.53、224.87）。
+另一次测量（各 6 个排列，1 分钟 load 2.2 到 4.4）分过是执行的指令多了还是这一支变长了：登记排在调用之后、另外在这一支里垫上不会执行的指令，`math.sin` 一段是 208.51 / 209.34 / 211.94 对修改前 208.15 / 209.20 / 210.85（范围重叠），
+提前登记的写法是 211.82 / 213.55 / 216.51（高 2.1%，范围分开）；把提前登记的几行放进一个单独的函数更慢（高 6.2%）。
+
+登记之前先问槽位（`CallIC.SettledForIntrinsic`）：槽位已经记着同一个闭包、同一种内建函数，或者已经是 Stuck，这次登记不会改变它，就不做。
 不内联的内建函数调用每一次都经过这里。升层代码只内联「正好要一个结果、带一个或两个实参、实参是数字」的调用，其余的都不内联：实参三个以上的 `math.max` / `math.min`、
 写成一条语句而结果被丢弃的 `math.sqrt(i)`、实参不是数字的调用，还有已经 Stuck 的调用点。量过两段
-（循环体与上面相同，调用换成 `math.max(i, 3, 7)`；或者预热之后 `math.sqrt = math.abs`、不回收，调用点成为 Stuck；各 6 个函数排列，ms）：
+（循环体与上面相同，调用换成 `math.max(i, 1, 2)`；或者预热之后 `math.sqrt = math.abs`、不回收，调用点成为 Stuck；三个版本各 6 个函数排列，1 分钟 load 2.0 到 2.4，ms）：
 
-| 脚本 | 修改前 | 每次调用之前都登记 | 现在 |
+| 脚本 | 修改前 | 不问槽位、每次都登记 | 现在 |
 |---|---|---|---|
-| `math.max(i, 3, 7)` 每圈一次 | 180.51 / 182.46 / 184.04 | 191.94 / 192.38 / 196.29 | 174.55 / 175.80 / 177.18 |
-| Stuck 的调用点上每圈调一次 `math.abs` | 164.58 / 165.93 / 166.74 | 178.90 / 179.48 / 183.08 | 162.72 / 163.28 / 164.37 |
+| `math.max(i, 1, 2)` 每圈一次 | 178.05 / 180.33 / 182.34 | 179.37 / 182.43 / 184.96 | 175.40 / 175.81 / 177.37 |
+| Stuck 的调用点上每圈调一次 `math.abs` | 165.11 / 166.06 / 166.56 | 166.55 / 166.69 / 168.67 | 162.84 / 163.65 / 166.46 |
 
-每次都登记时比修改前高 5.4% 和 8.2%，折合每次调用 5 到 7 纳秒，范围分开；现在比修改前低 3.6% 和 1.6%（这一次范围分开；另一次同样各 6 个排列的测量里中位数低 2.3% 和 1.5%，范围重叠；修改前这两种调用点在每次调用之后登记，现在不登记）。
-同一次测量里内联的 `math.sqrt` 和普通宿主函数 `math.sin` 两段，「每次都登记」和「现在」的范围重叠，这项改动碰不到它们。为什么排在调用之前的登记比排在调用之后的贵没有查。
+修改前这两种调用点在每次调用之后都登记，「每次都登记」一列与它的范围重叠（中位数高 1.2% 和 0.4%）。现在比修改前低 2.5% 和 1.5%（第一行范围分开，第二行重叠），比每次都登记低 3.6% 和 1.8%（范围都分开）；
+另一次各 6 个排列的测量里现在比修改前低 3.5% 和 1.4%，范围都分开。
 
 **没有选的做法。** 让调用缓存里记下的闭包不被回收（把它们列为根）也能解决，代价是内建函数的闭包一旦被某个调用点见过就再也回收不掉，
 而且根要随编译产物的生命周期维护；在检查通过之后再比较闭包里的宿主函数编号不行，编号在闭包被回收之后也会重用。
@@ -3338,6 +3360,8 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 - #418：`internal/gibbous/jit/peroptranslator` 的 `TestPJ10_CallSite_CallableValueIsNotRecordedAsAFunction`（内核在解释器里用宿主函数预热，被编译的那一次调用不执行循环体，
   所以编译出来的调用点先见到带 `__call` 的表；再换成 0 号原型的函数，断言结果、调用点的两条快路径都没有命中；强制升层和按热度升层各一遍）
   和 `test/difftest` 的 `TestTiered_CallSiteSeesACallableValueFirst`（issue 的脚本，解释器、默认阈值、强制升层三种方式，P3、P4 都构建）。
+- 调用期间有内建函数的闭包被释放时只丢掉内建函数的登记（§31.2「登记的时机」）：`TestPJ10_CallSite_LuaCalleeRecordedThoughAHostClosureWasFreed`。被调的是 Lua 函数，它在调用期间丢掉 `math.sqrt`、
+  让回收器释放它（用一张弱值表确认已经释放），断言调用点照样登记了这个 Lua 函数（登记次数是 1）；两种升层方式各一遍。这个测试在修改前的代码上也通过，它看着的是变异表里「计数变了就丢掉所有登记」一行。
 - 登记之前先问槽位（§31.2「登记的时机」）：`TestCallIC_SettledForIntrinsic`（八种槽位状态，断言回答，并断言回答「不用登记」时登记确实不改变槽位）和
   `TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain`（三个实参的 `math.max`、Stuck 的调用点两种内核，1000 圈里每圈经宿主一次，断言登记的次数是 0）。
 - #419：`internal/gibbous/jit/peroptranslator` 的 `TestPJ5_SelfTailCall_LeavesNoFrame`（先在解释器里预热再强制升层，方法里看上两层的 `debug.getinfo`、用 `error("E", 2)` 报错；
@@ -3373,7 +3397,7 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 | 测试 | 修改前 |
 |---|---|
 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused` | 两种升层方式都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
-| `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` | 两种都失败：返回 2。只把登记的时机改回调用之后（其余修复保留）也失败 |
+| `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` | 两种都失败：返回 2。只去掉登记之前对计数的检查（其余修复保留）也失败 |
 | `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` | 两种都失败：返回 2，内联的 `sqrt` 执行了 3 次 |
 | `TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain` | 四段都失败：调用点在 1000 圈里又登记了 1000 次 |
 | `TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber` | 失败：`host closure cannot enter Lua frame` |
@@ -3400,16 +3424,20 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 | 改法 | 失败的测试 |
 |---|---|
 | `closureHostHeaderBit` 改成 `0x2000`，或者改成 0 | `TestClosureHostHeaderBit`、`TestP4_CallSiteWarmedOnALuaFunctionGetsAHostFunctionWithItsNumber`；`internal/crescent` 和 `test/difftest` 的测试进程另外各崩溃一次（直接调用的那几段） |
-| `nativeCode.ForgetHostCallee` 不遍历调用缓存 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`、`TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`、`TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
-| `Bridge.ForgetHostCallee` 不通知编译产物 | 同上三个 |
+| `nativeCode.ForgetHostCallee` 不遍历调用缓存（计数照加） | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`、`TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
+| `Bridge.ForgetHostCallee` 不通知编译产物 | `TestPJ10_MathIntrinsic_CollectedCalleeAddressReused`、`TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall`、`TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
 | `Bridge.ForgetHostCallee` 在升层开关关着时直接返回 | `TestPJ10_MathIntrinsic_CalleeCollectedWhileTheTierIsOff` |
-| `releaseHostFn` 不通知 bridge | 上面三个端到端测试 |
-| 内建函数的登记改回调用之后 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
+| `releaseHostFn` 不通知 bridge | 与上一行相同的三个 |
+| `populateCallIC` 登记内建函数之前不看计数 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
+| `ForgetHostCallee` 不给计数加一 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
+| `HelperCall` 一支在调用之后才读计数 | `TestPJ10_MathIntrinsic_CalleeCollectedDuringItsFirstCall` |
+| 计数变了就丢掉所有登记，不只是内建函数的 | `TestPJ10_CallSite_LuaCalleeRecordedThoughAHostClosureWasFreed` |
+| 计数的比较写反（没有变才丢掉） | 七个：`…CollectedCalleeAddressReused`、`…SiteTakesTheLuaFunctionThatReplacedIt`、`…CalleeCollectedWhileTheTierIsOff`、`…CalleeCollectedDuringItsFirstCall`、`…DispatchDrop`、`…DirectSpellingPromotes`、`…HitPath`（内建函数从不登记，内联路径走不到） |
 | `ForgetIntrinsicCallee` 把槽位置成 Stuck，不清回空 | `TestCallIC_ForgetIntrinsicCallee`、`TestCallIC_SettledForIntrinsic` 里「闭包被回收过的槽位」一段、`TestPJ10_MathIntrinsic_SiteTakesTheLuaFunctionThatReplacedIt`（两种升层方式里「旧函数被回收」的一段：两万次调用里经段间直接调用的是 0 次） |
 | `ForgetIntrinsicCallee` 只清记下的值，标志位和种类不动 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不清记下的值（其余照做） | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不清种类（其余照做） | `TestCallIC_ForgetIntrinsicCallee` |
-| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee`、`TestCallIC_SettledForIntrinsic` 里「闭包被回收过的槽位」一段和「闭包被回收」的三个端到端测试（`…CollectedCalleeAddressReused`、`…CalleeCollectedDuringItsFirstCall`、`…CalleeCollectedWhileTheTierIsOff`） |
+| `ForgetIntrinsicCallee` 什么都不改，只返回 true | `TestCallIC_ForgetIntrinsicCallee`、`TestCallIC_SettledForIntrinsic` 里「闭包被回收过的槽位」一段和「闭包被回收」的两个端到端测试（`…CollectedCalleeAddressReused`、`…CalleeCollectedWhileTheTierIsOff`） |
 | `ForgetIntrinsicCallee` 把已经 Stuck 的槽位也清回空 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ForgetIntrinsicCallee` 不比较记下的值，任何内建函数槽位都清 | `TestCallIC_ForgetIntrinsicCallee` |
 | `ExecuteCalleeFromInlineFrame` 里宿主闭包仍按 Lua 函数处理 | `TestInlineFrameCalleeThatIsNotALuaFunction`、`TestTiered_MethodCalleeKinds`（宿主函数的各段）、`TestInlineFrameWritesInsideTheCallInfoSegment`（§32 的测试，它的方法是宿主函数） |
