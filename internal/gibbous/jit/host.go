@@ -570,9 +570,9 @@ type P4HostState interface {
 	// snapshots the callee before CallBaseline overwrites R(A) with
 	// return values, so the dispatcher can populate the IC after the
 	// call succeeds without a second reg read. A math-intrinsic
-	// observation is the exception: the dispatcher records it before
-	// the call, because the call can free the closure whose address the
-	// observation carries (issue #372).
+	// observation carries the closure's address, and the call can free
+	// that closure: the dispatcher drops the observation when a host
+	// closure was freed while the call ran (issue #372).
 	//
 	// The returned uint64 packs:
 	//

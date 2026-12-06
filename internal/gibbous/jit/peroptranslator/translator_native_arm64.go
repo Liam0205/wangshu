@@ -42,6 +42,9 @@ type nativeCode struct {
 	// #50 Spike 1; mirror of amd64 nativeCode).
 	callICs     []CallIC
 	callSitePCs []int32
+
+	// hostCalleeForgets: see the amd64 nativeCode.
+	hostCalleeForgets uint64
 }
 
 func (c *nativeCode) Proto() *bytecode.Proto { return c.proto }
