@@ -32,7 +32,8 @@ import (
 // Options configures a State (11 §1.2).
 //
 // NewState reads InitialArenaBytes and MaxArenaBytes (the arena's initial size and its
-// cap), AllowFileLoad (gate on loadfile/dofile reading the host filesystem, off by default)
+// cap; the arena is made of 8-byte words, so the initial size is rounded up to a multiple
+// of 8 and the cap down to one), AllowFileLoad (gate on loadfile/dofile reading the host filesystem, off by default)
 // and HideFileLoaders (strip the loader quartet out of globals, matching gopher-lua).
 // MaxCallDepth, MaxCCalls and GCPause are not read: setting them has no effect (issue #356).
 type Options struct {
