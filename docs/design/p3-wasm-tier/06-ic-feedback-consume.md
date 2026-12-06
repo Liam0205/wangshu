@@ -135,7 +135,7 @@ P3 与 P4 后续路径的根本分野:
 
 1. **else 分支永远存在**——无论 fb 给什么 kind,`(else (call $h_arith ...))` 都必发。如果 P3 像 P4 那样省掉 else 把它转给 OSR exit,**那才是投机**。但 P3 不省。
 2. **if 的判定与解释器一样**——[../p1-interpreter/05-interpreter-loop](../p1-interpreter/05-interpreter-loop.md) §4.1 的 `value.IsNumber(b) && value.IsNumber(c)` 是**解释器的快路径前置检查**(同样含「失败走慢路径」语义);P3 把这个判定原样翻译成 Wasm `i64.lt_u + i32.and`。**同一组判定**,差别只在「P1 用 Go 函数实现,P3 用 Wasm 指令实现」。
-3. **慢路径助手得正确结果**——`$h_arith` 是 imported Go 函数(走 [04-trampoline](./04-trampoline.md) §3 helper 机制),内部调 `crescent.doArith` 慢路径(coercion + `__add` 元方法 + 错误抛出)。返回时 R(A) 已被正确写入,返回 status=0;Wasm 直线继续。**不存在「P3 算错」的可能**——慢路径就是 P1 慢路径同源。
+3. **慢路径助手得正确结果**——`$h_arith` 是 imported Go 函数(走 [04-trampoline](./04-trampoline.md) §3 helper 机制),内部调 `crescent.doArith` 慢路径(coercion + `__add` 元方法 + 错误抛出)。返回时 R(A) 已被正确写入,Go 一侧返回 status=0(Wasm 从导入函数拿到的是这一帧寄存器现在的地址,存进 `$base`:元方法可能让值栈搬了位置,见 [02-translation](./02-translation.md) §3.2.1 里「助手交给 Wasm 的返回值」一条);Wasm 直线继续。**不存在「P3 算错」的可能**——慢路径就是 P1 慢路径同源。
 
 ### 1.3 P3 GETTABLE 翻译里「同表同代次」是语义分发
 

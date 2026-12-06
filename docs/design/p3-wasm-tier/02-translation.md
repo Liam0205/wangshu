@@ -330,9 +330,11 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 - IsNumber 的 NaN-box 实现:[../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §3.2 定 `IsNumber(v) ⇔ v < 0xFFF8_0000_0000_0000`(因为 NaN-box 把非 number 编入 0xFFF8 起的 NaN 高 bits),Wasm 侧用 `i64.lt_u` 直接对应。
 - `<load_RK_B>` 占位的处理:RK 在编译期已知是寄存器还是常量(02 §2.1 RK 标志位)——若是寄存器(B<256),发 `i64.load offset=8*B`;若是常量(B≥256),发 `i64.const <K[B-256].rawU64>`。这是「编译期消化 RK 解码」的优势。
 - `$h_arith` 助手签名:`func(base int32, pc int32, op int32, rkb int32, rkc int32, dst int32) int32`,返回 0=OK / 1=ERR。Go 侧实现就是 execute.go 的 `doArithSlow` 复用——参数包含 op 让一个助手覆盖 ADD/SUB/MUL/DIV/MOD/POW 六个 opcode,代码量小且一致性强。
-- 助手的第三种返回值（实现里有，上面的示意代码没有画）：能调用元方法的助手（算术、取负、连接、表读写、全局变量读写、方法查找）和循环跳回处的检查点助手，在它执行期间值栈搬了位置时返回 2 而不是 0。
-  `$base` 是线性内存里的字节地址，值栈搬到新的栈段之后它指向的是旧的栈段；Go 一侧在返回 2 之前把新的地址写进中转字，Wasm 一侧收到 2 时从中转字重新读 `$base`（`emitHelperStatus`）。
-  `$h_compare` 和 `$h_eq` 的返回值是打包的，用 bit2 表示同一件事。会回收的三个助手（NEWTABLE、SETLIST、CLOSURE）也返回这个状态：回收执行的终结器同样能让值栈搬位置。
+- 助手交给 Wasm 的返回值（实现里有，上面的示意代码没有画）：能调用元方法的助手（算术、取负、取长度、连接、表读写、全局变量读写、方法查找）和循环跳回处的检查点助手，Go 一侧的函数仍然返回 0 或 1，
+  但 Wasm 从导入函数拿到的不是这个状态，而是这一帧寄存器现在的字节地址，出错时是 -1。`$base` 是线性内存里的字节地址，助手执行期间值栈可能搬到新的栈段，旧的 `$base` 指向的是旧的栈段；
+  所以 Wasm 一侧每次都把返回值存进 `$base`，是 -1 就返回 1（`emitBaseOrRaise`）。换算在 wasm 包的回调包装层里做（`helperSet.baseOrRaise`，成功时调用 `HostState.RegBase`）。
+  `$h_compare` 和 `$h_eq` 的返回值同样是地址，比较的结果放在 bit0（地址是 8 的倍数），出错时是 -1（`baseAndResult`、`emitUnpackCompare`）。会回收的三个助手（NEWTABLE、SETLIST、CLOSURE）也返回地址：回收执行的终结器同样能让值栈搬位置。
+  每个调用点因此只有「出错就返回」一个分支；值栈搬没搬位置不用另外判断，升层时每个调用点也不多出基本块（§19.4 的编译耗时）。
   CALL 的助手自己执行完被调函数时（宿主函数、没有升层或者没有槽位的函数、带 `__call` 的值）把新的基址放在返回值里，TFORLOOP 的助手在继续循环时也是；
   CALL 的助手让调用方经 `call_indirect` 进入被调函数时返回的是槽位，调用方的基址由被调函数返回时写进中转字，调用方在 `call_indirect` 返回之后从那里读。
   TFORLOOP 结束循环的返回值放不下地址，助手把基址写进中转字，退出分支从那里读。来历见 [implementation-progress §19.2、§19.3](./implementation-progress.md)。
