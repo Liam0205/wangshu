@@ -896,9 +896,12 @@ enterBlock(isLoop=true)
   registerLocal(v) → 绑定到 R(base+3) ; nactvar++,v 在 body 内可见
   block body
 leaveBlock()
-loop := emit FORLOOP base, sBx=(prep+1 - (loop+1))  ; 回跳到 FORPREP 之后第一条
+loop := 当前 pc
 fixJump(prep, loop)               ; FORPREP 跳到 FORLOOP
+emit FORLOOP base, sBx=待定
+fixJump(loop, prep+1)             ; FORLOOP 回跳到 FORPREP 之后第一条
 ```
+两个偏移都经 `fixJump` 写入，所以都有越界检查（§9）：`FORLOOP` 回跳的距离比 `FORPREP` 前跳的多一条指令。
 `init/limit/step` 这三个内部槽是**匿名局部**(名字 `(for index)` 等,不可见但占 nactvar,
 防止 body 内临时复用它们)。`FORPREP` 预减一个 step 后跳到 `FORLOOP`,`FORLOOP` 加 step、
 判界、回跳并刷新 `v`(语义见 [02](./02-bytecode-isa.md) §4 行 31/32)。三槽非 number 由
