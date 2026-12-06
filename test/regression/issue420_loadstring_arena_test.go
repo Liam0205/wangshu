@@ -61,7 +61,7 @@ return sum`
 // length 0, and the next collection did not return.
 //
 // Each step below either fails with the arena's error or gives the right
-// values.
+// values: a string that was made reads back whole, one that was not is nil.
 func TestIssue420_StateAfterTheArenaLimitIsReachedByLoading(t *testing.T) {
 	compile := func(src string) *wangshu.Program {
 		p, err := wangshu.Compile([]byte(src), "i420-limit")
@@ -105,27 +105,35 @@ func TestIssue420_StateAfterTheArenaLimitIsReachedByLoading(t *testing.T) {
 			}
 			return out
 		}
-		check := func(name string, p *wangshu.Program, wants ...string) {
+		// made runs a program that makes a string and reports whether it did.
+		made := func(name string, p *wangshu.Program) bool {
 			got := step(name, p)
-			for _, w := range wants {
-				if got == w {
-					return
-				}
+			if got != "" && got != "60000 " {
+				t.Fatalf("limit %d: %s gave %q, want 60000", limit, name, got)
 			}
-			t.Fatalf("limit %d: %s gave %q, want one of %q", limit, name, got, wants)
+			return got != ""
+		}
+		// read runs a program that reads a string: it gives want when the
+		// string was made and three nils when it was not.
+		read := func(name string, p *wangshu.Program, wasMade bool, want string) {
+			if !wasMade {
+				want = "nil nil nil "
+			}
+			if got := step(name, p); got != "" && got != want {
+				t.Fatalf("limit %d: %s gave %q, want %q", limit, name, got, want)
+			}
 		}
 		const a, b = "60000 aaaa aaaa ", "60000 bbbb bbbb "
-		const none = "nil nil nil "
-		check("make A", makeA, "", "60000 ")
-		check("read A", readA, a, none)
+		hasA := made("make A", makeA)
+		read("read A", readA, hasA, a)
 		// A chunk that was never loaded: the load that fails once more.
 		step("load another chunk", compile(`return 1`))
-		check("read A after the failed load", readA, a, none)
-		check("make B", makeB, "", "60000 ")
-		check("read A after B", readA, a, none)
-		check("read B", readB, b, none)
+		read("read A after the failed load", readA, hasA, a)
+		hasB := made("make B", makeB)
+		read("read A after B", readA, hasA, a)
+		read("read B", readB, hasB, b)
 		step("another failed load", compile(`return 2`))
-		check("read A at the end", readA, a, none)
-		check("read B at the end", readB, b, none)
+		read("read A at the end", readA, hasA, a)
+		read("read B at the end", readB, hasB, b)
 	}
 }
