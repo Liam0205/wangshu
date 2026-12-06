@@ -56,7 +56,7 @@ var jumpListFarCases = []struct{ name, gen string }{
 }
 
 // operandLimitCasesTooLargeForRace are the two cases with 262143 entries in one table. Under the
-// race detector they take 1.6 and 0.7 GiB; the same two limits are tested without a State in
+// race detector they take 1.5 and 0.7 GiB; the same two limits are tested without a State in
 // internal/frontend/compile (TestFunctionLiteralAndConstantCounts).
 var operandLimitCasesTooLargeForRace = map[string]bool{"function_literals": true, "constants": true}
 
