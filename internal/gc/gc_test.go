@@ -776,6 +776,88 @@ func TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate(t *test
 	}
 }
 
+// weakTableWithDyingEntries makes a weak-valued table with n entries whose value is a table
+// nothing else refers to, so the next collection clears them all. The keys are strings that
+// nothing else holds, or the numbers 1.5, 2.5, ... when stringKeys is false.
+func weakTableWithDyingEntries(a *arena.Arena, c *Collector, name string, n uint32, stringKeys bool) arena.GCRef {
+	str := func(s string) value.Value { return value.MakeGC(value.TagString, c.Intern([]byte(s))) }
+	hsize := uint32(1)
+	for hsize < n {
+		hsize <<= 1
+	}
+	meta := object.AllocTable(a, 0, 1)
+	c.LinkSweep(meta)
+	object.SetNode(a, meta, 0, str("__mode"), str("v"), -1)
+	cache := object.AllocTable(a, 0, hsize)
+	c.LinkSweep(cache)
+	object.SetTableMeta(a, cache, meta)
+	dying := object.AllocTable(a, 0, 0)
+	c.LinkSweep(dying)
+	for i := uint32(0); i < n; i++ {
+		k := value.NumberValue(float64(i) + 1.5)
+		if stringKeys {
+			k = str(fmt.Sprintf("%s key %d of an entry about to be cleared", name, i))
+		}
+		object.SetNode(a, cache, i, k, value.MakeGC(value.TagTable, dying), -1)
+	}
+	return cache
+}
+
+// TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne: the collection that clears
+// the entries of a cache records none of their nodes; the next one records them all. A
+// script that fills a cache, collects, and then collects a few more times before it fills
+// the cache again has 7 idle collections and then the clearing one. The array has to be
+// there for the collection after it: the clearing one counts by the entries under a string
+// key it cleared. Entries under other keys leave no node to record, and fewer than a
+// quarter of the array's capacity is as good as none.
+func TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		entries    uint32
+		stringKeys bool
+		kept       bool
+	}{
+		{"a quarter of the capacity under string keys", 1024, true, true},
+		{"one entry short of a quarter", 1023, true, false},
+		{"a quarter of the capacity under number keys", 1024, false, false},
+	} {
+		a, c := newTestVM(t)
+		g := object.AllocTable(a, 1, 0)
+		c.LinkSweep(g)
+		cache := weakTableWithDyingEntries(a, c, tc.name, tc.entries, tc.stringKeys)
+		object.SetTableArrayAt(a, g, 0, value.MakeGC(value.TagTable, cache))
+		c.SetRoots(Roots{Globals: g})
+		const capacity = 4096
+		c.unsettledKeys = make([]deadNode, 0, capacity)
+		c.unsettledKeysIdle = 7
+		c.Collect() // clears the entries, records nothing
+		want := 0
+		if tc.kept {
+			want = capacity
+		}
+		if got := cap(c.unsettledKeys); got != want {
+			t.Errorf("%s: after 7 idle collections and one that cleared %d entries the list has capacity %d, want %d",
+				tc.name, tc.entries, got, want)
+		}
+		if !tc.kept {
+			continue
+		}
+		// The clearing collection started the count over: 7 more idle ones after the one
+		// that records the nodes still leave the array in place, the 8th gives it back.
+		c.Collect() // records the nodes of the cleared entries
+		for idle := 1; idle <= 7; idle++ {
+			c.Collect()
+			if got := cap(c.unsettledKeys); got != capacity {
+				t.Fatalf("%s: after %d idle collections the list has capacity %d, want %d", tc.name, idle, got, capacity)
+			}
+		}
+		c.Collect()
+		if got := cap(c.unsettledKeys); got != 0 {
+			t.Errorf("%s: after 8 idle collections in a row the list has capacity %d, want 0", tc.name, got)
+		}
+	}
+}
+
 // TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen: the nodes gone back to belong to
 // two tables, and each of them gets a new gen, not only the first.
 func TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen(t *testing.T) {
