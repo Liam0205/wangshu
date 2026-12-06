@@ -36,7 +36,7 @@
 | stdlib 必做列 | table(insert/remove/concat/sort/getn/unpack)、math 补全(fmod/modf/random/三角/deg/rad + pi/huge)、os(time/clock/date/getenv)、io.write、unpack/xpcall;**io 三个标准流 + io.read/io.lines 与 debug 的 traceback/getinfo 在 2026-07-29(#205)补上**(见下方对账条目) | 10 裁剪表 / 10 §10.1.1 / 09 §13.4 | `72a09d5` + #205 一轮 |
 | 协程 | 路线 B:yield 哨兵经显式错误通道冒泡(08 §3.4 对称机制),pendingResume 记录恢复点,resume 参数写回 yield CALL 结果寄存器;coroutine.create/resume/yield/status/wrap/running;跨 thread upvalue 经 uvOwner | 08 §3 | `c0f2ba9` |
 | 错误目录 | chunkname:line: 位置前缀(error level 语义,level=0 不加)+ traceback(顶层未捕获自动附)| 09 | `473e4dd` |
-| 弱表/finalizer | GC 标记表时读元表的 __mode(2026-11-29 之前是 setmetatable 时解析并缓存进 GCHeader flags,见本文 2026-11-29 一节),GC clear 弱分支激活;SetFinalizerRunner + __gc 创建逆序执行 | 06 §8.4/§10、07 §13 | `7078fcf` |
+| 弱表/finalizer | __mode 解析缓存进 GCHeader flags(setmetatable 唯一写入口),GC clear 弱分支激活;SetFinalizerRunner + __gc 创建逆序执行 | 06 §8.4/§10、07 §13 | `7078fcf` |
 | arena ABI | wangshu.Arena 四类型列(float64/int64/bool/string)+ presence bitmap + 字符串池去重;Program.Call(state, arena, args);脚本侧 arena.col[i] 零拷贝即时装箱、只读、ColInt64 2^53 护栏 | 11 §3-§5 | `5122ae8` |
 | difftest 生成器 | 受控文法随机脚本(类型化局部池),200 确定性种子差分测试官方 5.1.5 全部逐字节一致 | 12 §3.2 | `e1ddf2f` |
 | per-item drop-in 子集 | `State.SetGlobal/GetGlobal/Call(fn,args...)` + `Register/RegisterModule` + 公共 `HostFn` 类型;`Value` 加 `kFunction` kind(外部不可构造,只能 GetGlobal 取);State pin 表 + GC 根接入(`PinRef/UnpinRef/visitExtraRefs`),globals 覆盖与 freelist 复用下旧 fn Value 仍安全可调;`Value.Release()` 显式释放 pin 槽 | 11 §7.1 / §9.1 (issue #1) | `87031c2` + `cb6e1ae` |
@@ -120,7 +120,7 @@
 | xpcall handler 时机 | 栈展开前调用(09) | 出错点调用(2026-10-02 起) | **已对齐**(#279 本地审查补修):原先在捕获后调用、栈已回滚,`xpcall(f, debug.traceback)` 只看到调用 xpcall 的那一帧;现在按 5.1 的 `luaG_errormsg` 在出错点调用，见 09 §6.2 |
 | C 调用深度的起点 | `LUAI_MAXCCALLS` = 200;宿主运行 chunk 的 `lua_pcall` 本身是一层 `luaD_call`,lua5.1 独立解释器另外还有 `lua_cpcall(pmain)` 一层 | 宿主运行 chunk(`callOnStack`)计一层，与嵌入式 PUC 一致 | **已知限制，只剩 lua.c 独有的 1 层**(2026-10-02 #276-#279 本地审查):原先主 chunk 从深度 0 开始，比嵌入式 PUC 多走 1 层;第六轮审查用内嵌 oracle 查出后改为计入宿主那一层，`test/fuzz/cdepth_oracle_test.go::TestCDepthMatchesEmbeddedPUC` 在六种写法上与 oracle 逐字节一致。与 lua5.1 独立解释器相比仍浅 1 层(`__index` 自递归 197 对 196),那是 lua.c 自己的 `lua_cpcall(pmain)`,嵌入式 VM 没有，不模仿。差分侧按 `SkipClassError` 的「实现常数类护栏」跳过 |
 | 语法层数的起点 | `lparser.c` 的 `enterlevel` 记在 `nCcalls` 上，同一个 200 | `parse.maxParseDepth` = 200,减去当前 C 调用深度(`ParseAtCDepth`) | **已知限制，同上一行**:计层位置一致(块与子表达式各一层),随调用深度的变化一致，与嵌入式 PUC 逐字节一致;与 lua5.1 独立解释器相比多 1 层(顶层 197 对 196),来源就是上一行 lua.c 的那 1 层 |
-| ephemeron | 弱键表的值无条件标活,不看键活不活(07 §13.5;5.1 没有 ephemeron,官方也是这样) | 同设计 | 一致 |
+| ephemeron | 键活则值无条件活(07 §13.5 P1 简化,自带) | 同设计 | 一致(设计本身即简化) |
 
 ## 重要实现决策与差分修偏记录
 
@@ -1193,10 +1193,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 - `test/difftest`：`TestDiff_ClearWhileTraversing`，18 段结果与遍历顺序无关的脚本，不经过 prelude，直接与 `lua5.1` 比较，在普通回收
   和每个安全点都回收两种方式下各执行一遍；`nextvar.lua` 的「erasing values」一段原样收在里面。`TestTiered_ClearWhileTraversing`，6 段
   脚本在 P3 / P4 下按「解释器预热、再强制升层」执行，断言进入了升层代码。`TestDiff_NextFromCollectedStringKey` 固定上面第 2 条里与官方
-  不同的那一种情况（见下）。`TestDiff_NextFromKeysOfClearedEntries`、`TestRemovedStringKeysOfWeakTables` 固定弱表上两种已删除节点
+  不同的那一种情况（见下）。`TestDiff_NextFromKeysOfClearedEntries`、`TestRemovedStringKeysOfWeakValuedTable` 固定弱表上两种已删除节点
   各自的结果，`TestDiff_InsertionsAfterClearedEntries` 固定「回收器清掉过条目的表里再插入新键，结果随回收时机变化」（弱表上两边相同；
   变成强表之后望舒仍随回收变化），`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestDiff_NextFromDebugNamesOfClearedEntries` 固定键是官方另有引用的字符串
-  （库表和注册表里的名字、函数原型里的源名和局部变量名）时两边各自的结果，`TestDiff_NextFromKeysHeldByWeakTables` 固定键是另一张弱表引用着的字符串时两边相同，`TestDiff_NextFromConstantsOfDroppedChunks` 固定键是已经丢掉的
+  （库表和注册表里的名字、函数原型里的源名和局部变量名、只作为另一张弱键表里条目的键、或者另一张弱值表里条目的值存在的字符串，最后一种是 `TestDiff_NextFromKeysHeldByWeakTables`）时两边各自的结果，`TestDiff_NextFromConstantsOfDroppedChunks` 固定键是已经丢掉的
   代码块的字符串常量（望舒一直让它存活，[#359](https://github.com/Liam0205/wangshu/issues/359)）时望舒一侧的结果，
   `TestDiff_NextFromKeysRemovedFromAnotherTable` 固定键在别的表里被赋 nil 删过（望舒由那张表的节点保活）时望舒一侧的结果。
 - `test/api`：`TestTableForEach_ClearingEntries`；`TestTableForeach_PanicInCallbackReleasesTheValue`（`table.foreach` 的回调里 arena 用尽，
@@ -1222,7 +1222,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   `TestDiff_NextFromKeysOfClearedEntries` 固定望舒一侧的结果。键是官方永远不回收的字符串（保留字、`ltm.c` 列的元方法名、`"not enough memory"`）时，官方的 `next` 总是成功，
   望舒里这个字符串没有别的引用时报错（`__index` 这样另有引用的两边都成功），这一种修改前就有，`TestDiff_NextFromFixedKeysOfClearedEntries` 固定两边各自的结果。
   更一般地，一个字符串在两边是否另有引用不一定相同，被清掉的条目上 `next` 的结果随之不同，两个方向都有：官方的库表、`package` 表、注册表
-  和函数原型的调试信息（源名、局部变量名、upvalue 名）引用着望舒没有引用的字符串，这时官方成功、望舒报错；望舒让加载过的每个代码块的字符串常量
+  和函数原型的调试信息（源名、局部变量名、upvalue 名）引用着望舒没有引用的字符串，官方的弱表也从不清字符串（[#348](https://github.com/Liam0205/wangshu/issues/348)），这时官方成功、望舒报错；望舒让加载过的每个代码块的字符串常量
   一直存活（[#359](https://github.com/Liam0205/wangshu/issues/359)），别的表里赋 nil 删掉的键也由那张表的节点保活（本条开头的保活对每张表都生效，
   官方的已删除节点不算引用），这两种情况望舒成功。
 - 上面第 6 条。`TestDiff_NextOnRemovedKeyAfterStores` 固定十段脚本两边各自的结果：前三段的原因是布局，#349 解决之后应当变成两边
@@ -1249,10 +1249,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 [P4 implementation-progress §30](../p4-method-jit/implementation-progress.md)），`TestTiered_SingleStoreTemplate` 的第 6 段
 （`array_slot_outside_another_table`）断言。
 
-**这一轮没有修、另外登记的存量问题**：`loadstring` 得到的函数丢掉之后它的字符串常量不回收（[#359](https://github.com/Liam0205/wangshu/issues/359)）；
-哈希部分的遍历顺序与官方不同（[#349](https://github.com/Liam0205/wangshu/issues/349)）。同时登记的另外四项随后修了。弱表会清掉字符串
-（[#348](https://github.com/Liam0205/wangshu/issues/348)）、弱表模式在 `setmetatable` 时缓存（[#367](https://github.com/Liam0205/wangshu/issues/367)）
-这两项的记录在本文 2026-11-29 一节。另外两项：P4 单条表访问的
+**这一轮没有修、另外登记的存量问题**：弱表会清掉字符串（[#348](https://github.com/Liam0205/wangshu/issues/348)）；
+弱表模式在 `setmetatable` 时缓存，之后改元表的 `__mode` 不起作用（[#367](https://github.com/Liam0205/wangshu/issues/367)）；
+`loadstring` 得到的函数丢掉之后它的字符串常量不回收（[#359](https://github.com/Liam0205/wangshu/issues/359)）；
+哈希部分的遍历顺序与官方不同（[#349](https://github.com/Liam0205/wangshu/issues/349)）。同时登记的另外两项随后修了：P4 单条表访问的
 模板不检查下标是否在表内（[#350](https://github.com/Liam0205/wangshu/issues/350)）；P4 arm64 的同一组模板在数组下标 4096 以上、
 哈希部分节点下标从 1365 起的若干段上访问到错误的槽位（逐段的情况在 issue 里，[#351](https://github.com/Liam0205/wangshu/issues/351)）。两项的记录在
 [P4 implementation-progress §30](../p4-method-jit/implementation-progress.md)。
@@ -1774,124 +1774,6 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 
 过程记录见 [#348、#367、#354 复盘](../../../llmdoc/memory/reflections/2026-11-29-issue348-367-354-weak-tables-and-stop.md)。
 
-## 2026-12-02：同一个 State 上反复加载代码块时 arena 按加载次数的平方增长（#420）
-
-- **现象**：同一个 `State` 上反复 `loadstring`（或者宿主反复 `Compile` 加 `Run`），arena 的容量按加载次数的平方增长。`for i = 1, 30000 do loadstring("return 0") end`
-  在 23000 次和 23200 次之间碰到 arena 的 2 GiB 上限，报 `internal VM panic: arena: cannot grow to … bytes (max 2147483648)`（要的字节数随这个 `State` 上已有的分配略有出入），`pcall` 接不住，
-  之后这个 `State` 加载不了新的代码块（出错之前加载过的程序照常执行，要分配的也成功）；官方 5.1.5 正常结束，占用不随加载次数增长：每个检查点做两次完整回收之后读到的一直是 29 KB，循环当中每次加载之后读到的在 30 到 64 KB 之间。
-  出错之前 `collectgarbage("count")` 看不出来（16000 次之后是 387 KB），进程向系统要的内存已经是 2.2 GB。量的是默认构建；出问题的代码三种构建共用（下面变异表的第一行在三种构建上都使 24000 次加载的测试失败）。[#420](https://github.com/Liam0205/wangshu/issues/420)，
-  是审查 #400 一组修复时独立审查者的探测脚本碰到的。
-- **原因**：每个 `State` 在 arena 里有一段原型字段缓存（每个原型一个字，放 `MaxStack`、参数个数和两个可变参数标志；PW10 时为在 Wasm 里建帧的调用快路径准备的，翻译器现在没有读它的代码）。
-  `LoadProgram` 每次都把这一段释放、再按现在的原型个数重新分配。新的一段总比刚释放的那一段大一个字，释放的那一段放不下它，只能从 arena 的末尾再要；从量到的增长看，释放掉的各段后来也没有被别的分配用上。
-  这里还有一个前提：这次加载的主闭包分配在旧段后面，旧段释放时不在 arena 的末尾。旧段在末尾时释放会让 arena 的末尾退回去，新段原地接着扩，增长就与加载次数成正比
-  （白盒探测：修改前加载 500 次，arena 的末尾前进 996544 字节；先备好 700 个两个字的空闲块、让主闭包从里面拿，只前进 7184 字节）。这个条件只在白盒探测里造出来过，脚本里量到的都是平方。
-  加载 n 次一共要了约 4n² 字节：按这个算式 8000 次是 2.56 亿字节，23170 次是 2 GiB，与出错的位置相符。
-  另有一处同样按次数增长的代价在时间上：bridge 里按原型编号索引的 profile 下标表（`GrowProfileIndex`）每次加载都新建一个数组、把旧的复制过去。
-- **修法**：缓存段的容量按 2 的幂走（`extendProtoCache`，从 16 个字起）。段里还有位置时，`LoadProgram` 只写新加的原型的字；满了才换一段容量翻倍的（一次加载带来的原型多于两倍容量时接着翻，翻到放得下为止），把全部的字重写一遍，并更新放段基址的那个字。
-  这样各段合计不超过最后一段的两倍。换段时先分配新的一段、分配成功之后再释放旧的：arena 到达上限时 `AllocWords` 以 panic 报错（`Program.Run` 把它转成错误返回），宿主拿到错误之后还会接着用这个 `State`，
-  所以分配失败时 `State` 记着的必须还是完整的、没有被释放的旧段。代价是换段的那一刻新旧两段同时在 arena 里：旧段正好在 arena 的末尾时，先释放可以原地扩，先分配要同时放下两段，
-  arena 的上限很小、缓存段占其中相当一部分时会早一次翻倍碰到上限。白盒探测，新 `State` 上反复加载同一个代码块直到报上限，上限取 100000、120000、200000、400000 字节，代码块取 1 个和 41 个原型两种：
-  先备好 1500 个两个字的空闲块、让主闭包从里面拿（旧段在 arena 的末尾）时，41 个原型的代码块在四种上限下装下 2009、4059、8159、16359 个原型，先释放再分配是 4059、8159、16359、32759 个，
-  修改前是 6396、8897、18901、43911 个；不备空闲块时两种顺序在八种组合里装下的一样多（41 个原型的是 4059、4059、8159、16359 个，1 个原型的是 2142、3392、4296、8604 个），
-  修改前是 984、1066、1394、1968 个和 165、179、228、318 个（各组数都只算成功的加载）。反过来先释放再分配，失败之后 `State` 记着一段已经在空闲链表上的内存，下一次加载把它再释放一遍，这期间分到这块内存的对象就被写坏
-  （量到的是一个 60000 字节的字符串读出来长度为 0，再往后的一次回收不返回）。`GrowProfileIndex` 改成用 `append` 扩。缓存段没有读它的代码这件事没有动：要不要把它整个去掉需要决定，登记在 [#421](https://github.com/Liam0205/wangshu/issues/421)。
-- **量到的结果**（默认构建，`loadstring("return 0")`，每个版本量三遍，`GOMAXPROCS=3`；这台机器是多人共用的，量之前和之后的 1 分钟 load 是 8.1 和 9.2）：
-
-  | 加载次数 | master | 修改后 |
-  |---|---|---|
-  | 8000 | 0.40 到 0.41 秒 | 0.01 秒 |
-  | 16000 | 2.16 到 2.18 秒 | 0.02 秒 |
-  | 23000 | 3.98 到 4.04 秒，进程向系统要的内存 4.3 GB | 0.03 秒，30 到 31 MB |
-  | 60000 | 到不了 | 0.08 到 0.09 秒，65 到 69 MB |
-
-  表里进程的内存按 10⁶、10⁹ 字节算成 MB、GB。同一次测量里换成 `GOMAXPROCS=1`：master 是 0.42 到 0.44、2.19 到 2.25、4.08 到 4.14 秒，修改后 23000 次是 0.04 到 0.05 秒、60000 次是 0.12 秒（77 MB）。
-  只改缓存段、下标表仍然每次复制时，60000 次在 `GOMAXPROCS=3` 下是 2.23 到 2.24 秒，在 `GOMAXPROCS=1` 下是 5.10 到 5.16 秒（每次复制留下的旧数组由 Go 的回收器回收，多几个核时这部分工作在别的核上做）。
-  修改后 `collectgarbage("count")` 仍然随加载次数增长（60000 次之后 1462 KB，官方 30 KB，都是两次完整回收之后读的）：每次加载留下一个主闭包（16 字节，一直是回收器的根），
-  加上缓存段里的位置（段的容量是 2 的幂，60000 个原型时是 65536 个字；摊到每次加载是 8 到 16 字节，修改前正好 8 字节）。`return 0` 没有字符串常量，原型本身在 Go 的堆上，都不在这个数里。
-  主闭包不回收是 [#359](https://github.com/Liam0205/wangshu/issues/359) 的范围。量的只有这一种代码块（每次加载一个原型）。
-- **验证**：
-  - `internal/crescent` 的 `TestProtoCache_WordsFollowTheProtosAcrossLoads`：一个有五个原型的代码块（不带参数、三个参数、两种可变参数）加载 120 次，每次之后经放基址的那个字把全部缓存字读出来与原型核对；
-    段一共换 7 次。`TestProtoCache_ArenaStaysProportionalToTheLoads`：加载 6000 次，arena 的容量增长不超过 8 MiB（每次按确切个数重新分配时用掉 137 MiB，容量增长 256 MiB）。
-    `TestProtoCache_OneLoadThatNeedsTheRoomDoubledTwice`：新 `State` 第一次加载一个有 41 个原型的代码块（容量从 16 翻两次到 64），再加载一个 501 个原型的（128、256、512 都不够，到 1024）。
-    `TestProtoCache_AllocationFailsWhenTheSegmentMoves`：arena 上限 64 KiB，加载 16 次之后把 arena 填满、只留下三个两个字的空闲块，接着三次加载各自分到主闭包、在换段的分配上失败；
-    每次失败之后 `State` 记的段地址、容量、放基址的字都不变，空闲链表上的字节数只少了主闭包的 16 字节，原来 16 个原型的缓存字还在。
-  - `internal/bridge` 的 `TestGrowProfileIndex_OneAtATime`：下标表一格一格长到 20000 格，已经缓存的格子还在、新的格子是空的、整个数组被复制的次数不超过 100。
-  - `test/regression` 的 `TestIssue420_ManyLoadsOnOneState`（每种构建）：arena 上限 64 MiB，`loadstring` 24000 次并逐个调用，结果正确，之后同一个 `State` 还能加载和执行。
-    `TestIssue420_StateAfterTheArenaLimitIsReachedByLoading`（每种构建）：arena 上限取 256、384、448 KiB 三种，先建两个 60000 字节的字符串再丢掉，反复 `loadstring` 直到报上限，
-    然后依次重建第一个字符串、读它、加载一个新的代码块（再失败一次）、再读、建第二个字符串、读两个、再加载一次、再读两个；每一步要么报 arena 到达上限的错误（`arena: cannot grow` 或者 `exceeds max capacity`，arena 别的报错算失败），要么给出正确的值：重建成功的字符串读出来是完整的，重建时碰到上限的那个读出来是 nil。
-    这个测试能不能发现「先释放再分配」取决于上限：重建的字符串要正好分到被重复释放的那一段。在 192 到 768 KiB 之间试过的九个上限里，224、256、352、384、416、448 KiB 六个在这种改法下失败（三种构建相同），192、320、768 KiB 三个通过，所以取的是其中三个会失败的。不依赖上限的检查是上面的 `TestProtoCache_AllocationFailsWhenTheSegmentMoves`。
-- **变异**（三种构建，跑上面七个测试和修改前就有的 `TestGrowProfileIndex_NeverShrinks`；三种构建的结果相同）：
-
-  | 改法 | 失败的测试 |
-  |---|---|
-  | 每次按确切个数重新分配 | `TestProtoCache_` 前三个（容量不是 2 的幂；6000 次加载使 arena 增长超过 8 MiB），`TestIssue420_ManyLoadsOnOneState`（不到 0.1 秒报 arena 不能再增长） |
-  | 容量每次加 64 个字 | `TestProtoCache_` 四个（前三个是容量不是 2 的幂；第四个是该失败的那次加载成功了） |
-  | 容量取当前个数的两倍 | `TestProtoCache_` 前三个（容量不是 2 的幂；这种改法的总量同样与加载次数成正比，测试拦下它靠的只是「容量是 2 的幂」这条约定） |
-  | 一次加载只翻一倍 | `TestProtoCache_OneLoadThatNeedsTheRoomDoubledTwice`（41 个原型时容量是 16） |
-  | 段里还有位置时不写新加的字 | `TestProtoCache_` 的第一、二、四个 |
-  | 换段时不更新放基址的字 | `TestProtoCache_` 前三个 |
-  | 换段时不重写原有的字 | `TestProtoCache_` 前三个 |
-  | 换段时先释放旧段再分配 | `TestProtoCache_AllocationFailsWhenTheSegmentMoves`、`TestIssue420_StateAfterTheArenaLimitIsReachedByLoading` |
-  | 换段时不释放旧的一段 | 没有测试失败：多占的是各段之和，不超过最后一段的大小，量不出来 |
-  | 下标表每次新建并复制 | `TestGrowProfileIndex_OneAtATime`（复制 19999 次） |
-  | 下标表扩的时候丢掉已缓存的格子 | `TestGrowProfileIndex_OneAtATime` |
-- **没有在这里做的**：加载中途分配失败时，这次加载的原型已经追加进 `State` 的原型表、主闭包也可能已经记下，宿主每重试一次就再追加一份（上面第四个缓存测试里三次失败的加载各留下一个主闭包）。
-  修改前也是这样；arena 到达上限之后 `State` 该是什么状态要一起决定，记在 [#376](https://github.com/Liam0205/wangshu/issues/376)。
-
-## 2026-12-06：arena 的上限不是 8 的倍数时，扩到上限报 `backing size mismatch`（#429）
-
-- **现象**：`Options.MaxArenaBytes` 不是 8 的倍数（例如 100001、300001）时，arena 第一次要扩到上限，报的是内部错误 `arena: backing size mismatch: want >=100001 bytes, got 100000`，
-  这时离上限还远（上限 100001 时底层数组还是 64 KiB）；之后 arena 记的容量比底层数组长，同一个 `State` 上后面的执行可能报 Go 的下标越界。三种构建相同。
-  核对 `arena.New` 对这两个数的处理时在 master 上另外量到三件事，都出在「初始容量和上限各自怎样取整、谁先谁后」上，一起修了：
-  1. 初始容量和上限传同一个不是 8 的倍数的数（都传 100001）时 `NewState` panic，报 `arena: InitialBytes 100008 exceeds MaxBytes 100001`：初始容量先向上取整，再与没有取整的上限比。三种构建相同。
-  2. `InitialArenaBytes` 在 4 GiB 以下 7 个字节以内（0xFFFFFFF9 到 0xFFFFFFFF）时，向上取整在 32 位里回绕成 0。默认构建和 P4 构建上 `NewState` 正常返回，arena 从容量 0 开始（`ArenaCapKB()` 是 16）；
-     P3 构建上报 `memadapter: memory.grow(1 pages) failed (cur=0 need=64 bytes)`。
-  3. P3 构建先按给的初始容量建好 wazero 的线性内存，再调 `arena.New`；`arena.New` 因为初始容量超过上限而 panic 时，线性内存已经建好并且没有人关。初始容量很大时每次这样的 `NewState` 留下几 GiB 的地址空间：
-     初始容量 0xFFFFFFF8 或者第 2 条里的那几个值，一次调用之后进程的虚拟内存多 4.0 GiB；2 GiB 加 1 时多 2.1 GiB。同一个进程里依次用 0xFFFFFFF8、0xFFFFFFF9、0xFFFFFFFF、2 GiB 加 1 调四次：
-     第三次用了 988 毫秒，之后进程的常驻内存是 4.2 GB；第四次没有返回，进程在两秒之内超过量的时候给它设的 6 GiB 内存上限，被杀掉。初始容量只比上限大几个字节的小例子（100002 对 100001）量不出增长。
-- **原因**：`grow64` 在容量超过上限的一半时把新容量直接取成上限，底层数组按字分配（`newCap / 8` 向下取整），比容量短 1 到 7 个字节；容量字段先赋了值，`setBacking` 随后才发现数组不够长而 panic。
-  `arena.New` 对初始容量向上取整到 8（在 32 位里算），对上限没有处理，两个数取整之后才比较。P3 构建的 `newStateArena` 自己读这两个数去建线性内存，不知道 `arena.New` 会不会接受它们。
-- **修法**（`internal/arena/arena.go`、`internal/crescent/arena_p3.go`）：
-  - 两个数的处理收进一个函数 `arena.Options.Sizes`，`arena.New` 和 P3 的 `newStateArena` 都用它，后者在建 wazero runtime 之前调用，所以不被接受的选项在什么都还没建的时候 panic。
-  - 上限向下取到 8 的倍数。上限是「不能超过」的数，所以向下；这样 `grow64` 和 `Compact` 里不会再出现不是 8 的倍数的容量。上限不足 8 字节时 panic（`MaxBytes N is less than a word`）。
-  - 初始容量先与给定的上限比（比的是使用者传进来的两个数，报错里打印的也是这两个数），大于上限就 panic；不大于时在 64 位里向上取到 8 的倍数，超过取整之后的上限就取上限。
-    初始容量和上限都传 100001 时，arena 从 100000 字节开始。使用默认上限时，初始容量为 0xFFFFFFF9 至 0xFFFFFFFF 的请求在三种构建上都会报 `InitialBytes … exceeds MaxBytes …`。显式指定上限 0xFFFFFFFF 时，这些初始容量都取整为 0xFFFFFFF8。
-  - P3 的 `MemoryHolder` 用 `Grow(0)` 查询当前页数，再按 64 位计算字节数。最后一页分配后，65536 页共 4 GiB，wazero 的 `Size()` 在这个边界返回 0。`TestEnsureBytesLastWasm32Page` 用页数模拟从空内存、65535 页和 65536 页开始的连续容量请求，不实际分配 4 GiB。
-  - `setBacking` 多带一个参数（新的容量），检查通过之后才在同一步里改容量字段和底层数组。底层数组的工厂函数交回的数组不够长时照样 panic，但 arena 还是原来的样子。
-    交回的数组超过上限时单独报 `backing of N bytes exceeds max capacity M`（原来与「不够长」共用一句 `want >=4096 bytes, got 4104`，读起来像是短了）。
-- **测试**：
-  - `internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`：九个上限（8 的倍数和不是的，其中 100008、100012、100015 用来分清取整到 8 和取整到 16），把 arena 填到报 `cannot grow`，
-    断言容量正好是不超过上限的 8 的倍数、底层数组与容量一样长，剩下的位置逐字分得出去，再要一个字又报 `cannot grow`。
-    `TestGrow_BackingTooShortLeavesTheArenaAlone`：工厂函数交回少一个字的数组，断言 panic 之后容量、底层数组、之前写的字都不变，下一次分配同样报错，工厂函数恢复之后扩容成功。
-    `TestOptionsSizes`：二十三组初始容量和上限，十三组断言得到的两个数，十组断言 panic 的全文。
-    `TestNew_StartsWithTheSizesOfItsOptions`：初始容量和上限都是 100001 时向工厂函数要的正好是 12500 个字，arena 从上限开始、填满之后报 `cannot grow`；四组不被接受的选项不向工厂函数要内存。
-    `TestSetBacking_BackingLongerThanTheCeiling`：工厂函数多交回 4 个字、没有超过上限时原样接受；超过上限一个字时报新的那句，arena 不变。
-  - `test/regression`（三种构建）：`TestIssue429_ArenaLimitNotAMultipleOfEight`，七个上限，一段脚本把 arena 占满（只接受 arena 到达上限的两种错误），断言容量正好是不超过上限的 8 的倍数，
-    之后同一个 `State` 上再执行会分配和不会分配的两段脚本各三次、中间 `Collect()`，每一步要么结果正确要么报到达上限的错误。
-    `TestIssue429_InitialArenaBytesAtTheLimit`，六组初始容量和上限，断言 arena 开始时的容量，并执行一段脚本。
-    `TestIssue429_InitialArenaBytesAboveTheLimit`，六组初始容量大于上限的选项，断言 `NewState` panic 的全文，并且（Linux 上，读 `/proc/self/statm`）每次调用之后进程的地址空间没有多出 1 GiB。
-  - 把 `arena.go`、`arena_p3.go` 换回修改前（`go test -overlay`；`TestOptionsSizes` 测的函数修改前没有，不参与）：其余七个测试都失败，默认构建和 P3 构建相同，三个回归测试在 P4 构建上也都失败。
-    `TestNew_MaxBytesRoundedDownToWords` 所在的测试进程另报下标越界；`TestIssue429_InitialArenaBytesAboveTheLimit` 在 P3 构建上失败在地址空间那一条上。
-- **变异**（默认构建，`./internal/arena/ ./internal/crescent/` 和 `test/regression` 的 #420、#429 两组，经 `go test -overlay` 施加；最后一行改的是 `arena_p3.go`，另在 P3 构建上执行）：
-
-  | 改法 | 失败的测试 |
-  |---|---|
-  | 上限不取整 | `TestNew_MaxBytesRoundedDownToWords`、`TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_ArenaLimitNotAMultipleOfEight`、`TestIssue429_InitialArenaBytesAtTheLimit` |
-  | 上限向上取整 | 同上五个 |
-  | 上限取到 16 的倍数 | 上面五个里除 `TestNew_StartsWithTheSizesOfItsOptions` 之外的四个 |
-  | 容量字段在检查之前赋值 | `TestGrow_BackingTooShortLeavesTheArenaAlone`、`TestSetBacking_BackingLongerThanTheCeiling` |
-  | 不检查数组够不够长 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
-  | `setBacking` 不改容量字段 | 十三个：`internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`、`TestGrow_BackingTooShortLeavesTheArenaAlone`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestSetBacking_BackingLongerThanTheCeiling`、`TestGrowPreservesContent`、`TestCustomBacking`、四个 `TestCompact_*`，`internal/crescent` 的 `TestNewWithOptions_InitialBytesRespected`，回归测试的 `…ArenaLimitNotAMultipleOfEight`、`…InitialArenaBytesAtTheLimit` |
-  | 不检查数组超过上限 | `TestSetBacking_BackingLongerThanTheCeiling` |
-  | 数组超过上限时报「不够长」的那一句 | `TestSetBacking_BackingLongerThanTheCeiling` |
-  | 初始容量在 32 位里取整 | `TestOptionsSizes` |
-  | 初始容量取整之后不压到上限 | `TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_InitialArenaBytesAtTheLimit` |
-  | 初始容量取整之后才与上限比 | `TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_InitialArenaBytesAtTheLimit`、`TestIssue429_InitialArenaBytesAboveTheLimit` |
-  | 上限不足 8 字节时不报错 | `TestOptionsSizes` |
-  | P3：先建线性内存，再调 `Sizes` | 默认构建没有测试失败（不涉及）；P3 构建 `TestIssue429_InitialArenaBytesAboveTheLimit` |
-- **没有在这里做的**：arena 到达上限之后 `State` 该是什么状态（会分配的执行大多失败，要宿主 `Collect()`）是 [#376](https://github.com/Liam0205/wangshu/issues/376)、[#378](https://github.com/Liam0205/wangshu/issues/378) 的范围。
-  `State` 没有 `Close`，P3 构建里正常建成的 `State` 的 wazero runtime 和线性内存同样没有人关（`arenaCleanup` 没有调用它的代码），与 P4 的代码页一起记在 [#328](https://github.com/Liam0205/wangshu/issues/328)。
-
 ## 2026-11-30：`==` 查找 `__eq`、算术处理器、`#userdata` 三处按官方的规则（#389、#390、#391）
 
 三处都是修 P4 的 [#388](https://github.com/Liam0205/wangshu/issues/388)（原生 `==` 不调用 `__eq`）时对照 `lvm.c` 读解释器发现的，默认构建就出现，P3、P4 经宿主助手走的是同一段代码。
@@ -2025,6 +1907,124 @@ P4 构建下前两行、第六、第七行和「查不到处理器时算作相�
 量的过程中碰到一类与这组修复无关的现象，修改前后都有：同一段脚本在个别函数排列上整个偏慢（`__add` 的一行，54 个排列里修改前有 5 个是 312 到 374 ms，其余的中位数 299 ms），
 或者在同一个进程里的个别 State 上偏慢（上面走一圈表的排列 41；修改前「字符串对 `nil` 和 `false`」的排列 33 上 15 个 State 是 271 到 522 ms）。改 `GOGC`、改进程环境的大小都不消失，原因没有查明，
 登记在 [#422](https://github.com/Liam0205/wangshu/issues/422)。所以上面各行都看 12 个排列的中位数和每个排列的方向，一两个排列的结果不能代表一个版本。
+
+## 2026-12-02：同一个 State 上反复加载代码块时 arena 按加载次数的平方增长（#420）
+
+- **现象**：同一个 `State` 上反复 `loadstring`（或者宿主反复 `Compile` 加 `Run`），arena 的容量按加载次数的平方增长。`for i = 1, 30000 do loadstring("return 0") end`
+  在 23000 次和 23200 次之间碰到 arena 的 2 GiB 上限，报 `internal VM panic: arena: cannot grow to … bytes (max 2147483648)`（要的字节数随这个 `State` 上已有的分配略有出入），`pcall` 接不住，
+  之后这个 `State` 加载不了新的代码块（出错之前加载过的程序照常执行，要分配的也成功）；官方 5.1.5 正常结束，占用不随加载次数增长：每个检查点做两次完整回收之后读到的一直是 29 KB，循环当中每次加载之后读到的在 30 到 64 KB 之间。
+  出错之前 `collectgarbage("count")` 看不出来（16000 次之后是 387 KB），进程向系统要的内存已经是 2.2 GB。量的是默认构建；出问题的代码三种构建共用（下面变异表的第一行在三种构建上都使 24000 次加载的测试失败）。[#420](https://github.com/Liam0205/wangshu/issues/420)，
+  是审查 #400 一组修复时独立审查者的探测脚本碰到的。
+- **原因**：每个 `State` 在 arena 里有一段原型字段缓存（每个原型一个字，放 `MaxStack`、参数个数和两个可变参数标志；PW10 时为在 Wasm 里建帧的调用快路径准备的，翻译器现在没有读它的代码）。
+  `LoadProgram` 每次都把这一段释放、再按现在的原型个数重新分配。新的一段总比刚释放的那一段大一个字，释放的那一段放不下它，只能从 arena 的末尾再要；从量到的增长看，释放掉的各段后来也没有被别的分配用上。
+  这里还有一个前提：这次加载的主闭包分配在旧段后面，旧段释放时不在 arena 的末尾。旧段在末尾时释放会让 arena 的末尾退回去，新段原地接着扩，增长就与加载次数成正比
+  （白盒探测：修改前加载 500 次，arena 的末尾前进 996544 字节；先备好 700 个两个字的空闲块、让主闭包从里面拿，只前进 7184 字节）。这个条件只在白盒探测里造出来过，脚本里量到的都是平方。
+  加载 n 次一共要了约 4n² 字节：按这个算式 8000 次是 2.56 亿字节，23170 次是 2 GiB，与出错的位置相符。
+  另有一处同样按次数增长的代价在时间上：bridge 里按原型编号索引的 profile 下标表（`GrowProfileIndex`）每次加载都新建一个数组、把旧的复制过去。
+- **修法**：缓存段的容量按 2 的幂走（`extendProtoCache`，从 16 个字起）。段里还有位置时，`LoadProgram` 只写新加的原型的字；满了才换一段容量翻倍的（一次加载带来的原型多于两倍容量时接着翻，翻到放得下为止），把全部的字重写一遍，并更新放段基址的那个字。
+  这样各段合计不超过最后一段的两倍。换段时先分配新的一段、分配成功之后再释放旧的：arena 到达上限时 `AllocWords` 以 panic 报错（`Program.Run` 把它转成错误返回），宿主拿到错误之后还会接着用这个 `State`，
+  所以分配失败时 `State` 记着的必须还是完整的、没有被释放的旧段。代价是换段的那一刻新旧两段同时在 arena 里：旧段正好在 arena 的末尾时，先释放可以原地扩，先分配要同时放下两段，
+  arena 的上限很小、缓存段占其中相当一部分时会早一次翻倍碰到上限。白盒探测，新 `State` 上反复加载同一个代码块直到报上限，上限取 100000、120000、200000、400000 字节，代码块取 1 个和 41 个原型两种：
+  先备好 1500 个两个字的空闲块、让主闭包从里面拿（旧段在 arena 的末尾）时，41 个原型的代码块在四种上限下装下 2009、4059、8159、16359 个原型，先释放再分配是 4059、8159、16359、32759 个，
+  修改前是 6396、8897、18901、43911 个；不备空闲块时两种顺序在八种组合里装下的一样多（41 个原型的是 4059、4059、8159、16359 个，1 个原型的是 2142、3392、4296、8604 个），
+  修改前是 984、1066、1394、1968 个和 165、179、228、318 个（各组数都只算成功的加载）。反过来先释放再分配，失败之后 `State` 记着一段已经在空闲链表上的内存，下一次加载把它再释放一遍，这期间分到这块内存的对象就被写坏
+  （量到的是一个 60000 字节的字符串读出来长度为 0，再往后的一次回收不返回）。`GrowProfileIndex` 改成用 `append` 扩。缓存段没有读它的代码这件事没有动：要不要把它整个去掉需要决定，登记在 [#421](https://github.com/Liam0205/wangshu/issues/421)。
+- **量到的结果**（默认构建，`loadstring("return 0")`，每个版本量三遍，`GOMAXPROCS=3`；这台机器是多人共用的，量之前和之后的 1 分钟 load 是 8.1 和 9.2）：
+
+  | 加载次数 | master | 修改后 |
+  |---|---|---|
+  | 8000 | 0.40 到 0.41 秒 | 0.01 秒 |
+  | 16000 | 2.16 到 2.18 秒 | 0.02 秒 |
+  | 23000 | 3.98 到 4.04 秒，进程向系统要的内存 4.3 GB | 0.03 秒，30 到 31 MB |
+  | 60000 | 到不了 | 0.08 到 0.09 秒，65 到 69 MB |
+
+  表里进程的内存按 10⁶、10⁹ 字节算成 MB、GB。同一次测量里换成 `GOMAXPROCS=1`：master 是 0.42 到 0.44、2.19 到 2.25、4.08 到 4.14 秒，修改后 23000 次是 0.04 到 0.05 秒、60000 次是 0.12 秒（77 MB）。
+  只改缓存段、下标表仍然每次复制时，60000 次在 `GOMAXPROCS=3` 下是 2.23 到 2.24 秒，在 `GOMAXPROCS=1` 下是 5.10 到 5.16 秒（每次复制留下的旧数组由 Go 的回收器回收，多几个核时这部分工作在别的核上做）。
+  修改后 `collectgarbage("count")` 仍然随加载次数增长（60000 次之后 1462 KB，官方 30 KB，都是两次完整回收之后读的）：每次加载留下一个主闭包（16 字节，一直是回收器的根），
+  加上缓存段里的位置（段的容量是 2 的幂，60000 个原型时是 65536 个字；摊到每次加载是 8 到 16 字节，修改前正好 8 字节）。`return 0` 没有字符串常量，原型本身在 Go 的堆上，都不在这个数里。
+  主闭包不回收是 [#359](https://github.com/Liam0205/wangshu/issues/359) 的范围。量的只有这一种代码块（每次加载一个原型）。
+- **验证**：
+  - `internal/crescent` 的 `TestProtoCache_WordsFollowTheProtosAcrossLoads`：一个有五个原型的代码块（不带参数、三个参数、两种可变参数）加载 120 次，每次之后经放基址的那个字把全部缓存字读出来与原型核对；
+    段一共换 7 次。`TestProtoCache_ArenaStaysProportionalToTheLoads`：加载 6000 次，arena 的容量增长不超过 8 MiB（每次按确切个数重新分配时用掉 137 MiB，容量增长 256 MiB）。
+    `TestProtoCache_OneLoadThatNeedsTheRoomDoubledTwice`：新 `State` 第一次加载一个有 41 个原型的代码块（容量从 16 翻两次到 64），再加载一个 501 个原型的（128、256、512 都不够，到 1024）。
+    `TestProtoCache_AllocationFailsWhenTheSegmentMoves`：arena 上限 64 KiB，加载 16 次之后把 arena 填满、只留下三个两个字的空闲块，接着三次加载各自分到主闭包、在换段的分配上失败；
+    每次失败之后 `State` 记的段地址、容量、放基址的字都不变，空闲链表上的字节数只少了主闭包的 16 字节，原来 16 个原型的缓存字还在。
+  - `internal/bridge` 的 `TestGrowProfileIndex_OneAtATime`：下标表一格一格长到 20000 格，已经缓存的格子还在、新的格子是空的、整个数组被复制的次数不超过 100。
+  - `test/regression` 的 `TestIssue420_ManyLoadsOnOneState`（每种构建）：arena 上限 64 MiB，`loadstring` 24000 次并逐个调用，结果正确，之后同一个 `State` 还能加载和执行。
+    `TestIssue420_StateAfterTheArenaLimitIsReachedByLoading`（每种构建）：arena 上限取 256、384、448 KiB 三种，先建两个 60000 字节的字符串再丢掉，反复 `loadstring` 直到报上限，
+    然后依次重建第一个字符串、读它、加载一个新的代码块（再失败一次）、再读、建第二个字符串、读两个、再加载一次、再读两个；每一步要么报 arena 到达上限的错误（`arena: cannot grow` 或者 `exceeds max capacity`，arena 别的报错算失败），要么给出正确的值：重建成功的字符串读出来是完整的，重建时碰到上限的那个读出来是 nil。
+    这个测试能不能发现「先释放再分配」取决于上限：重建的字符串要正好分到被重复释放的那一段。在 192 到 768 KiB 之间试过的九个上限里，224、256、352、384、416、448 KiB 六个在这种改法下失败（三种构建相同），192、320、768 KiB 三个通过，所以取的是其中三个会失败的。不依赖上限的检查是上面的 `TestProtoCache_AllocationFailsWhenTheSegmentMoves`。
+- **变异**（三种构建，跑上面七个测试和修改前就有的 `TestGrowProfileIndex_NeverShrinks`；三种构建的结果相同）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | 每次按确切个数重新分配 | `TestProtoCache_` 前三个（容量不是 2 的幂；6000 次加载使 arena 增长超过 8 MiB），`TestIssue420_ManyLoadsOnOneState`（不到 0.1 秒报 arena 不能再增长） |
+  | 容量每次加 64 个字 | `TestProtoCache_` 四个（前三个是容量不是 2 的幂；第四个是该失败的那次加载成功了） |
+  | 容量取当前个数的两倍 | `TestProtoCache_` 前三个（容量不是 2 的幂；这种改法的总量同样与加载次数成正比，测试拦下它靠的只是「容量是 2 的幂」这条约定） |
+  | 一次加载只翻一倍 | `TestProtoCache_OneLoadThatNeedsTheRoomDoubledTwice`（41 个原型时容量是 16） |
+  | 段里还有位置时不写新加的字 | `TestProtoCache_` 的第一、二、四个 |
+  | 换段时不更新放基址的字 | `TestProtoCache_` 前三个 |
+  | 换段时不重写原有的字 | `TestProtoCache_` 前三个 |
+  | 换段时先释放旧段再分配 | `TestProtoCache_AllocationFailsWhenTheSegmentMoves`、`TestIssue420_StateAfterTheArenaLimitIsReachedByLoading` |
+  | 换段时不释放旧的一段 | 没有测试失败：多占的是各段之和，不超过最后一段的大小，量不出来 |
+  | 下标表每次新建并复制 | `TestGrowProfileIndex_OneAtATime`（复制 19999 次） |
+  | 下标表扩的时候丢掉已缓存的格子 | `TestGrowProfileIndex_OneAtATime` |
+- **没有在这里做的**：加载中途分配失败时，这次加载的原型已经追加进 `State` 的原型表、主闭包也可能已经记下，宿主每重试一次就再追加一份（上面第四个缓存测试里三次失败的加载各留下一个主闭包）。
+  修改前也是这样；arena 到达上限之后 `State` 该是什么状态要一起决定，记在 [#376](https://github.com/Liam0205/wangshu/issues/376)。
+
+## 2026-12-06：arena 的上限不是 8 的倍数时，扩到上限报 `backing size mismatch`（#429）
+
+- **现象**：`Options.MaxArenaBytes` 不是 8 的倍数（例如 100001、300001）时，arena 第一次要扩到上限，报的是内部错误 `arena: backing size mismatch: want >=100001 bytes, got 100000`，
+  这时离上限还远（上限 100001 时底层数组还是 64 KiB）；之后 arena 记的容量比底层数组长，同一个 `State` 上后面的执行可能报 Go 的下标越界。三种构建相同。
+  核对 `arena.New` 对这两个数的处理时在 master 上另外量到三件事，都出在「初始容量和上限各自怎样取整、谁先谁后」上，一起修了：
+  1. 初始容量和上限传同一个不是 8 的倍数的数（都传 100001）时 `NewState` panic，报 `arena: InitialBytes 100008 exceeds MaxBytes 100001`：初始容量先向上取整，再与没有取整的上限比。三种构建相同。
+  2. `InitialArenaBytes` 在 4 GiB 以下 7 个字节以内（0xFFFFFFF9 到 0xFFFFFFFF）时，向上取整在 32 位里回绕成 0。默认构建和 P4 构建上 `NewState` 正常返回，arena 从容量 0 开始（`ArenaCapKB()` 是 16）；
+     P3 构建上报 `memadapter: memory.grow(1 pages) failed (cur=0 need=64 bytes)`。
+  3. P3 构建先按给的初始容量建好 wazero 的线性内存，再调 `arena.New`；`arena.New` 因为初始容量超过上限而 panic 时，线性内存已经建好并且没有人关。初始容量很大时每次这样的 `NewState` 留下几 GiB 的地址空间：
+     初始容量 0xFFFFFFF8 或者第 2 条里的那几个值，一次调用之后进程的虚拟内存多 4.0 GiB；2 GiB 加 1 时多 2.1 GiB。同一个进程里依次用 0xFFFFFFF8、0xFFFFFFF9、0xFFFFFFFF、2 GiB 加 1 调四次：
+     第三次用了 988 毫秒，之后进程的常驻内存是 4.2 GB；第四次没有返回，进程在两秒之内超过量的时候给它设的 6 GiB 内存上限，被杀掉。初始容量只比上限大几个字节的小例子（100002 对 100001）量不出增长。
+- **原因**：`grow64` 在容量超过上限的一半时把新容量直接取成上限，底层数组按字分配（`newCap / 8` 向下取整），比容量短 1 到 7 个字节；容量字段先赋了值，`setBacking` 随后才发现数组不够长而 panic。
+  `arena.New` 对初始容量向上取整到 8（在 32 位里算），对上限没有处理，两个数取整之后才比较。P3 构建的 `newStateArena` 自己读这两个数去建线性内存，不知道 `arena.New` 会不会接受它们。
+- **修法**（`internal/arena/arena.go`、`internal/crescent/arena_p3.go`）：
+  - 两个数的处理收进一个函数 `arena.Options.Sizes`，`arena.New` 和 P3 的 `newStateArena` 都用它，后者在建 wazero runtime 之前调用，所以不被接受的选项在什么都还没建的时候 panic。
+  - 上限向下取到 8 的倍数。上限是「不能超过」的数，所以向下；这样 `grow64` 和 `Compact` 里不会再出现不是 8 的倍数的容量。上限不足 8 字节时 panic（`MaxBytes N is less than a word`）。
+  - 初始容量先与给定的上限比（比的是使用者传进来的两个数，报错里打印的也是这两个数），大于上限就 panic；不大于时在 64 位里向上取到 8 的倍数，超过取整之后的上限就取上限。
+    初始容量和上限都传 100001 时，arena 从 100000 字节开始。使用默认上限时，初始容量为 0xFFFFFFF9 至 0xFFFFFFFF 的请求在三种构建上都会报 `InitialBytes … exceeds MaxBytes …`。显式指定上限 0xFFFFFFFF 时，这些初始容量都取整为 0xFFFFFFF8。
+  - P3 的 `MemoryHolder` 用 `Grow(0)` 查询当前页数，再按 64 位计算字节数。最后一页分配后，65536 页共 4 GiB，wazero 的 `Size()` 在这个边界返回 0。`TestEnsureBytesLastWasm32Page` 用页数模拟从空内存、65535 页和 65536 页开始的连续容量请求，不实际分配 4 GiB。
+  - `setBacking` 多带一个参数（新的容量），检查通过之后才在同一步里改容量字段和底层数组。底层数组的工厂函数交回的数组不够长时照样 panic，但 arena 还是原来的样子。
+    交回的数组超过上限时单独报 `backing of N bytes exceeds max capacity M`（原来与「不够长」共用一句 `want >=4096 bytes, got 4104`，读起来像是短了）。
+- **测试**：
+  - `internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`：九个上限（8 的倍数和不是的，其中 100008、100012、100015 用来分清取整到 8 和取整到 16），把 arena 填到报 `cannot grow`，
+    断言容量正好是不超过上限的 8 的倍数、底层数组与容量一样长，剩下的位置逐字分得出去，再要一个字又报 `cannot grow`。
+    `TestGrow_BackingTooShortLeavesTheArenaAlone`：工厂函数交回少一个字的数组，断言 panic 之后容量、底层数组、之前写的字都不变，下一次分配同样报错，工厂函数恢复之后扩容成功。
+    `TestOptionsSizes`：二十三组初始容量和上限，十三组断言得到的两个数，十组断言 panic 的全文。
+    `TestNew_StartsWithTheSizesOfItsOptions`：初始容量和上限都是 100001 时向工厂函数要的正好是 12500 个字，arena 从上限开始、填满之后报 `cannot grow`；四组不被接受的选项不向工厂函数要内存。
+    `TestSetBacking_BackingLongerThanTheCeiling`：工厂函数多交回 4 个字、没有超过上限时原样接受；超过上限一个字时报新的那句，arena 不变。
+  - `test/regression`（三种构建）：`TestIssue429_ArenaLimitNotAMultipleOfEight`，七个上限，一段脚本把 arena 占满（只接受 arena 到达上限的两种错误），断言容量正好是不超过上限的 8 的倍数，
+    之后同一个 `State` 上再执行会分配和不会分配的两段脚本各三次、中间 `Collect()`，每一步要么结果正确要么报到达上限的错误。
+    `TestIssue429_InitialArenaBytesAtTheLimit`，六组初始容量和上限，断言 arena 开始时的容量，并执行一段脚本。
+    `TestIssue429_InitialArenaBytesAboveTheLimit`，六组初始容量大于上限的选项，断言 `NewState` panic 的全文，并且（Linux 上，读 `/proc/self/statm`）每次调用之后进程的地址空间没有多出 1 GiB。
+  - 把 `arena.go`、`arena_p3.go` 换回修改前（`go test -overlay`；`TestOptionsSizes` 测的函数修改前没有，不参与）：其余七个测试都失败，默认构建和 P3 构建相同，三个回归测试在 P4 构建上也都失败。
+    `TestNew_MaxBytesRoundedDownToWords` 所在的测试进程另报下标越界；`TestIssue429_InitialArenaBytesAboveTheLimit` 在 P3 构建上失败在地址空间那一条上。
+- **变异**（默认构建，`./internal/arena/ ./internal/crescent/` 和 `test/regression` 的 #420、#429 两组，经 `go test -overlay` 施加；最后一行改的是 `arena_p3.go`，另在 P3 构建上执行）：
+
+  | 改法 | 失败的测试 |
+  |---|---|
+  | 上限不取整 | `TestNew_MaxBytesRoundedDownToWords`、`TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_ArenaLimitNotAMultipleOfEight`、`TestIssue429_InitialArenaBytesAtTheLimit` |
+  | 上限向上取整 | 同上五个 |
+  | 上限取到 16 的倍数 | 上面五个里除 `TestNew_StartsWithTheSizesOfItsOptions` 之外的四个 |
+  | 容量字段在检查之前赋值 | `TestGrow_BackingTooShortLeavesTheArenaAlone`、`TestSetBacking_BackingLongerThanTheCeiling` |
+  | 不检查数组够不够长 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
+  | `setBacking` 不改容量字段 | 十三个：`internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`、`TestGrow_BackingTooShortLeavesTheArenaAlone`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestSetBacking_BackingLongerThanTheCeiling`、`TestGrowPreservesContent`、`TestCustomBacking`、四个 `TestCompact_*`，`internal/crescent` 的 `TestNewWithOptions_InitialBytesRespected`，回归测试的 `…ArenaLimitNotAMultipleOfEight`、`…InitialArenaBytesAtTheLimit` |
+  | 不检查数组超过上限 | `TestSetBacking_BackingLongerThanTheCeiling` |
+  | 数组超过上限时报「不够长」的那一句 | `TestSetBacking_BackingLongerThanTheCeiling` |
+  | 初始容量在 32 位里取整 | `TestOptionsSizes` |
+  | 初始容量取整之后不压到上限 | `TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_InitialArenaBytesAtTheLimit` |
+  | 初始容量取整之后才与上限比 | `TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_InitialArenaBytesAtTheLimit`、`TestIssue429_InitialArenaBytesAboveTheLimit` |
+  | 上限不足 8 字节时不报错 | `TestOptionsSizes` |
+  | P3：先建线性内存，再调 `Sizes` | 默认构建没有测试失败（不涉及）；P3 构建 `TestIssue429_InitialArenaBytesAboveTheLimit` |
+- **没有在这里做的**：arena 到达上限之后 `State` 该是什么状态（会分配的执行大多失败，要宿主 `Collect()`）是 [#376](https://github.com/Liam0205/wangshu/issues/376)、[#378](https://github.com/Liam0205/wangshu/issues/378) 的范围。
+  `State` 没有 `Close`，P3 构建里正常建成的 `State` 的 wazero runtime 和线性内存同样没有人关（`arenaCleanup` 没有调用它的代码），与 P4 的代码页一起记在 [#328](https://github.com/Liam0205/wangshu/issues/328)。
 
 ## 相关
 
