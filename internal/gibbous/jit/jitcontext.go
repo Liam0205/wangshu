@@ -152,6 +152,13 @@ const (
 	// inline math-intrinsic body ran to completion under a 1M budget).
 	JITContextLoopFuelOffset = unsafe.Offsetof(JITContext{}.loopFuel)
 
+	// JITContextFrameTailDepthAddrOffset / JITContextFrameTailcallAddrOffset
+	// are the byte offsets of frameTailDepthAddr and frameTailcallAddr: the
+	// in-segment self-tail-call loop loads the two addresses and counts its
+	// tail call in the bytes they point at.
+	JITContextFrameTailDepthAddrOffset = unsafe.Offsetof(JITContext{}.frameTailDepthAddr)
+	JITContextFrameTailcallAddrOffset  = unsafe.Offsetof(JITContext{}.frameTailcallAddr)
+
 	// JITContextLoopSpill0/1/2Offset are the byte offsets of the three
 	// PJ3 spec-FORLOOP register-spill slots (issue #143). The
 	// exhausted-tail of a PJ3 loopFuel back-edge spills xmm0/xmm1/xmm2
@@ -686,7 +693,31 @@ type JITContext struct {
 	// trampoline-hardcoded offsets (spillBase 24 / savedGoSP 176) do not
 	// shift (see TestSpillStackLayout).
 	budgetGen uint32
+
+	// frameTailDepthAddr and frameTailcallAddr are the host addresses of two
+	// bytes the host keeps about the running frame: how many frames a chain
+	// of tail calls replaced before this one (at most FrameTailDepthMax), and
+	// whether the frame was entered by a tail call (0 or 1). error's level
+	// walk, debug.getinfo and tracebacks report those levels. A tail call
+	// that goes through the host is counted there. The self-tail-call loop
+	// of the native translator stays in the segment (move the arguments,
+	// jump back to the entry), so it counts in these bytes itself.
+	//
+	// The host sets both on every Run entry and resume (SetFrameTailAddrs,
+	// from RefreshJitCtxAddrs). Until then they point at tailScratch, so a
+	// segment run for a host that keeps no such bytes writes somewhere
+	// harmless. A proto with a TAILCALL never runs as a segment-to-segment
+	// callee, so the frame is always the one Run was entered for. At the
+	// struct tail for the same reason as budgetGen.
+	frameTailDepthAddr uintptr
+	frameTailcallAddr  uintptr
+	tailScratch        [2]byte
 }
+
+// FrameTailDepthMax is the largest count the byte at frameTailDepthAddr
+// takes: the host packs it into five bits of the frame's record, and a longer
+// chain of tail calls stays at this count.
+const FrameTailDepthMax = 0x1F
 
 // NewJITContext constructs a P4 JIT execution context.
 //
@@ -709,6 +740,8 @@ func NewJITContext() *JITContext {
 	// note, same rule as segCallFuel).
 	c.loopFuel = SegCallFuelBudgeted
 	c.loopFuelRefill = SegCallFuelUnlimited
+	c.frameTailDepthAddr = uintptr(unsafe.Pointer(&c.tailScratch[0]))
+	c.frameTailcallAddr = uintptr(unsafe.Pointer(&c.tailScratch[1]))
 	return c
 }
 
@@ -971,6 +1004,14 @@ func (c *JITContext) LoopFuelSpent() uint32 {
 		return 0
 	}
 	return c.loopFuelRefill - c.loopFuel
+}
+
+// SetFrameTailAddrs sets the addresses of the running frame's tail-call
+// count and tail-call flag (see the frameTailDepthAddr field doc). Both bytes
+// have to stay where they are for as long as the segment may run.
+func (c *JITContext) SetFrameTailAddrs(depth, tailcall uintptr) {
+	c.frameTailDepthAddr = depth
+	c.frameTailcallAddr = tailcall
 }
 
 // SyncBudgetGen compares the cached budget/ctx configuration generation

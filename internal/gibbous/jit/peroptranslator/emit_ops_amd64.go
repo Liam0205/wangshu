@@ -3078,6 +3078,7 @@ func emitTAILCALL(cb *codeBuf, pc int32, a, b, c uint8) {
 //	jne slow                        ; not a self call
 //	<move args>                     ; R(k) = R(A+1+k), k = 0..nargs-1
 //	<nil-fill>                      ; R(nargs..MaxStack-1) = Nil
+//	<count the tail call>           ; the frame's tail-call count and flag
 //	sub dword [r15 + loopFuelOff], 1
 //	jnz entry                       ; back edge to BB 0 (post-prologue)
 //	<HelperLoopFuel exit tail>      ; bill + refill + preempt, resume -> entry
@@ -3093,7 +3094,13 @@ func emitTAILCALL(cb *codeBuf, pc int32, a, b, c uint8) {
 // issue #112) collapses to a register shuffle + jmp. The nil-fill
 // mirrors enterLuaFrame's clear of [numFixed, MaxStack): stale locals
 // from the previous iteration must not leak into the next (the
-// interpreter path never shows them either).
+// interpreter path never shows them either). What the round trip also
+// did was count: doTailCall gives the new frame one more tail-call level
+// than the frame it replaces and marks it as entered by a tail call, and
+// error, debug.getinfo and tracebacks report those levels. The loop does
+// both in the two bytes the host keeps for the running frame
+// (jitCtx.frameTailDepthAddr / frameTailcallAddr), stopping at the count
+// the host stops at (jit.FrameTailDepthMax).
 //
 // Identity guard: R(A)'s FULL 64 bits must equal the TagFunction
 // boxing of jitCtx.currentClosureRef — the running frame's closure
@@ -3182,6 +3189,20 @@ func emitSelfTailCallLoop(cb *codeBuf, proto *bytecode.Proto, pc int32, a, b uin
 	// Prove-the-path: inc qword [SelfTailCallHitCountAddr].
 	cb.emit(jitamd64.EmitMovRaxImm64(nil, SelfTailCallHitCountAddr()))
 	cb.emit([]byte{0x48, 0xFF, 0x00})
+	// One more tail-call level for the frame, up to the host's limit:
+	//	mov  rax, [r15 + frameTailDepthAddrOff]
+	//	cmp  byte [rax], FrameTailDepthMax
+	//	jae  counted
+	//	inc  byte [rax]
+	//	mov  rax, [r15 + frameTailcallAddrOff]
+	//	mov  byte [rax], 1
+	//	counted:
+	emitMovRegFromR15Disp(cb, 0x87, int32(jit.JITContextFrameTailDepthAddrOffset))
+	cb.emit([]byte{0x80, 0x38, jit.FrameTailDepthMax}) // cmp byte [rax], imm8
+	cb.emit([]byte{0x73, 12})                          // jae +12 (the three instructions below)
+	cb.emit([]byte{0xFE, 0x00})                        // inc byte [rax]
+	emitMovRegFromR15Disp(cb, 0x87, int32(jit.JITContextFrameTailcallAddrOffset))
+	cb.emit([]byte{0xC6, 0x00, 0x01}) // mov byte [rax], 1
 	// Loop back-edge fuel (issue #102): dec; jnz entry (BB 0).
 	{
 		off := int32(jit.JITContextLoopFuelOffset)
