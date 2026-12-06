@@ -76,10 +76,13 @@ type Collector struct {
 	// clearWeakTable passed them; clearDeadStringKeys settles them once every weak
 	// table has been walked. Empty between collections; the backing array is given back
 	// when it is larger than minKeptUnsettledKeys and unsettledKeysIdleRounds collections
-	// in a row have used less than a quarter of it, and kept otherwise.
-	// unsettledKeysIdle counts those collections.
-	unsettledKeys     []deadNode
-	unsettledKeysIdle int
+	// in a row have had no use for a quarter of it, and kept otherwise.
+	// unsettledKeysIdle counts those collections. A collection has use for the nodes it
+	// records and for the entries under a string key it clears (clearedStringKeyed): those
+	// leave the DEAD nodes the next collection may record.
+	unsettledKeys      []deadNode
+	unsettledKeysIdle  int
+	clearedStringKeyed int
 
 	// The interned "__mode" string for this round (null when there is none). What
 	// markMetatable finds in a metatable it writes into that metatable's header flags
@@ -132,7 +135,9 @@ const minKeptUnsettledKeys = 1 << 10
 // a larger unsettledKeys unused before its array is given back. Collections that record
 // many nodes alternate with ones that record none (the collection after one that cleared
 // many weak entries records their nodes, the ones after it nothing until entries are
-// cleared again), so a few idle ones do not say the array is no longer needed.
+// cleared again), so a few idle ones do not say the array is no longer needed. The
+// collection that clears the entries records none of them, and is not an idle one: the
+// next has their nodes to record.
 const unsettledKeysIdleRounds = 8
 
 // Roots is the runtime root set, supplied by the State / VM at GC time (06 §5.1).
