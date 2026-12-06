@@ -375,7 +375,7 @@ type State struct {
 	// words, of which the first protoCacheLen are written, and moves when it runs
 	// out of room, so a reader goes through the base mirrored in
 	// protoCacheBaseRef. protoCacheLen is len(st.protos) after a LoadProgram that
-	// returned; one that panicked at the arena limit has appended its protos
+	// returned; one that panicked at the arena limit may have appended protos
 	// without writing their words, and the next LoadProgram that returns writes
 	// them.
 	protoCacheRef     arena.GCRef
