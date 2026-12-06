@@ -100,9 +100,9 @@ return s, p`
 // helper has to say that they moved, or the kernel goes on reading and writing the segment
 // that was left behind.
 //
-// Every handler calls rec(DEPTH394). Handlers and rec are vararg functions, which P3 does not
-// compile: the kernel is then the only compiled function, and the number of entries tells
-// whether it was compiled (stackMoveKernelEntries). DEPTH394 is 1 until the last call of the
+// Every handler calls rec(DEPTH394). Handlers, rec and the method that method_lookup finds are
+// vararg functions, which P3 does not compile: the kernel is then the only compiled function,
+// and the number of entries tells whether it was compiled (stackMoveKernelEntries). DEPTH394 is 1 until the last call of the
 // run chunk and 300 in that one, so the stack moves when the kernel is already compiled. The
 // last case has no handler: its iterator is the host function unpack, and the stack moves
 // when unpack returns the 6000 values of BIG394, which it is given in that last call. The
@@ -133,7 +133,7 @@ var tieredStackMoveCases = []struct {
 	// SELF leaves the method and the receiver in two registers through the helper; the kernel
 	// then writes the two arguments next to them itself.
 	{"method_lookup",
-		`local function method(self, a, b) return a + b end
+		`local function method(...) local self, a, b = ... return a + b end
 ARG394 = setmetatable({}, {__index = function(...) rec(DEPTH394) return method end})`,
 		`local z = o:m(l7, l8)`, false},
 	{"global_read",
