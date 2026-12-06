@@ -17,24 +17,24 @@ const (
 	helperGetUpval  uint32 = iota // host.h_getupval(base i32, b i32) -> (i64)
 	helperSetUpval                // host.h_setupval(base i32, b i32, val i64) -> ()
 	helperReturn                  // host.h_return  (base i32, pc i32, a i32, b i32) -> (i32)
-	helperSafepoint               // host.h_safepoint(base i32, pc i32) -> (i32 status)  back edges
-	helperArith                   // host.h_arith   (base,pc,op,b,c,a i32) -> (i32 status)  PW3
-	helperUnm                     // host.h_unm     (base,pc,b,a i32) -> (i32 status)        PW3
-	helperLen                     // host.h_len     (base,pc,b,a i32) -> (i32 status)        PW3
-	helperConcat                  // host.h_concat  (base,pc,a,b,c i32) -> (i32 status)      PW3
-	helperCompare                 // host.h_compare (base,pc,op,b,c i32) -> (i32 packed)     PW4
-	helperEq                      // host.h_eq      (base,pc,b,c i32) -> (i32 packed)        PW4
+	helperSafepoint               // host.h_safepoint(base i32, pc i32) -> (i32 base/-1)  back edges
+	helperArith                   // host.h_arith   (base,pc,op,b,c,a i32) -> (i32 base/-1) PW3
+	helperUnm                     // host.h_unm     (base,pc,b,a i32) -> (i32 base/-1)       PW3
+	helperLen                     // host.h_len     (base,pc,b,a i32) -> (i32 base/-1)       PW3
+	helperConcat                  // host.h_concat  (base,pc,a,b,c i32) -> (i32 base/-1)     PW3
+	helperCompare                 // host.h_compare (base,pc,op,b,c i32) -> (i32 base|result/-1) PW4
+	helperEq                      // host.h_eq      (base,pc,b,c i32) -> (i32 base|result/-1) PW4
 	helperForPrep                 // host.h_forprep (base,pc,a i32) -> (i32 status)          PW4
-	helperGetTable                // host.h_gettable (base,pc,a,b,c i32) -> (i32 status)     PW5
-	helperSetTable                // host.h_settable (base,pc,a,b,c i32) -> (i32 status)     PW5
-	helperGetGlobal               // host.h_getglobal(base,pc,a,bx i32) -> (i32 status)      PW5
-	helperSetGlobal               // host.h_setglobal(base,pc,a,bx i32) -> (i32 status)      PW5
-	helperSelf                    // host.h_self     (base,pc,a,b,c i32) -> (i32 status)     PW5
-	helperNewTable                // host.h_newtable (base,pc,a,b,c i32) -> (i32 status)     PW5
-	helperSetList                 // host.h_setlist  (base,pc,a,b,c i32) -> (i32 status)     PW5
+	helperGetTable                // host.h_gettable (base,pc,a,b,c i32) -> (i32 base/-1)    PW5
+	helperSetTable                // host.h_settable (base,pc,a,b,c i32) -> (i32 base/-1)    PW5
+	helperGetGlobal               // host.h_getglobal(base,pc,a,bx i32) -> (i32 base/-1)     PW5
+	helperSetGlobal               // host.h_setglobal(base,pc,a,bx i32) -> (i32 base/-1)     PW5
+	helperSelf                    // host.h_self     (base,pc,a,b,c i32) -> (i32 base/-1)    PW5
+	helperNewTable                // host.h_newtable (base,pc,a,b,c i32) -> (i32 base/-1)    PW5
+	helperSetList                 // host.h_setlist  (base,pc,a,b,c i32) -> (i32 base/-1)    PW5
 	helperCall                    // host.h_call     (base,pc,a,b,c i32) -> (i64 newbase/-1) PW6
 	helperTailCall                // host.h_tailcall (base,pc,a,b,c i32) -> (i32 0/1/2)       PW6
-	helperClosure                 // host.h_closure  (base,pc,a,bx i32) -> (i32 status)       PW7
+	helperClosure                 // host.h_closure  (base,pc,a,bx i32) -> (i32 base/-1)      PW7
 	helperClose                   // host.h_close    (base,pc,a i32) -> (i32 status)          PW7
 	helperTForLoop                // host.h_tforloop (base,pc,a,c i32) -> (i64 newbase/-1/-2)  PW4b
 	helperCallErr                 // host.h_callerr  () -> ()  PW10 R3: pop leftover gibbous frames after a failed call_indirect direct call
