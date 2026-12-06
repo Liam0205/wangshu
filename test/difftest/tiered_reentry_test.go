@@ -95,10 +95,10 @@ return c, INNER399`
 // not be the one whose helper is running. W calls the kernel from compiled code, which on P3
 // stays on W's native stack (call_indirect); the kernel's handler then calls W. The kernel has
 // not been entered through Run at that point, so nothing but W's own entry says that a call
-// is in progress on that stack. With one entry function for every level, only the comparisons
-// and the generic for of the kernels above fail when the kernel is entered again; here every
-// kernel fails. W and the kernel are locals: P3 does not compile a function that calls a
-// global.
+// is in progress on that stack. With one entry function for every level, only the unary
+// minus, the comparisons and the generic for of the kernels above fail when the kernel is
+// entered again; here every kernel fails. W and the kernel are locals: P3 does not compile a
+// function that calls a global.
 func TestTiered_CallerEnteredAgainFromItsCalleesHelper(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredReentryCases {
