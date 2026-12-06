@@ -1461,7 +1461,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   - `internal/bridge` 的 `TestGrowProfileIndex_OneAtATime`：下标表一格一格长到 20000 格，已经缓存的格子还在、新的格子是空的、整个数组被复制的次数不超过 100。
   - `test/regression` 的 `TestIssue420_ManyLoadsOnOneState`（每种构建）：arena 上限 64 MiB，`loadstring` 24000 次并逐个调用，结果正确，之后同一个 `State` 还能加载和执行。
     `TestIssue420_StateAfterTheArenaLimitIsReachedByLoading`（每种构建）：arena 上限取 256、384、448 KiB 三种，先建两个 60000 字节的字符串再丢掉，反复 `loadstring` 直到报上限，
-    然后依次重建第一个字符串、读它、加载一个新的代码块（再失败一次）、再读、建第二个字符串、读两个、再加载一次、再读两个；每一步要么报 arena 到达上限的错误（`arena: cannot grow` 或者 `exceeds max capacity`，arena 别的报错算失败），要么给出正确的值。
+    然后依次重建第一个字符串、读它、加载一个新的代码块（再失败一次）、再读、建第二个字符串、读两个、再加载一次、再读两个；每一步要么报 arena 到达上限的错误（`arena: cannot grow` 或者 `exceeds max capacity`，arena 别的报错算失败），要么给出正确的值：重建成功的字符串读出来是完整的，重建时碰到上限的那个读出来是 nil。
     这个测试能不能发现「先释放再分配」取决于上限：重建的字符串要正好分到被重复释放的那一段。在 192 到 768 KiB 之间试过的九个上限里，224、256、352、384、416、448 KiB 六个在这种改法下失败（三种构建相同），192、320、768 KiB 三个通过，所以取的是其中三个会失败的。不依赖上限的检查是上面的 `TestProtoCache_AllocationFailsWhenTheSegmentMoves`。
 - **变异**（三种构建，跑上面七个测试和修改前就有的 `TestGrowProfileIndex_NeverShrinks`；三种构建的结果相同）：
 
