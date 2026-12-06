@@ -656,7 +656,8 @@ func (st *State) visitThreadValues(th *thread, seen map[*thread]bool, visit func
 
 // visitExtraRefs exposes the objects that all live threads hold directly as
 // GCRefs on ci/openUvs, plus the LoadProgram-produced closures (loaded-cache
-// resident roots) and the public-facing Value pin table.
+// resident roots), the string metatable, the library tables (libTables) and
+// the public-facing Value pin table.
 func (st *State) visitExtraRefs(visit func(arena.GCRef)) {
 	for _, cl := range st.loadedCls {
 		visit(cl)
