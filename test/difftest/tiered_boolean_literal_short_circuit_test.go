@@ -197,12 +197,16 @@ return table.concat(out, " | ") .. " | " .. tostring(T413.y) .. " " .. tostring(
 
 // TestTiered_DeadBranchWithCodeATierDeclines is TestTiered_DeadBranchBehindBooleanLiteral with
 // what P3 does not translate in the side that never runs: a string constant loaded into a
-// register, a concatenation with one, a table constructor that ends in a call. P3 declines a
-// function with one of these in a reachable block, so its CFG gives the test of a boolean
-// literal one successor as well (literalTestOutcome). The last two kernels have the TESTSET.
+// register, a concatenation with one, a table constructor that ends in a call, a call whose
+// last argument is a call. P3 declines a function with one of these in a reachable block, so
+// its CFG gives the test of a boolean literal one successor as well (literalTestOutcome).
+// KSETSTR413 and KSETTAB413 have the TESTSET. The callees of the last two kernels are local
+// functions: a call of a global function the script defines makes the caller not compilable
+// wherever the call is (ReasonUnknownCall), so such a kernel would show nothing.
 func TestTiered_DeadBranchWithCodeATierDeclines(t *testing.T) {
 	const warm = `
 local function g() return 1, 2 end
+local function f(a, b) return a + b end
 function KSTR413(n) local c = 0 for i = 1, n do if false then local s = "abc" c = c + #s end c = c + i end return c end
 function KCAT413(n) local c, k = 0, 0 for i = 1, n do while false do c = c .. "x" end k = k + i end return k + c end
 function KANDSTR413(n) local c = 0 for i = 1, n do local d = false and "dbg" if d then c = c + 1000 end c = c + i end return c end
@@ -228,13 +232,17 @@ function KSETTAB413(n)
   end
   return c
 end
-for w = 1, 4 do KSTR413(3) KCAT413(3) KANDSTR413(3) KIFTAB413(3) KORTAB413(3) KSETSTR413(3) KSETTAB413(3) end`
+function KIFCALL413(n) local c = 0 for i = 1, n do if false then c = c + f(g()) end c = c + i end return c end
+function KORCALL413(n) local c = 0 for i = 1, n do local d = true or f(g()) if d then c = c + 2 end c = c + i end return c end
+for w = 1, 4 do
+  KSTR413(3) KCAT413(3) KANDSTR413(3) KIFTAB413(3) KORTAB413(3) KSETSTR413(3) KSETTAB413(3) KIFCALL413(3) KORCALL413(3)
+end`
 	const run = `
 local out = {}
-for _, k in ipairs({KSTR413, KCAT413, KANDSTR413, KIFTAB413, KORTAB413, KSETSTR413, KSETTAB413}) do
+for _, k in ipairs({KSTR413, KCAT413, KANDSTR413, KIFTAB413, KORTAB413, KSETSTR413, KSETTAB413, KIFCALL413, KORCALL413}) do
   out[#out + 1] = k(10) .. " " .. k(0) .. " " .. k(40)
 end
 return table.concat(out, " | ")`
-	// Seven kernels, three calls each.
-	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 14)
+	// Nine kernels, three calls each.
+	requireKernelEntries(t, runWarmThenForced(t, findOracle(), warm, run), 18)
 }
