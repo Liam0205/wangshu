@@ -988,7 +988,7 @@ trampoline.go 的三大职责:
 type Trampoline struct {
     // codes: 已注册的 GibbousCode(Proto → p3Code),installGibbous 时注册(§6.4)。
     //   每 State 一份 Trampoline(§6.3),但 codes 表的内容(GibbousCode)是
-    //   多 State 共享的只读对象([../p2-bridge/05] §6.4)。
+    //   多 State 共享的只读对象([../p2-bridge/05] §6.4;共享没有实现,见 §6.4 的实现现状)。
     codes map[*bytecode.Proto]*p3Code
 
     rt wazero.Runtime  // 本 State 的 wazero Runtime(§6.3 每 State 一份)
@@ -1052,6 +1052,9 @@ func (c *p3Code) Run(st *State, base int32) int32 {
 - **与 P1 多 State 隔离一致**:P1 已是「每 State 私有 arena/thread/globals」(`internal/crescent/state.go` 的 State struct),`-race` 强制检查通过([00-overview](../p2-bridge/00-overview.md) P2 验收第四档「多 State `-race`」)。P3 的 per-State Runtime/Trampoline 延续这个隔离模型——多 State 并发跑各自的 gibbous 代码,不引入新的共享可变状态。
 
 ### 6.4 multi-State 共享 Proto:同一 GibbousCode 多 State 共享
+
+> **实现现状**：每个 State 有自己的 Bridge（`crescent` 建 State 时调用 `bridge.NewBridge()`）和自己的 Compiler，升层代码不在 State 之间共享，同一个 Proto 在每个 State 上各编译一次；本节说的共享没有实现。
+> `p3Code.Run` 也不是无状态的：它记着这份升层代码正在进行的调用层数和嵌套调用用的入口函数（[implementation-progress](./implementation-progress.md) §20），这两个字段没有同步。要让多个 State 共享同一个 `p3Code`，先要处理它们。
 
 **纪律(承 [../p2-bridge/04](../p2-bridge/04-try-compile-fallback.md) §4.5 + [../p2-bridge/05](../p2-bridge/05-p3-p4-interface.md) §6.4)**:同一 GibbousCode 多 State 共享(installGibbous 已 CAS 安装),trampoline 各 State 独立调用。
 

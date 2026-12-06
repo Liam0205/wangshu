@@ -844,6 +844,8 @@ func (c *p4Code) GetTrampoline() unsafe.Pointer {
 3. **多 State 共享 Proto 时的释放时机**:Proto 的 GibbousCode 由 Program 持有(GibbousCode 与 Proto 同生命期);Program 销毁时 GibbousCode 自动 Dispose。
 
 > **多 State 共享 Proto 下的细节**(承 §0.4 边界表):若 Program 同时被多个 State 并发使用,GibbousCode 是只读共享对象——任何 State 都可调 Run,但 Dispose 只在 Program 销毁时调一次。这要求实现方的 Run 是**线程安全**的(P3 wazero Module Call 已经线程安全;P4 原生码段是只读 + per-call 状态隔离,也是线程安全)。**这是已知设计点,留 §11 缺口跟踪**。
+> **实现现状**：每个 State 有自己的 Bridge，升层代码不在 State 之间共享，上面这一条要求的「`Run` 线程安全」现在用不到。P3 的 `p3Code.Run` 不满足它：
+> 它记着正在进行的调用层数和嵌套调用用的入口函数，没有同步（[P3 implementation-progress](../p3-wasm-tier/implementation-progress.md) §20）。
 
 ### 6.5 GibbousCode 与 Proto 的关联
 
