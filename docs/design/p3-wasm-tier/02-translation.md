@@ -578,13 +578,13 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 
 #### 3.3.6 布尔字面量的测试 —— 结果在编译时已知
 
-`if false then … end`、`while false do … end`、`false and x`、`true or x` 编译成 `LOADBOOL A B 0` 后面紧跟对同一个寄存器的 TEST(结果要存进另一个寄存器时是 TESTSET)和一条 JMP。
-测试的前一条指令在同一个基本块里、是装同一个寄存器的 LOADBOOL 时(`cfg.go` 的 `literalTestOutcome`),这次测试走哪一侧在编译时就知道:
+`if false then … end`、`while false do … end`、`false and x`、`true or x` 编译成 `LOADBOOL A B 0` 后面紧跟对同一个寄存器的 TEST（结果要存进另一个寄存器时是 TESTSET）和一条 JMP。
+测试的前一条指令在同一个基本块里、是装同一个寄存器的 LOADBOOL 时（`cfg.go` 的 `literalTestOutcome`），这次测试走哪一侧在编译时就知道：
 
-- 控制流图里这个块只有测试会走的那一个后继。另一侧如果没有别的路径能到,就是不可达的,`SupportsAllOpcodes` 不看它(它只检查可达的块);
-  否则一段用 `if false then … end` 关掉的代码里只要有 P3 不翻译的指令,整个函数都升不了层。
-- 翻译时不发射上面的测试,只发射那一条边;TESTSET 走跳转的一侧时先做 `R(A) := R(B)`。
-- 别处能跳到的测试是一个块的开头,前面的 LOADBOOL 不在它的块里,照 §3.3.4、§3.3.5 翻译。C 不为 0 的 LOADBOOL 跳过下一条指令、使它成为块的开头,同样不适用。
+- 控制流图里这个块只有测试会走的那一个后继。另一侧如果没有别的路径能到，就是不可达的，`SupportsAllOpcodes` 不看它（它只检查可达的块）；
+  否则一段用 `if false then … end` 关掉的代码里只要有 P3 不翻译的指令，整个函数都升不了层。
+- 翻译时不发射上面的测试，只发射那一条边；TESTSET 走跳转的一侧时先做 `R(A) := R(B)`。
+- 别处能跳到的测试是一个块的开头，前面的 LOADBOOL 不在它的块里，照 §3.3.4、§3.3.5 翻译。C 不为 0 的 LOADBOOL 跳过下一条指令、使它成为块的开头，同样不适用。
 
 ### 3.4 表 IC opcode(PW5)—— GETTABLE/SETTABLE/GETGLOBAL/SETGLOBAL/SELF
 
