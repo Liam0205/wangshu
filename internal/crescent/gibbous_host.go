@@ -1403,7 +1403,8 @@ func (st *State) CallBaseline(base, pc, a, b, c int32) int32 {
 //     nresults inherits G's nresults). This function then drives the callee
 //     to completion and returns 0; the gibbous function then directly returns
 //     0 (this frame has been replaced, skipping the trailing RETURN). A callee
-//     with native code runs it on the new frame (nativeCodeForTailCallee);
+//     with native code and a loop in its body runs that code on the new frame
+//     (nativeCodeForTailCallee);
 //     any other callee is interpreted via executeFrom, where **tail recursion
 //     iterates at O(1) stack/CallInfo depth** (when the callee itself
 //     TAILCALLs again, doTailCall pops+pushes at the same depth, continuing in
@@ -1455,41 +1456,73 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 
 // nativeCodeForTailCallee returns the native code a Lua tail callee is to run on
 // the frame doTailCall just entered for it, or nil when the interpreter has to
-// run it. The conditions are the ones the interpreter's TAILCALL enters native
-// code under (executeLoop): a Go depth under the re-entry watermark, and code
-// that tears down a reused tail-call frame the way DoReturn expects
+// run it. Native code is entered under the conditions the interpreter's TAILCALL
+// enters it under (executeLoop): a Go depth under the re-entry watermark, and
+// code that tears down a reused tail-call frame the way DoReturn expects
 // (isPJ10NativeCode). Past the watermark the callee is interpreted, and from
 // there a chain of tail calls costs no Go depth at all. The thread needs no
 // check: TailCall is called by compiled code, which runs on the main thread
 // only.
+//
+// One condition is TailCall's own: the callee's body has a loop
+// (hasBackEdge). Entering native code costs more than interpreting a function
+// that runs straight through a few instructions, and each level of a chain of
+// such functions would be one more Go call inside a Go call; a loop can make
+// up for the entry.
 func (st *State) nativeCodeForTailCallee(ci *callInfo) bridge.GibbousCode {
 	if !profileEnabled || st.goDepth() >= gibbousReentryCCallCap {
 		return nil
 	}
 	// Every tail call of compiled code comes through here, most of them for a
-	// callee the interpreter has to run, so that answer is kept cheap. A proto
-	// whose code is of another kind is remembered: its code is installed once and
-	// never replaced, and asking the code what it is costs an interface assertion.
-	// doTailCall has entered the callee's frame, so the bridge has the proto under
-	// its id and finds its code without a map lookup.
+	// callee the interpreter has to run, so the answer is kept per proto once the
+	// proto has code: the code is installed once and never replaced, and the
+	// body does not change. doTailCall has entered the callee's frame, so the
+	// bridge has the proto under its id and finds its code without a map lookup.
 	pid := ci.protoID
-	if int(pid) < len(st.codeNotNative) && st.codeNotNative[pid] {
+	kind := tailCalleeUnknown
+	if int(pid) < len(st.tailCallee) {
+		kind = st.tailCallee[pid]
+	}
+	if kind == tailCalleeInterpreted {
 		return nil
 	}
-	code := st.bridge.GibbousCodeOfID(st.protoOf(ci), pid)
+	proto := st.protoOf(ci)
+	code := st.bridge.GibbousCodeOfID(proto, pid)
 	if code == nil {
 		return nil
 	}
-	if !isPJ10NativeCode(code) {
-		if int(pid) >= len(st.codeNotNative) {
-			grown := make([]bool, len(st.protos))
-			copy(grown, st.codeNotNative)
-			st.codeNotNative = grown
+	if kind == tailCalleeUnknown {
+		kind = tailCalleeInterpreted
+		if isPJ10NativeCode(code) && hasBackEdge(proto) {
+			kind = tailCalleeNative
 		}
-		st.codeNotNative[pid] = true
-		return nil
+		if int(pid) >= len(st.tailCallee) {
+			grown := make([]tailCalleeKind, len(st.protos))
+			copy(grown, st.tailCallee)
+			st.tailCallee = grown
+		}
+		st.tailCallee[pid] = kind
+		if kind == tailCalleeInterpreted {
+			return nil
+		}
 	}
 	return code
+}
+
+// hasBackEdge reports whether proto has an instruction that jumps backwards: a
+// numeric or generic for loop, or the JMP that closes a while or repeat loop.
+func hasBackEdge(proto *bytecode.Proto) bool {
+	for _, ins := range proto.Code {
+		switch bytecode.Op(ins) {
+		case bytecode.FORLOOP, bytecode.TFORLOOP:
+			return true
+		case bytecode.JMP:
+			if bytecode.SBx(ins) < 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // runTailCalleeNative runs a tail callee's native code on its frame ci and

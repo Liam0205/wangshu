@@ -239,9 +239,9 @@ type State struct {
 	// mainTh is the main-thread cache (State.Call reuses it across Runs, avoiding a newThread each time).
 	mainTh *thread
 
-	// codeNotNative[pid] is set once proto pid is known to have compiled code that
-	// cannot run on a reused tail-call frame (nativeCodeForTailCallee).
-	codeNotNative []bool
+	// tailCallee[pid] is what TailCall has found out about proto pid as the callee
+	// of a compiled function's tail call (nativeCodeForTailCallee).
+	tailCallee []tailCalleeKind
 
 	// pinnedRefs is the table of GCRef handles held by public-facing Values
 	// (R8-class resident root: after the facade GetGlobal hands out a
@@ -1850,6 +1850,19 @@ func (th *thread) reMirrorTop() {
 		th.writeCISeg(th.ciDepth-1, &th.cur)
 	}
 }
+
+// tailCalleeKind is who runs a proto that a compiled function tail calls.
+type tailCalleeKind uint8
+
+const (
+	// tailCalleeUnknown: not decided. The proto has not been a tail callee
+	// while it had compiled code.
+	tailCalleeUnknown tailCalleeKind = iota
+	// tailCalleeInterpreted: the interpreter runs it.
+	tailCalleeInterpreted
+	// tailCalleeNative: its native code runs it.
+	tailCalleeNative
+)
 
 // growCISeg reallocates a larger segment when the ci segment lacks capacity for
 // need frames (mimicking growStack, PW10 R2b-2).
