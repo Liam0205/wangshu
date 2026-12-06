@@ -304,7 +304,7 @@ func isDead(c *Collector, h uint64) bool { return colorOf(h) == c.deadWhite() } 
 ```
 
 > **fixed 位**([01](./01-value-object-model.md) §4 bit10):标 `fixed` 的对象**永不回收**,sweep 把它留在链上,颜色照常换成当前白色。
-> 用于被 Proto 常量永久引用的字符串(可选优化:与其每轮当根扫,不如 intern 时标 fixed,sweep 直接跳过)。
+> 用于被 Proto 常量永久引用的字符串(可选优化:与其每轮当根扫,不如 intern 时标 fixed,sweep 不释放它)。
 > P1 是否启用 fixed 见 §5.1 决策。
 
 ---
@@ -333,10 +333,12 @@ GC 根 = **不经其它对象就能被程序直接触达的 arena 对象**。漏
 > 不是根，`callOnStack` 返回的切片只在下次进入 VM 或宿主触发收集(`Collect()`,或越过阈值的 `MaybeCollectNow()`)之前有效，出错返回前要先关闭 upvalue
 > ([05](./05-interpreter-loop.md) §9.3)。协程的 R4 见 [08](./08-coroutines.md) §6.1。
 >
-> R2 在实现里没有对应的表。官方靠注册表保着的东西里，脚本看得出差别的是库表（`luaL_register` 把每张库表存进注册表的 `_LOADED`，全局表不再引用它时它还在）：
+> R2 在实现里没有对应的表。官方靠注册表保着的东西里，库表是登记成根的一种（`luaL_register` 把每张库表存进注册表的 `_LOADED`，全局表不再引用它时它还在）：
 > 标准库的每张库表登记在 `State.libTables` 里（`KeepLibTable`），由 `visitExtraRefs` 当根扫，所以把全局表设成弱值表、或者把 `math` 这样的全局名字赋成 nil 之后，库表都不会被回收。
-> 宿主用 `RegisterModule` 注册的模块表不在其列：它只有全局表这一份引用，全局表是弱值表时，下一轮回收之后这个名字是 nil
-> （官方的宿主用 `luaL_register` 注册的模块表存在 `_LOADED` 里，回收之后还在）。
+> 宿主用 `RegisterModule` 注册的模块表不在其列：宿主没有在注册之后调用 `MarkGlobalsBaseline` 时，它只有全局表这一份引用，全局表是弱值表时，下一轮回收之后这个名字是 nil
+> （官方的宿主用 `luaL_register` 注册的模块表存在 `_LOADED` 里，回收之后还在）；注册之后取过基线的，基线记下的值是回收的根，模块表和 `Register` 注册的函数都还在。
+> `Program.Call` 挂在全局名 `arena` 下的表同样只有全局名这一份引用（[#428](https://github.com/Liam0205/wangshu/issues/428)）。
+> 官方的注册表里还有文件句柄的元表，望舒的这张元表只经句柄可达，脚本把三个句柄都从 `io` 表里拿掉之后看得出差别（[#426](https://github.com/Liam0205/wangshu/issues/426)）。
 
 **为什么 R5「值栈/CallInfo 本身在 arena 且被 GC 直接当根扫描」而 R7 shadow stack 另设——澄清(任务点名):**
 
