@@ -1222,12 +1222,13 @@ const protoCacheMinCap = 16
 
 // extendProtoCache writes the field cache words of the protos LoadProgram just
 // added (PW10 zero-cross infra-b). The words of the earlier protos stay where
-// they are while the segment has room. When it has none, a segment of twice the
-// room takes its place, every word is written again and the protoCacheBaseRef
-// mirror word follows. Doubling keeps the arena a State uses for these segments
-// proportional to the number of protos: a segment sized to the exact count is
-// replaced on every LoadProgram by one that is a word longer, which no freed
-// segment can hold, and loading n chunks takes about 4*n*n bytes (issue #420).
+// they are while the segment has room. When it has none, a segment with the room
+// doubled until the protos fit takes its place, every word is written again and
+// the protoCacheBaseRef mirror word follows. Doubling keeps the arena a State
+// uses for these segments proportional to the number of protos: a segment sized
+// to the exact count is replaced on every LoadProgram by one that is a word
+// longer, which no freed segment can hold, and loading n chunks takes about
+// 4*n*n bytes (issue #420).
 //
 // Word layout (one u64 word per proto):
 //
