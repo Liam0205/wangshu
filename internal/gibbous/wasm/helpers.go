@@ -30,14 +30,15 @@ import (
 // Method semantics directly reuse the existing interpreter-side implementation (the
 // corresponding execute.go lines), guaranteeing byte-equal behavior.
 //
-// A helper that can run a metamethod (Arith, Unm, Concat, GetTable, SetTable,
-// DoGetGlobal, DoSetGlobal, Self) or that collects, and so can run a finalizer (Safepoint,
-// NewTable, SetList, Closure, and Concat, SetTable, DoSetGlobal again), has a third status
-// besides 0=OK and 1=ERR: 2 = OK, and the value stack moved while it ran. The new byte
-// address of the frame's registers is then in the transfer word (CITransferAddr) and the
-// compiled frame takes it from there (emitHelperStatus). Compare and Eq say the same with
-// bit2 of their packed result. TForLoop returns the address when the loop goes on and
-// leaves it in the transfer word when the loop ends.
+// The value stack can move while a helper runs a metamethod (Arith, Unm, Concat, Compare, Eq,
+// GetTable, SetTable, DoGetGlobal, DoSetGlobal, Self) or collects, and so can run a finalizer
+// (Safepoint, NewTable, SetList, Closure, and Concat, SetTable, DoSetGlobal again). The
+// methods themselves answer with a status, 0=OK and 1=ERR (Compare and Eq with a packed
+// result); what the compiled frame gets from the import is the byte address of its registers
+// as they are when the helper returns (RegBase), or -1 for an error. helperSet does that
+// conversion (baseOrRaise, baseAndResult) and the frame takes the address as its $base
+// (emitBaseOrRaise, emitUnpackCompare). TForLoop returns the address when the loop goes on
+// and leaves it in the transfer word when the loop ends.
 type HostState interface {
 	// GetUpval reads the value of upvalue B of the current closure (execute.go GETUPVAL section).
 	GetUpval(base int32, b int32) uint64
@@ -48,8 +49,8 @@ type HostState interface {
 	// returns accordingly.
 	DoReturn(base int32, pc int32, a int32, b int32) int32
 	// Safepoint is the back-edge checkpoint (GC + loop step-budget accounting). Returns
-	// status (0=OK / 1=raise: budget exceeded or ctx canceled / 2=OK, value stack moved);
-	// the gibbous section returns 1 to bubble up accordingly.
+	// status (0=OK / 1=raise: budget exceeded or ctx canceled); the gibbous section
+	// returns 1 to bubble up accordingly.
 	Safepoint(base int32, pc int32) int32
 	// LoopBudgetAddr returns the linear-memory byte address of the loop-budget fuel word
 	// (P3 loop step-budget fix): the back edge decrements it inline, only crossing the
@@ -62,7 +63,7 @@ type HostState interface {
 
 	// Arith handles the arithmetic-opcode slow path (ADD/SUB/MUL/DIV/MOD/POW): coercion +
 	// metamethod chain (reuses execute.go doArithSlow). op is a bytecode.OpCode value.
-	// Returns status (0=OK / 1=ERR / 2=OK, value stack moved).
+	// Returns status (0=OK / 1=ERR).
 	Arith(base, pc, op, b, c, a int32) int32
 	// Unm handles the UNM slow path (string coercion + __unm).
 	Unm(base, pc, b, a int32) int32
@@ -74,11 +75,10 @@ type HostState interface {
 	// --- PW4 control-flow slow-path helpers ---
 
 	// Compare handles the LT/LE slow path (string comparison / __lt/__le metamethods). op is
-	// a bytecode.OpCode. Returns packed: bit0=comparison result (0/1), bit1=error flag,
-	// bit2=value stack moved.
+	// a bytecode.OpCode. Returns packed: bit0=comparison result (0/1), bit1=error flag.
 	Compare(base, pc, op, b, c int32) int32
 	// Eq handles the __eq metamethod path of EQ (when raw values are unequal; reuses rawEqual + __eq).
-	// Returns packed: bit0=result, bit1=error, bit2=value stack moved.
+	// Returns packed: bit0=result, bit1=error.
 	Eq(base, pc, b, c int32) int32
 	// ForPrep handles FORPREP: three-slot validation + coercion + pre-decrement (reuses
 	// execute.go FORPREP section, byte-equal error messages). Returns status (0=OK / 1=ERR).
@@ -87,7 +87,7 @@ type HostState interface {
 	// --- PW5 table IC slow-path helpers (the fast path inlines the hash probe, falling back to Go on miss/complex shapes) ---
 
 	// GetTable handles the GETTABLE A B C slow path (full icGetTable lookup + __index).
-	// Returns status (0=OK / 1=ERR / 2=OK, value stack moved).
+	// Returns status (0=OK / 1=ERR).
 	GetTable(base, pc, a, b, c int32) int32
 	// SetTable handles the SETTABLE A B C slow path (full icSetTable write + __newindex + safepoint).
 	SetTable(base, pc, a, b, c int32) int32
@@ -121,7 +121,7 @@ type HostState interface {
 
 	// Closure handles CLOSURE A Bx (makeClosure + setReg + safepoint, allocation inside the helper).
 	// The trailing pseudo-instructions are consumed by makeClosure reading ci.pc (the emit side already skipped their translation).
-	// Returns status (0=OK / 1=ERR / 2=OK, value stack moved).
+	// Returns status (0=OK / 1=ERR).
 	Closure(base, pc, a, bx int32) int32
 	// Close handles CLOSE A (closes the open upvalues ≥ base+A, a pure state operation). Returns status (always 0).
 	Close(base, pc, a int32) int32
@@ -147,11 +147,15 @@ type HostState interface {
 	// P3 PW10 R3). Go hands a compiled frame a register base through this word. DoCall writes the
 	// callee frame's base, which the caller wasm passes as the call_indirect argument. The base of the
 	// frame that goes on running is written by DoReturn and TailCall, or in Wasm by the callee's
-	// return fast path (the caller reads it after call_indirect returns), by a helper that reports
-	// a moved value stack (status 2, or bit2 of Compare and Eq; read by emitHelperStatus and
-	// emitUnpackCompare) and by TForLoop when the loop ends (read by the exit branch of TFORLOOP).
+	// return fast path (the caller reads it after call_indirect returns), and by TForLoop when the
+	// loop ends (read by the exit branch of TFORLOOP).
 	// The address is constant over the State's lifetime.
 	CITransferAddr() uint32
+
+	// RegBase returns the byte address of the registers of the frame on top. helperSet calls it
+	// after a helper that can move the value stack has returned without an error; the frame on
+	// top is then the compiled frame that called the helper.
+	RegBase() uint32
 
 	// CIDepthAddr returns the linear-memory byte address of the ci-depth cursor word (arena GCRef,
 	// P3 PW10 zero-crossing Stage 1a). The Wasm-side frame build/teardown (Stage 2/3) increments/decrements
@@ -234,47 +238,66 @@ func (h *helperSet) goReturn(_ context.Context, stack []uint64) {
 	stack[0] = api.EncodeI32(st)
 }
 
+// baseOrRaise turns the status of a helper that can move the value stack into what the
+// compiled frame gets: the byte address of its registers as they are now, or -1 when the
+// helper raised. An address is a multiple of 8, so -1 is none.
+func (h *helperSet) baseOrRaise(status int32) uint64 {
+	if status != 0 {
+		return api.EncodeI32(-1)
+	}
+	return uint64(h.host.RegBase())
+}
+
+// baseAndResult does the same for the packed result of Compare and Eq: -1 for an error,
+// otherwise the address with the comparison's result in bit0 (an address is a multiple of 8).
+func (h *helperSet) baseAndResult(packed int32) uint64 {
+	if packed&2 != 0 {
+		return api.EncodeI32(-1)
+	}
+	return uint64(h.host.RegBase()) | uint64(packed&1)
+}
+
 // goSafepoint: (base i32, pc i32) -> (i32)  type 3 / h_safepoint.
 func (h *helperSet) goSafepoint(_ context.Context, stack []uint64) {
 	st := h.host.Safepoint(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 // goArith: (base,pc,op,b,c,a i32) -> (i32)  type 5 / h_arith.
 func (h *helperSet) goArith(_ context.Context, stack []uint64) {
 	st := h.host.Arith(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]),
 		api.DecodeI32(stack[3]), api.DecodeI32(stack[4]), api.DecodeI32(stack[5]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 // goUnm: (base,pc,b,a i32) -> (i32)  type 6 / h_unm.
 func (h *helperSet) goUnm(_ context.Context, stack []uint64) {
 	st := h.host.Unm(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 // goLen: (base,pc,b,a i32) -> (i32)  type 7 / h_len.
 func (h *helperSet) goLen(_ context.Context, stack []uint64) {
 	st := h.host.Len(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 // goConcat: (base,pc,a,b,c i32) -> (i32)  type 8 / h_concat.
 func (h *helperSet) goConcat(_ context.Context, stack []uint64) {
 	st := h.host.Concat(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 // goCompare: (base,pc,op,b,c i32) -> (i32 packed)  type 8 / h_compare.
 func (h *helperSet) goCompare(_ context.Context, stack []uint64) {
 	st := h.host.Compare(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseAndResult(st)
 }
 
 // goEq: (base,pc,b,c i32) -> (i32 packed)  type 6 / h_eq.
 func (h *helperSet) goEq(_ context.Context, stack []uint64) {
 	st := h.host.Eq(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseAndResult(st)
 }
 
 // goForPrep: (base,pc,a i32) -> (i32 status)  type 9 / h_forprep.
@@ -287,37 +310,37 @@ func (h *helperSet) goForPrep(_ context.Context, stack []uint64) {
 
 func (h *helperSet) goGetTable(_ context.Context, stack []uint64) {
 	st := h.host.GetTable(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goSetTable(_ context.Context, stack []uint64) {
 	st := h.host.SetTable(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goGetGlobal(_ context.Context, stack []uint64) {
 	st := h.host.DoGetGlobal(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goSetGlobal(_ context.Context, stack []uint64) {
 	st := h.host.DoSetGlobal(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goSelf(_ context.Context, stack []uint64) {
 	st := h.host.Self(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goNewTable(_ context.Context, stack []uint64) {
 	st := h.host.NewTable(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goSetList(_ context.Context, stack []uint64) {
 	st := h.host.SetList(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]), api.DecodeI32(stack[4]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 // goCall: (base,pc,a,b,c i32) -> (i64)  type 10 / h_call (returns a 3-state sentinel, raw i64).
@@ -333,7 +356,7 @@ func (h *helperSet) goTailCall(_ context.Context, stack []uint64) {
 
 func (h *helperSet) goClosure(_ context.Context, stack []uint64) {
 	st := h.host.Closure(api.DecodeI32(stack[0]), api.DecodeI32(stack[1]), api.DecodeI32(stack[2]), api.DecodeI32(stack[3]))
-	stack[0] = api.EncodeI32(st)
+	stack[0] = h.baseOrRaise(st)
 }
 
 func (h *helperSet) goClose(_ context.Context, stack []uint64) {

@@ -20,11 +20,11 @@ import "github.com/Liam0205/wangshu/internal/bytecode"
 // emitClosure CLOSURE A Bx —— R(A) := closure(Proto[Bx]) (02 §3.7.1).
 //
 //	(call h_closure(base,pc,a,bx))   ;; helper: makeClosure + setReg + safepoint
-//	<emitHelperStatus>
+//	<emitBaseOrRaise>
 //
 // makeClosure does not enter a Lua frame. The collection at the helper's end
-// can run a finalizer, which can move the value stack: the status says so, as
-// for the other helpers that collect.
+// can run a finalizer, which can move the value stack: the frame takes $base
+// from the helper, as for the other helpers that collect.
 func (c *Compiler) emitClosure(em *emitter, ins bytecode.Instruction, pc int32) {
 	a := int32(bytecode.A(ins))
 	bx := int32(bytecode.Bx(ins))
@@ -33,7 +33,7 @@ func (c *Compiler) emitClosure(em *emitter, ins bytecode.Instruction, pc int32) 
 	em.i32Const(a)
 	em.i32Const(bx)
 	em.call(helperClosure)
-	c.emitHelperStatus(em)
+	c.emitBaseOrRaise(em)
 }
 
 // emitClose CLOSE A —— close all open upvalues ≥ R(A) (02 §3.7.2, pure state operation).
