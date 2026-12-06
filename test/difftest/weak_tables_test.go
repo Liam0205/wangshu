@@ -171,6 +171,24 @@ local b = probe(function() local mt = {} setmetatable(_G, mt) mt.__mode = "v" en
 return a, b, a == b`,
 		"string=table table=table math=table os=table io=table coroutine=table debug=table SCRATCH=nil floor=function stdout=userdata\t" +
 			"string=table table=table math=table os=table io=table coroutine=table debug=table SCRATCH=nil floor=function stdout=userdata\ttrue"},
+	// A library table whose global name is set to nil, with a weak-value table as the only
+	// reference a script has to it: it stays, lua5.1 holds it in its registry. w.scratch is a
+	// table nothing else holds and goes, which shows that w is weak. The names are put back
+	// from w, because the harness that prints the results for lua5.1 uses the table library
+	// after the chunk returns.
+	{"library_tables_outlive_their_global_names", `
+local names = {"string", "table", "math", "os", "io", "coroutine", "debug"}
+local w = setmetatable({}, {__mode = "v"})
+w.scratch = {}
+local floor = math.floor
+for i = 1, #names do w[names[i]] = _G[names[i]] _G[names[i]] = nil end
+collectgarbage() collectgarbage()
+local out = ""
+for i = 1, #names do out = out .. names[i] .. "=" .. type(w[names[i]]) .. " " end
+out = out .. "scratch=" .. type(w.scratch) .. " floor=" .. tostring(w.math ~= nil and w.math.floor == floor)
+for i = 1, #names do _G[names[i]] = w[names[i]] end
+return out`,
+		"string=table table=table math=table os=table io=table coroutine=table debug=table scratch=nil floor=true"},
 }
 
 // runWeakCase runs src on a fresh State. stress collects at every safepoint.
