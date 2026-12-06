@@ -376,7 +376,8 @@ type State struct {
 	// out of room, so a reader goes through the base mirrored in
 	// protoCacheBaseRef. protoCacheLen is len(st.protos) after a LoadProgram that
 	// returned; one that panicked at the arena limit has appended its protos
-	// without writing their words, and the next LoadProgram writes them.
+	// without writing their words, and the next LoadProgram that returns writes
+	// them.
 	protoCacheRef     arena.GCRef
 	protoCacheBaseRef arena.GCRef
 	protoCacheLen     uint32
@@ -1236,9 +1237,9 @@ const protoCacheMinCap = 16
 //	[25]    NeedsArg
 //	[63:26] reserved
 //
-// The segment may move while compiled code is on the stack (loadstring called
-// from a compiled function gets here): a reader has to take the base from the
-// mirror word at every use.
+// The segment may move while compiled code is on the stack (a metamethod or a
+// method that a compiled function calls can call loadstring): a reader has to
+// take the base from the mirror word at every use.
 func (st *State) extendProtoCache() {
 	a := st.arena
 	n := uint32(len(st.protos))
