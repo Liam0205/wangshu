@@ -2720,6 +2720,7 @@ PUC 5.1 尾调用复用 caller 帧(`doTailCall`:搬 callee+args 到 funcIdx、po
 - **fast body**(`emitSelfTailCallLoop` / `emitSelfTailCallLoopArm64`,挂在 HelperTailCall exit-reason 之前):身份 guard → 参数搬移 `R(k) = R(A+1+k)`(升序,镜像 doTailCall)→ nil-fill `[nargs, MaxStack)` → `SelfTailCallHitCount` 白盒探针 → loopFuel dec+jnz → jmp BB 0(entry)。guard miss 直落原 HelperTailCall,行为不变。
 - **身份 guard 全 64 位比较**(`R(A) == TagFunction<<48 | jitCtx.currentClosureRef`):payload-only 比较是 §23(#107)的别名家族——普通 double 的低 48 位可与任意 GCRef 碰撞,`return x(...)`(x 是数字)必须 miss 到慢路径报 "attempt to call a number value",不能进循环。
 - **编译期三门**:非 vararg;定参数 `nargs <= NumParams`(不足由 nil-fill 补齐,与 enterLuaFrame 同一语义;超额需要解释器的丢弃语义 → 不发射 fast body);**proto 无 CLOSURE op**——`doTailCall` 在帧复用前跑 `closeUpvals`,创建闭包捕获本帧局部的 body 每次尾调用都要关闭当轮捕获,段内循环跳过它会让所有迭代共享一个 open upvalue。证明链:无 CLOSURE ⟹ 不可能存在捕获本帧局部的 upvalue ⟹ closeUpvals 恒 no-op ⟹ 跳过 sound。
+- **2026-11-29 起循环体多一步**:「位级等价」对寄存器成立,对帧本身不成立——官方每次尾调用给这一帧的尾调用层数加一并置尾调用标记,`debug.getinfo` 的层数和 `error(msg, level)` 的位置看得到(#427)。现在循环体在跳回入口之前给当前帧的层数加一(到 31 为止)并置标记,见 §31.5。
 - **nil-fill 是正确性义务**:enterLuaFrame 每次清 `[numFixed, MaxStack)`,段内循环不清则上一迭代的局部泄漏进下一迭代;同一段代码顺便覆盖参数不足补 nil。
 - **新 back edge 挂 §23 的 loopFuel 守卫**(issue #102 验收条款):`function f() return f() end` 是 O(1) 深度的密封循环,没有栈溢出兜底,预算下实测 55ms 报错。TAILCALL proto 不在 seg2segOpsEligible,segCallDepth 恒 0,故燃料耗尽 tail 不需要 deopt guard。
 
@@ -3118,6 +3119,8 @@ return r
 第一段修改后高 3.7%、空指令一列高 3.9%，两列重叠，与修改前都分开：代价跟着那 12 字节走。第二段修改后高 0.7%，空指令一列高 1.4%，三列互相分开。
 第三段修改后高 0.3%（范围分开），空指令一列与修改前重叠：这 0.3% 是检查本身的。所以这 12 字节的代价不只落在递归脚本上，循环里每圈调一次 `math.sin` 的内核同样量得到。幅度随被调的宿主函数变：独立审查在同一个内核上换函数再量（4 到 6 个排列），
 `math.sin(i)` 高 2.8%、`math.cos(i)` 高 2.1%（这两段范围分开），`math.fmod(i, 7)` 高 0.5% 到 0.8%（两次的范围都重叠）；空指令一列在这三段上与修改后重叠或者更高。
+第三段的 0.3% 只是那一个内核的数。后一轮独立审查另写了两段（4 个排列，每个版本 7 个数）：循环体更短、每圈两次段间直接调用（两个参数的 Lua 函数）的一段修改后高 1.7%，空指令一列高 0.1%；
+三个参数的另一种二叉递归（两次自调用的结果存进局部变量再相加）修改后高 1.3%，空指令一列高 0.2%。两段都是修改后与修改前、与空指令一列的范围分开，也就是这两段上的代价几乎全是检查那两条指令本身的。
 
 ### 31.2 #372：闭包被回收时，调用点忘掉它
 
@@ -3271,7 +3274,7 @@ bridge 新增按原型编号查编译产物的 `GibbousCodeOfID`（编译产物�
 | `return o:m(1, 2, 3, 4, 5, 6)`，`m` 的循环转 1 圈，调 50 万次 | 97.69 / 98.47 / 101.28 | 102.41 / 102.67 / 106.42（1.043，6 个，分开） | 99.56 / 101.39 / 103.48（1.030，5 个，重叠） | 91.76 / 91.88 / 91.96 |
 | 同上，循环转 3 圈 | 100.39 / 100.97 / 103.82 | 103.19 / 105.03 / 108.44（1.040，6 个，重叠） | 101.40 / 103.34 / 106.24（1.023，5 个，重叠） | 98.08 / 98.22 / 98.36 |
 
-- 前五段在「不看循环」时比 master 慢 3.5% 到 30%，其中四段范围分开；现在与 master 的范围都重叠，第三段比 master 低 4.3%（范围分开）。
+- 前五段在「不看循环」时比 master 慢 3.5% 到 30%，其中四段范围分开；现在第一、二、四、五段与 master 的范围重叠，第三段比 master 低 4.3%（范围分开）。
   第三段在 master 上这次调用被当成普通调用，方法经 `CallBaseline` 进入原生代码；现在它是尾调用，方法由解释器执行。
 - 后两段的被调函数有循环，两个版本都执行它的原生代码，做的事相同；现在比 master 高 3.0% 和 2.3%（范围重叠），与上一张表第二行是同一种情况（尾调用本身比普通调用多做的事）。
 - 第一、三、四、五段在 master 和现在两个版本上比解释器慢 21% 到 50%（「不看循环」一列是 31% 到 96%），与 #425 登记的是同一类现象（很短的函数升层之后每次调用都经宿主），master 上就是这样。
