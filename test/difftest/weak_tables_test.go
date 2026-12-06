@@ -7,7 +7,7 @@ import (
 	"github.com/Liam0205/wangshu"
 )
 
-// weakTableCases pin two things about weak tables, each with the output lua5.1 gives.
+// weakTableCases pin four things about weak tables, each with the output lua5.1 gives.
 //
 // A weak table never loses a string (#348): lua5.1's iscleared marks a string it finds on the
 // weak side and keeps the entry. The strings are built at run time, because a literal is a
@@ -17,6 +17,9 @@ import (
 // field as it is when the collection runs decides, for every table that uses the metatable.
 //
 // A weak-key table marks its values unconditionally, as lua5.1's traversetable does.
+//
+// The library tables stay when a weak table is the only thing a script still refers to them
+// through, the global table included: lua5.1 holds them in its registry (the last two cases).
 //
 // The results do not depend on when collections run: an object that has to be alive at some
 // point is held by a local until then.
