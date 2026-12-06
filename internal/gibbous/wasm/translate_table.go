@@ -73,11 +73,10 @@ func (c *Compiler) emitGenCheck(em *emitter, taddrConst int32, snapGen uint32) {
 }
 
 // emitHelperEpilogue5 emits the table IC slow-path helper call and consumes its
-// status (emitHelperStatus: an error bubbles up, a moved value stack refreshes
-// $base):
+// result (emitBaseOrRaise: an error bubbles up, otherwise the result is $base):
 //
 //	(call helper(base, pc, a, b, c))
-//	<emitHelperStatus>
+//	<emitBaseOrRaise>
 func (c *Compiler) emitHelperEpilogue5(em *emitter, helper uint32, pc, a, b, cc int32) {
 	em.localGet(localBase)
 	em.i32Const(pc)
@@ -85,7 +84,7 @@ func (c *Compiler) emitHelperEpilogue5(em *emitter, helper uint32, pc, a, b, cc 
 	em.i32Const(b)
 	em.i32Const(cc)
 	em.call(helper)
-	c.emitHelperStatus(em)
+	c.emitBaseOrRaise(em)
 }
 
 // emitHelperEpilogue4 is the same but with 4 args (getglobal/setglobal:
@@ -96,7 +95,7 @@ func (c *Compiler) emitHelperEpilogue4(em *emitter, helper uint32, pc, a, bx int
 	em.i32Const(a)
 	em.i32Const(bx)
 	em.call(helper)
-	c.emitHelperStatus(em)
+	c.emitBaseOrRaise(em)
 }
 
 // emitGetGlobal GETGLOBAL A Bx —— R(A) := Gtable[K(Bx)] (02 §3.4.4).
@@ -540,8 +539,8 @@ func (c *Compiler) emitSelf(em *emitter, proto *bytecode.Proto, ins bytecode.Ins
 // gibbous code itself never allocates (00-overview §8); allocation + GC +
 // bulk write + possible rehash all complete synchronously inside the imported
 // helper, and GC is done by the time the helper returns. What the Wasm side
-// sees of it is the status: 2 when a finalizer the collection ran moved the
-// value stack (emitHelperStatus). Inline translation is complex and low-yield
+// sees of it is $base: a finalizer the collection ran can move the value stack
+// (emitBaseOrRaise). Inline translation is complex and low-yield
 // (table construction is not the body of a hot loop) → the helper is simplest
 // (02 §3.4.6/§3.4.7).
 

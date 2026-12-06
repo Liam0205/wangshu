@@ -205,27 +205,23 @@ func (c *Compiler) emitEqSlow(em *emitter, b, cc int, pc int32) {
 	em.end()
 }
 
-// emitUnpackCompare unpacks the packed return of h_compare/h_eq (i32 on top of
-// stack): bit1=error → return 1; bit2=the value stack moved while the
-// metamethod ran → take $base anew from the transfer word (issue #394, as
-// emitHelperStatus does for status 2); bit0 → localI32. The two rare bits share
-// one branch.
+// emitUnpackCompare unpacks what h_compare/h_eq left on the Wasm stack: -1 for
+// an error → return 1; otherwise the byte address of the frame's registers as
+// they are now, with the comparison's result in bit0 (an address is a multiple
+// of 8, so neither form is -1). The address becomes $base, as in
+// emitBaseOrRaise (issue #394); bit0 → localI32.
 func (c *Compiler) emitUnpackCompare(em *emitter) {
 	em.localTee(localI32)
-	em.i32Const(6)
-	em.i32And()
-	em.ifVoid()
-	em.localGet(localI32)
-	em.i32Const(2)
-	em.i32And()
+	em.i32Const(-1)
+	em.i32Eq()
 	em.ifVoid()
 	em.i32Const(1)
 	em.ret()
 	em.end()
-	em.i32Const(0)
-	em.i32Load(c.host.CITransferAddr())
+	em.localGet(localI32)
+	em.i32Const(-8)
+	em.i32And()
 	em.localSet(localBase)
-	em.end()
 	em.localGet(localI32)
 	em.i32Const(1)
 	em.i32And()
@@ -434,7 +430,7 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 //	(if (i32.or (i32.le_s loopBudget 0) (i32.load gcPending))
 //	  (then
 //	    (call h_safepoint base pc)
-//	    <emitHelperStatus>))                            ;; budget exceeded → bubble
+//	    <emitBaseOrRaise>))                             ;; budget exceeded → bubble
 //
 // In a hot loop, loopBudget counts down from a refill amount (about 1 billion
 // when no budget is set) and almost never reaches zero ⟹ each iteration pays
@@ -442,8 +438,8 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 // cross-layer calls (mirroring the P4 loopFuel dec+jz). Only when budget/ctx is
 // armed (fuzz/script quota) does it periodically (every quantum) make a
 // cross-layer h_safepoint accounting call; or when GC is due (gcPending set) it
-// crosses over to collect GC. Safepoint returns status, 1 = raise (budget
-// exceeded / ctx cancelled), the segment returns 1 to bubble, byte-for-byte
+// crosses over to collect GC. When Safepoint raises (budget exceeded / ctx
+// cancelled), the segment returns 1 to bubble, byte-for-byte
 // consistent with the interpreter preempt raising "instruction budget exceeded"
 // at the back edge.
 //
@@ -470,11 +466,11 @@ func (c *Compiler) emitBackEdgeSafepoint(em *emitter, pc int32) {
 	em.i32Load(c.host.GCPendingAddr())
 	em.raw(0x72) // i32.or
 	em.ifVoid()
-	// status = h_safepoint(base, pc); 1 → return 1 (bubble), 2 → refresh $base
-	// (a finalizer's frames moved the value stack).
+	// h_safepoint(base, pc): an error → return 1 (bubble); otherwise $base anew
+	// (a finalizer's frames can move the value stack).
 	em.localGet(localBase)
 	em.i32Const(pc)
 	em.call(helperSafepoint)
-	c.emitHelperStatus(em)
+	c.emitBaseOrRaise(em)
 	em.end()
 }
