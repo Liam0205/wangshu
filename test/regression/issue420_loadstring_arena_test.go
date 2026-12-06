@@ -70,7 +70,10 @@ func TestIssue420_StateAfterTheArenaLimitIsReachedByLoading(t *testing.T) {
 		}
 		return p
 	}
-	for _, limit := range []uint32{192 << 10, 384 << 10, 768 << 10} {
+	// Whether a segment freed twice does harm here depends on the limit: the
+	// string made anew has to be given that segment. Under each of these three
+	// limits it is, on all three builds.
+	for _, limit := range []uint32{256 << 10, 384 << 10, 448 << 10} {
 		st := wangshu.NewState(wangshu.Options{MaxArenaBytes: limit})
 		makeA := compile(`A = string.rep("a", 60000) return #A`)
 		readA := compile(`return A and #A, A and A:sub(1, 4), A and A:sub(-4)`)
@@ -89,7 +92,9 @@ func TestIssue420_StateAfterTheArenaLimitIsReachedByLoading(t *testing.T) {
 		step := func(name string, p *wangshu.Program) string {
 			res, err := p.Run(st)
 			if err != nil {
-				if !strings.Contains(err.Error(), "arena") {
+				// The two errors of an arena at its limit. Any other error of
+				// the arena means its memory is damaged.
+				if msg := err.Error(); !strings.Contains(msg, "arena: cannot grow") && !strings.Contains(msg, "exceeds max capacity") {
 					t.Fatalf("limit %d: %s: %v", limit, name, err)
 				}
 				return ""
