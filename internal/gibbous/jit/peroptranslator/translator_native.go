@@ -1025,8 +1025,8 @@ func emitTerminator(buf *codeBuf, c *cfg, bb *basicBlock, bbID int, ins bytecode
 		}
 		emitTESTSET(buf, a, b, cc, bb.succs[0], bb.succs[1])
 	case bytecode.LOADBOOL:
-		// LOADBOOL emits the value; the CFG makes it a terminator when C
-		// determines the successor edge.
+		// LOADBOOL emits the value; the CFG ends the block at every LOADBOOL
+		// and gives it the one successor its C and B determine.
 		emitLOADBOOL_valueOnly(buf, a, b)
 		if len(bb.succs) != 1 {
 			return fmt.Errorf("LOADBOOL terminator with %d succs at pc %d", len(bb.succs), pc)
