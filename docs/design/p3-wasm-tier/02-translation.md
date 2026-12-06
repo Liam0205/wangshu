@@ -334,7 +334,7 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
   但 Wasm 从导入函数拿到的不是这个状态，而是这一帧寄存器现在的字节地址，出错时是 -1。`$base` 是线性内存里的字节地址，助手执行期间值栈可能搬到新的栈段，旧的 `$base` 指向的是旧的栈段；
   所以 Wasm 一侧每次都把返回值存进 `$base`，是 -1 就返回 1（`emitBaseOrRaise`）。换算在 wasm 包的回调包装层里做（`helperSet.baseOrRaise`，成功时调用 `HostState.RegBase`）。
   `$h_compare` 和 `$h_eq` 的返回值同样是地址，比较的结果放在 bit0（地址是 8 的倍数），出错时是 -1（`baseAndResult`、`emitUnpackCompare`）。会回收的三个助手（NEWTABLE、SETLIST、CLOSURE）也返回地址：回收执行的终结器同样能让值栈搬位置。
-  每个调用点因此只有「出错就返回」一个分支；值栈搬没搬位置不用另外判断，升层时每个调用点也不多出基本块（§19.4 的编译耗时）。
+  每个调用点因此只有「出错就返回」一个分支；值栈搬没搬位置不用另外判断，升层时每个调用点也不多出基本块（编译耗时见 [implementation-progress §19.4](./implementation-progress.md)）。
   CALL 的助手自己执行完被调函数时（宿主函数、没有升层或者没有槽位的函数、带 `__call` 的值）把新的基址放在返回值里，TFORLOOP 的助手在继续循环时也是；
   CALL 的助手让调用方经 `call_indirect` 进入被调函数时返回的是槽位，调用方的基址由被调函数返回时写进中转字，调用方在 `call_indirect` 返回之后从那里读。
   TFORLOOP 结束循环的返回值放不下地址，助手把基址写进中转字，退出分支从那里读。来历见 [implementation-progress §19.2、§19.3](./implementation-progress.md)。
@@ -780,7 +780,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 ```
 
 - NEWTABLE 带「预分配」语义但不带 IC——它创建新表无 IC 价值。
-- 关键设计:**gibbous 代码自身从不分配**(承 [00-overview](./00-overview.md) §8 + [05-safepoint-gc](./05-safepoint-gc.md) §3)。所有分配(NEWTABLE/CONCAT/CLOSURE/rehash)经 imported 助手回 Go,分配与 GC 都在助手内同步完成(助手末尾的 `safepoint` 按阈值 collect,同 P1 分配 opcode 结束时的检查点,[../p1-interpreter/06](../p1-interpreter/06-memory-gc.md) §7.1),助手返回时 GC 已完成,Wasm 侧不参与找根(memory-resident 寄存器使根天然可见);回收执行的终结器让值栈搬了位置时,助手返回 status 2(§3.2.1)。
+- 关键设计:**gibbous 代码自身从不分配**(承 [00-overview](./00-overview.md) §8 + [05-safepoint-gc](./05-safepoint-gc.md) §3)。所有分配(NEWTABLE/CONCAT/CLOSURE/rehash)经 imported 助手回 Go,分配与 GC 都在助手内同步完成(助手末尾的 `safepoint` 按阈值 collect,同 P1 分配 opcode 结束时的检查点,[../p1-interpreter/06](../p1-interpreter/06-memory-gc.md) §7.1),助手返回时 GC 已完成,Wasm 侧不参与找根(memory-resident 寄存器使根天然可见);回收执行的终结器能让值栈搬位置,所以这几个助手与能调用元方法的助手一样,把这一帧寄存器现在的字节地址交给 Wasm(§3.2.1 的「助手交给 Wasm 的返回值」)。
 - `$h_newtable` 助手:`func(base int32, b int32, c int32) uint64`,内部 `asz := Fb2Int(b); hsz := Fb2Int(c); t := st.allocTable(asz, roundUpPow2(hsz)); return MakeGC(TagTable, t)`——复用 execute.go 121-127 行。
 - 与解释器同构(execute.go 121-127 行):助手内完全复用,同构天然。
 
