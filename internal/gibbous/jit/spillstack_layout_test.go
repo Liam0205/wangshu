@@ -58,3 +58,32 @@ func TestAllocSpillStack(t *testing.T) {
 		t.Errorf("usable spill size %d outside [%d-16, %d]", size, SpillStackSize, SpillStackSize)
 	}
 }
+
+// TestNewJITContext_FrameTailAddrsPointInsideTheContext: until a host sets
+// them, the two addresses the self-tail-call loop writes through are those of
+// two bytes of the context itself, so a segment run for a host that keeps no
+// such bytes has somewhere to write. SetFrameTailAddrs replaces both.
+func TestNewJITContext_FrameTailAddrsPointInsideTheContext(t *testing.T) {
+	c := NewJITContext()
+	lo := uintptr(unsafe.Pointer(c))
+	hi := lo + unsafe.Sizeof(*c)
+	for name, addr := range map[string]uintptr{"frameTailDepthAddr": c.frameTailDepthAddr, "frameTailcallAddr": c.frameTailcallAddr} {
+		if addr < lo || addr >= hi {
+			t.Errorf("%s = %#x is outside the context [%#x, %#x)", name, addr, lo, hi)
+		}
+	}
+	if c.frameTailDepthAddr == c.frameTailcallAddr {
+		t.Errorf("the count and the flag share the byte at %#x", c.frameTailDepthAddr)
+	}
+	var depth, flag uint8
+	c.SetFrameTailAddrs(uintptr(unsafe.Pointer(&depth)), uintptr(unsafe.Pointer(&flag)))
+	if c.frameTailDepthAddr != uintptr(unsafe.Pointer(&depth)) || c.frameTailcallAddr != uintptr(unsafe.Pointer(&flag)) {
+		t.Errorf("SetFrameTailAddrs did not store the two addresses in that order")
+	}
+	if got := unsafe.Offsetof(c.frameTailDepthAddr); got != JITContextFrameTailDepthAddrOffset {
+		t.Errorf("JITContextFrameTailDepthAddrOffset = %d, the field is at %d", JITContextFrameTailDepthAddrOffset, got)
+	}
+	if got := unsafe.Offsetof(c.frameTailcallAddr); got != JITContextFrameTailcallAddrOffset {
+		t.Errorf("JITContextFrameTailcallAddrOffset = %d, the field is at %d", JITContextFrameTailcallAddrOffset, got)
+	}
+}

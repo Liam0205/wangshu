@@ -958,6 +958,32 @@ func EmitLdrbWtFromXnDisp(buf []byte, rt, rn uint8, byteOff uint16) []byte {
 // EncodedLdrbWtFromXnDispLen = 4.
 const EncodedLdrbWtFromXnDispLen = 4
 
+// EmitStrbWtToXnDisp emits arm64 "strb Wt, [Xn, #pimm12]" (store of the low
+// byte of Wt with unsigned 12-bit byte offset).
+//
+// Encoding: 0011_1001_00_iiiiiiiiiiii_nnnnn_ttttt = 0x39000000 base
+//   - size=00 (byte), V=0, opc=00 (STRB unsigned offset)
+//   - imm12 is a **byte offset** (no scale), range [0, 4095]
+//
+// Use case: the self-tail-call loop of the native translator counts its tail
+// call in two bytes the host keeps for the running frame.
+func EmitStrbWtToXnDisp(buf []byte, rt, rn uint8, byteOff uint16) []byte {
+	if rt > 30 {
+		rt = 0
+	}
+	if rn > 30 {
+		rn = 0
+	}
+	if byteOff > 4095 {
+		byteOff = 0
+	}
+	insn := uint32(0x39000000) | (uint32(byteOff)&0xFFF)<<10 | (uint32(rn)&0x1F)<<5 | uint32(rt)&0x1F
+	return appendArm64Insn(buf, insn)
+}
+
+// EncodedStrbWtToXnDispLen = 4.
+const EncodedStrbWtToXnDispLen = 4
+
 // EmitCbnzW emits arm64 "cbnz Wt, label" (compare-and-branch-if-nonzero,
 // 32-bit register). imm19 is a word offset (target address = PC + imm19 * 4),
 // range [-2^20, 2^20-1].
