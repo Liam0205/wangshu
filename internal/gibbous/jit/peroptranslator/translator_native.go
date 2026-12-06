@@ -487,11 +487,11 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 			pc = nextRealPC(proto, pc)
 		}
 	}
-	// Count reachable RETURNs: single-return Protos use the fast
+	// Count RETURNs: single-return Protos use the fast
 	// `xor eax, eax; ret` exit + Go-side DoReturn(retA/retB/retPC);
 	// multi-return Protos lower each RETURN to a HelperReturn
 	// exit-reason (TranslateProtoNative sets codeBufProto.MultiReturn).
-	// Zero reachable RETURNs would leave Run without a teardown path.
+	// A Proto without a RETURN or a TAILCALL is not compiled.
 	//
 	// CALL density gate: every CALL lowers to an exit-reason round trip
 	// (mmap RET -> Go dispatch -> host.CallBaseline -> mmap reentry),
@@ -517,9 +517,11 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 	callCount := 0
 	totalOps := 0
 	tailCallCount := 0
-	// The size of the function is counted over the blocks its plain edges
-	// reach (reachableBlocksByPlainEdges); its calls and its exits are those
-	// that can run.
+	// The size of the function and its exits are counted over the blocks
+	// its plain edges reach (reachableBlocksByPlainEdges), which is what
+	// was reachable before a LOADBOOL's edge went past its test: a function
+	// whose bytecode has such a test is sized, and found to have an exit,
+	// as it was then. Its calls are those that can run.
 	sized := c.reachableBlocksByPlainEdges()
 	for id, bb := range c.blocks {
 		if !sized[id] {
@@ -527,16 +529,13 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 		}
 		for pc := bb.startPC; pc < bb.endPC; pc = nextRealPC(proto, pc) {
 			totalOps++
-			if !reach[id] {
-				continue
-			}
 			switch bytecode.Op(proto.Code[pc]) {
 			case bytecode.RETURN:
 				returnCount++
 			case bytecode.TAILCALL:
 				tailCallCount++
 			case bytecode.CALL:
-				if !intrinsicCallPC[pc] {
+				if reach[id] && !intrinsicCallPC[pc] {
 					callCount++
 				}
 			}
@@ -545,6 +544,9 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 	// TAILCALL is also a run-terminating teardown (HelperTailCall — Run
 	// finishes Go-side on all three arms), so a proto whose only exits
 	// are tail calls (its trailing RETURNs are CFG-unreachable) is fine.
+	// An exit that is counted here and cannot run (it is on the side a
+	// literal's test never takes) is not emitted: such a function leaves
+	// its segment by an error only, and Run needs no teardown for it.
 	if returnCount == 0 && tailCallCount == 0 {
 		return false
 	}

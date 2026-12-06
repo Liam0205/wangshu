@@ -234,7 +234,8 @@ func loadBoolContinuation(code []bytecode.Instruction, pc int32) (next int32, se
 // that both LOADBOOLs pass, and the function is as much work as it would be
 // with the TEST in a reachable block. The side a literal's test never takes
 // counts as well, also where the literal is the condition itself
-// (`if false then ... end`).
+// (`if false then ... end`). AnalyzeNative looks for the function's RETURN or
+// TAILCALL over the same blocks.
 func (c *cfg) reachableBlocksByPlainEdges() map[int]bool {
 	code := c.proto.Code
 	seen := map[int]bool{c.entry: true}

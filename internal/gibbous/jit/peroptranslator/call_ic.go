@@ -373,7 +373,7 @@ func ProtoSeg2SegRetCount(proto *bytecode.Proto) int32 {
 		}
 	}
 	if ret == -2 {
-		return -1 // no reachable RETURN (malformed): refuse
+		return -1 // no reachable RETURN (the function leaves by an error only): refuse
 	}
 	return ret
 }
