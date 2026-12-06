@@ -91,7 +91,7 @@ P3 wasm `internal/gibbous/wasm/translate.go` 已经实现了「逐 op 翻译」�
 
 | 翻译器组件 | P3 wasm 实现 | P4 PJ10 设计 |
 |---|---|---|
-| **CFG 构造** | `cfg.go::buildCFG` — 扫一遍 leader,切 BB,linkSuccs | **完全复用方法论**;P4 单独实现,BB 划分规则与 P3 相同(JMP/FORLOOP/FORPREP/RETURN/EQ/LT/LE/TEST/TESTSET/TFORLOOP/LOADBOOL 切 BB),不同的都在 LOADBOOL 上:P3 只让 C 不为 0 的 LOADBOOL 切 BB,P4 对每条 LOADBOOL 都切([#383](https://github.com/Liam0205/wangshu/issues/383));LOADBOOL 后面紧跟对同一个寄存器的 TEST / TESTSET 时,P4 的后继边直接连到这次测试会走的那一侧(`loadBoolContinuation`),恒假的一侧不算可达;P3 有同样作用的规则,放在测试所在的块上(`literalTestOutcome`,P3 的 [02 §3.3.6](../p3-wasm-tier/02-translation.md)),见 [P1 implementation-progress](../p1-interpreter/implementation-progress.md) #406 一节的「升层」|
+| **CFG 构造** | `cfg.go::buildCFG` — 扫一遍 leader,切 BB,linkSuccs | **完全复用方法论**;P4 单独实现,BB 划分规则与 P3 相同(JMP/FORLOOP/FORPREP/RETURN/EQ/LT/LE/TEST/TESTSET/TFORLOOP/LOADBOOL 切 BB),不同的都在 LOADBOOL 上:P3 只让 C 不为 0 的 LOADBOOL 切 BB,P4 对每条 LOADBOOL 都切([#383](https://github.com/Liam0205/wangshu/issues/383));LOADBOOL 的落点(C 为 0 时是下一条指令,C 不为 0 时是再下一条)上是对同一个寄存器的 TEST / TESTSET 时,P4 的后继边直接连到这次测试会走的那一侧(`loadBoolContinuation`),恒假的一侧不算可达;P3 有同样作用的规则,放在测试所在的块上(`literalTestOutcome`,P3 的 [02 §3.3.6](../p3-wasm-tier/02-translation.md)),见 [P1 implementation-progress](../p1-interpreter/implementation-progress.md) #406 一节的「升层」|
 | **可达性 + 可约简性** | `reachableBlocks` + `analyzeRelooper.isReducible` | **复用算法**;P4 同样要求 reducible CFG(不可约简则 SupportsAllOpcodes 返 false 拒升)|
 | **结构化控制流** | `relooper.go` — 把 reducible CFG 还原成 if/loop/block 结构,wazero 接 wasm 结构化指令 | **不需要还原结构** — 原生码可以直接发 jmp/jcc(条件跳/无条件跳),无需 if/loop 结构化指令。直接按 BB 顺序 emit,BB 间用 label + jmp 链接,比 P3 简单 |
 | **逐 op emit** | `translate.go::translateOp` switch on `bytecode.Op` | **完全复用 switch 结构**;每个 case 调对应 emit 函数 |
