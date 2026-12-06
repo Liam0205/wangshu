@@ -278,7 +278,6 @@ func (c *Collector) clearDeadStringKeys(dead uint8) {
 	if c.clearedStringKeyed > used {
 		used = c.clearedStringKeyed
 	}
-	c.clearedStringKeyed = 0
 	if used < cap(c.unsettledKeys)/4 {
 		c.unsettledKeysIdle++
 	} else {
