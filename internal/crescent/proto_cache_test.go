@@ -69,9 +69,9 @@ return none, three, dots, old`))
 
 // TestProtoCache_ArenaStaysProportionalToTheLoads is issue #420: a State that
 // loads chunk after chunk must not take arena that grows with the square of
-// their number. 6000 loads of a one-proto chunk took 144 MB of it when every
+// their number. 6000 loads of a one-proto chunk took 137 MiB of it when every
 // load replaced the cache segment by one that was a word longer, and the
-// arena's capacity, which doubles, went up by 256 MB.
+// arena's capacity, which doubles, went up by 256 MiB.
 func TestProtoCache_ArenaStaysProportionalToTheLoads(t *testing.T) {
 	prog := mustCompile(t, []byte(`return 0`))
 	st := New()

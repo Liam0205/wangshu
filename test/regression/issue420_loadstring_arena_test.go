@@ -6,7 +6,8 @@
 // the arena: loadstring("return 0") hit the 2 GiB arena limit between 23000
 // and 23200 loads with "internal VM panic: arena: cannot grow", an error pcall
 // does not catch, and the State could not load another chunk afterwards.
-// lua5.1 runs the same loop in 29 KB.
+// The memory lua5.1 uses for the same loop does not grow with the number of
+// loads: 29 KB after a full collection.
 
 package regression
 
