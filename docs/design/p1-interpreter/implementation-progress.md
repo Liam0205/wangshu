@@ -2000,8 +2000,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   - `test/difftest` 的 `TestDiff_OperandLimits`（每种构建）：上表的十三种写法各在上限处用 `loadstring` 编译并执行、在上限加 1 处要求编译不通过；十二种相隔太远的跳转链
     （七种链上有第三个节点，五种只有两个节点、回填的目标离后一个节点近）要求 `loadstring` 返回 nil 和 `control structure too long`；
     与 `lua5.1` 比较，没有装 `lua5.1` 时与记下来的结果比较。
-    带 `-race` 构建时跳过函数字面量和常量两种（各 262143 项）：这两段在 `-race` 下各占 1.6 GiB 和 0.7 GiB，整个测试的峰值是 2.1 GiB，跳过之后是 0.35 GiB（不带 `-race` 是 0.8 GiB，不跳过）。
-    CI 里带 `-race` 的是各平台的 `go test` 一步；`make difftest-*` 不带 `-race`，这两种照常执行。同样的两个上限在 `internal/frontend/compile` 的 `TestFunctionLiteralAndConstantCounts` 里不经 State 再测一遍，那个包带 `-race` 的峰值是 1.0 GiB。
+    带 `-race` 构建时跳过函数字面量和常量两种（各 262143 项）：这两段在 `-race` 下各占 1.5 GiB 和 0.7 GiB，整个测试的峰值是 2.0 GiB，跳过之后是 0.33 GiB（不带 `-race` 是 0.74 GiB，不跳过）。
+    CI 里带 `-race` 的是各平台的 `go test` 一步；`make difftest-*` 不带 `-race`，这两种照常执行。同样的两个上限在 `internal/frontend/compile` 的 `TestFunctionLiteralAndConstantCounts` 里不经 State 再测一遍，那个包带 `-race` 的峰值是 0.93 GiB。
   - 把 `stmt.go`、`funcstate.go`、`codegen.go` 换回修改前（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 十二段 panic
     （只有两个 `break`、`if` 语句后面接 `while` 的 `break`、`if` 的分支、两个操作数的 `or` 四段修改前就报错，通过）；`TestIfWithoutElseAtTheJumpLimit` 三段失败；
     `TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；`TestDiff_OperandLimits` 十八段失败（数值 for、三种没有 `else` 的 `if`、函数字面量、常量、十二种跳转链）。
@@ -2106,13 +2106,16 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   两条 `LOADBOOL` 的边都越过 `TEST`，`TEST` 不在任何可达的块里；字面量先存进局部变量再测试时（`local dbg = false  if dbg then … end`），`TEST` 和恒假的分支体都不可达。这两种写法的指令修改前后逐条相同。
   `AnalyzeNative` 的调用密度条件（每个调用至少配 16 条指令）如果只数可达块里的指令，这样的函数会少数一条到几条，压在条件上的就从升层变成不升层。
   所以函数的大小按「普通边」数（`peroptranslator/cfg.go` 的 `reachableBlocksByPlainEdges`）：在可达的块之外，再加上每条 `LOADBOOL` 只按自己的 `C` 走到的那条指令和从那里能到的块，也就是不知道测试结果时可达的范围。
-  调用的个数、有没有能执行到的 `RETURN` / `TAILCALL` 仍然只看可达的块。
+  函数有没有 `RETURN` / `TAILCALL`（没有就不编译）也在同一个范围里找；调用的个数仍然只看可达的块。
+  出口不能只看可达的块：`local dbg = false  if dbg then return 0 end` 后面接一个只能以出错离开的 `while true do … end`，这个函数唯一接得到的 `RETURN` 在恒假的一侧，
+  字节码修改前后相同，master 上升层（那条 `RETURN` 在可达的块里），只看可达的块就成了没有出口、不编译。P4 默认阈值下经一个 Lua 函数调它 400 次，进入升层代码的次数：master 200，出口只看可达的块 0，现在 200。
+  这样数出来的出口可以是一条执行不到的 `RETURN`，它不会被发射；函数只能以出错离开，出错不经过 `Run` 的收尾，不需要它。
   量到的（P4 默认阈值，内核调 400 次，进入升层代码的次数依次是 master、只有上面的控制流图规则、现在）：上面两种写法各配一个三圈的循环和一次 `tostring` 调用的四个内核
   （`local x = a < b  if x then`、`local ok = a == b  if ok then`、`local dbg = false  if dbg then`、`local x = false  while x do`）都是 200、0、200。
   字面量直接作条件的 `if false then … end` 现在与 `local dbg = false  if dbg then … end` 是同一个样子的字节码（`LOADBOOL`、`TEST`、`JMP`），分不开，所以它恒假的分支体也计入大小。
   修改前它是一条 `JMP`，分支体不可达、不计入；分支体够长、函数里又有调用时，函数从不升层变成升层：
   `for i = 1, 3 do if false then c = c + 1 … c = c + 6 end c = c + a end local rs = tostring(c) return rs`（分支体里六条加法）修改前 18 条指令、可达 11 条，不升层；现在 20 条、计入大小的 19 条，升层。
-  两种写法只能按同一种办法数，选的是让字节码没有变的函数升层与否不变的那一种（master 上升层的不退回解释器）。
+  两种写法只能按同一种办法数，选的是让字节码没有变的函数大小不变的那一种（master 上升层的不退回解释器）。
   这五个内核的耗时（P4，量法同上面的耗时表，每个内核调 30 万次，master 对现在；先量了 6 个排列，又换排列量了两次各 12 个；括号里是现在更慢的排列数）：
 
   | 内核 | 6 个排列，load 1.7 到 2.7 | 12 个排列，load 2.5 到 3.7 | 另外 12 个排列，load 2.2 到 3.0 |
@@ -2136,7 +2139,10 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 
   第一行（两次调用、别的指令很少）现在比 master 慢 49%，第三行（一个一百圈的循环）现在是 master 的 0.35 倍，两行的范围都分开。第二、四行的字节码修改前后相同，现在与 master 的范围重叠；
   换成另一种数法，第二行会快 32%，第四行会慢到 2.9 倍。也就是说这个取舍对调用占多数的函数和循环占多数的函数方向相反：密度条件拿指令条数估计「调用之外的工作量」，从不执行的指令也被算了进去，
-  这在 master 上对 `local dbg = false  if dbg then … end` 的写法就是这样。现在的数法保证的是字节码没有变的函数升层与否不变；`if false then … end` 的字节码变了，它跟着另一种写法走，快慢两种后果都有。
+  这在 master 上对 `local dbg = false  if dbg then … end` 的写法就是这样。现在的数法让字节码没有变的函数大小不变、有没有出口的判断不变；`if false then … end` 的字节码变了，它跟着另一种写法走，快慢两种后果都有。
+  按普通边找出口另有一种函数从不升层变成升层：唯一的 `RETURN` 在 `until false` 后面、只能以出错离开的循环（`repeat … until false`）。修改前 `until false` 是一条 `JMP`，后面的 `RETURN` 没有边通到；
+  现在是 `LOADBOOL`、`TEST`、`JMP`，与 `local stop = false  repeat … until stop` 是同一种字节码，后者在 master 上升层。同样调 400 次：`until false` 的写法 master 0 次、现在 200 次，`until stop` 的写法两边都是 200 次；
+  函数体只有一个 `while true do … end`（编译器补在末尾的 `RETURN` 没有边通到）的两边都是 0 次。
   字面量条件要不要回到一条 `JMP`（那样它的分支体又不计入大小）登记在 [#413](https://github.com/Liam0205/wangshu/issues/413)。
   还有一类写法在这次改动之后从升层变成不升层，没有处理：取值的写法少一条指令（`x and true or false`、`false and x`、`true or x`），函数的指令条数修改前正好压在一个按条数算的阈值上时，修改后低于它。量到的有三个阈值：
   升层的最短长度（`MinPromotableCodeLen`，10 条）：`local function K(x, n) local v = x and true or false n = n + 1 return v end` 修改前 10 条、修改后 9 条，P4 默认阈值下调 400 次，进入升层代码从 200 次变成 0 次；多一条 `n = n + 1` 的函数两边都是 200 次。
@@ -2165,10 +2171,11 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
     `false and G`、`true or t.missing`，后两种各有一个赋给已有值的局部变量的版本（测试是 `TESTSET`，赋值要发生）。要求正好进入升层代码 14 次。
     `internal/gibbous/jit/peroptranslator` 的 `TestPJ10Native_CFG_LoadBoolPastItsTest`（P4）：手写的指令序列上，`LOADBOOL` 的后继和 `TESTSET` 的目标寄存器逐种核对
     （字面量真假 × 测试的 `C` × `TEST` / `TESTSET`、测的是别的寄存器、后面不是测试、`C` 不为 0 的 `LOADBOOL`、序列在代码末尾）。
-  - 函数的大小（P4）：`test/difftest` 的 `TestP4_FunctionSizeCountsWhatALoadBoolPasses` 七个内核，默认阈值下各调 400 次，断言进入升层代码的次数和升层的函数个数。
+  - 函数的大小（P4）：`test/difftest` 的 `TestP4_FunctionSizeCountsWhatALoadBoolPasses` 九个内核，默认阈值下各调 400 次，断言进入升层代码的次数和升层的函数个数。
     四个是上面说的两种写法（比较 `<`、比较 `==`、`if dbg`、`while x`），都要求 200 次；一个比 `if dbg` 的内核少一条加法，计入大小的是 15 条，要求不升层；
     一个在恒假的分支体里有一次调用（`tonumber`），函数一共两条 `CALL`、不到 32 条指令，要求升层（那次调用不算进调用个数；master 上这个内核不升层，那里 `TEST` 的两侧都可达，两次调用都算）；
-    一个只能以出错离开（唯一的 `RETURN` 在 `until false` 后面），要求不升层（那条 `RETURN` 不算出口；它经 `pcall` 调用，`pcall` 不进入升层代码，所以看的是升层的函数个数）。
+    三个只能以出错离开，经一个短到不会升层的 Lua 函数调用：唯一接得到的 `RETURN` 在 `local dbg = false  if dbg then return 0 end` 里的，和唯一的 `RETURN` 在 `until false` 后面的，都要求 200 次；
+    函数体只有一个 `while true do … end` 的要求不升层。
     `internal/gibbous/jit/peroptranslator` 的 `TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`：五段手写的指令序列上核对可达的指令条数和按普通边数到的条数
     （比较加测试 7 和 8，字面量加测试 3 和 5，`C` 不为 0 的 `LOADBOOL` 越过一条指令再到测试 3 和 5，没有 `LOADBOOL` 的 4 和 4，`JMP` 越过的指令 2 和 2）。
   - `test/difftest` 的 `TestTiered_DeadBranchWithCodeATierDeclines`（P3、P4）九个内核：恒假的一侧里是 P3 不翻译的指令（字符串常量装进寄存器、与字符串常量连接、以调用结尾的表构造式、最后一个实参是调用的调用 `f(g())`），
@@ -2191,7 +2198,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 
   | 改法 | 失败的测试 |
   |---|---|
-  | 去掉规则（边只到 `LOADBOOL` 的落点） | `TestPJ10Native_CFG_LoadBoolPastItsTest` 九段，`TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestTiered_DeadBranchBehindBooleanLiteral`（进入 0 次），`TestTiered_DeadBranchWithCodeATierDeclines`（进入 8 次，应为 18 次），`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 两段 |
+  | 去掉规则（边只到 `LOADBOOL` 的落点） | `TestPJ10Native_CFG_LoadBoolPastItsTest` 九段，`TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestTiered_DeadBranchBehindBooleanLiteral`（进入 0 次），`TestTiered_DeadBranchWithCodeATierDeclines`（进入 8 次，应为 18 次），`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 一段 |
   | 测试走哪一侧算成相反的 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 九段，`TestPJ10_Compare_NaN_LTLE` 两段，`TestTiered_BooleanLiteralShortCircuit`，`TestTiered_BooleanLiteralCondition`，`TestTiered_DeadBranchBehindBooleanLiteral` |
   | 经过 `TESTSET` 时不做它的赋值 | `TestTiered_BooleanLiteralShortCircuit`，`TestTiered_DeadBranchBehindBooleanLiteral`，`TestTiered_DeadBranchWithCodeATierDeclines` |
   | `TESTSET` 不走跳转的一侧时也赋值 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 两段（不赋值的两种） |
@@ -2203,18 +2210,20 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   第四行和第六、七行只有手写指令序列的那个测试看得到：前端给布尔字面量生成的测试总是走跳转的一侧，测的也总是刚装进去的那个寄存器，另外几种情况脚本写不出来。
   第二行的改法下 `TestTiered_DeadBranchWithCodeATierDeclines` 不结束（`while false do … end` 成了死循环），`test/difftest` 以超时结束。
 
-  函数的大小怎么数（`reachableBlocksByPlainEdges` 和 `AnalyzeNative` 里用它的一段）另外做了五种改法，构建和包与上表相同：
+  函数的大小怎么数（`reachableBlocksByPlainEdges` 和 `AnalyzeNative` 里用它的一段）另外做了七种改法，构建和包与上表相同：
 
   | 改法 | 失败的测试 |
   |---|---|
-  | 大小只数可达的块 | `TestP4_FunctionSizeCountsWhatALoadBoolPasses` 五段（要求升层的五个内核都不升层） |
-  | 调用的个数和出口也按普通边数 | `TestP4_FunctionSizeCountsWhatALoadBoolPasses` 两段（恒假一侧有调用的内核不升层；只能以出错离开的内核升层了） |
+  | 大小只数可达的块 | `TestP4_FunctionSizeCountsWhatALoadBoolPasses` 七段（要求升层的七个内核都不升层；出口跟着大小在同一个范围里找） |
+  | 调用的个数也按普通边数 | `TestP4_FunctionSizeCountsWhatALoadBoolPasses` 一段（恒假一侧有调用的内核不升层） |
+  | 出口只看可达的块 | 同一个测试两段（唯一的 `RETURN` 在恒假一侧的、在 `until false` 后面的两个内核不升层） |
+  | 不要求函数有出口 | 同一个测试一段（函数体只有一个 `while true do … end` 的内核升层了） |
   | 普通边不看 `LOADBOOL` 的 `C` | `TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides` |
   | 不是 `LOADBOOL` 结尾的块也加一条到下一条指令的边 | `TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 的一段（少一条加法的内核升层了） |
-  | 一条普通边都不加 | `TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 五段 |
+  | 一条普通边都不加 | `TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 七段 |
 
   第三行只有手写指令序列的测试看得到：前端生成的 `C` 不为 0 的 `LOADBOOL` 后面总跟着另一条 `LOADBOOL`，那一条的普通边同样到得了测试。
-  linux/arm64 的 `AnalyzeNative` 是另一个文件里的同一段，前两种改法在 `qemu-aarch64` 里各做了一遍，失败的是同样的五段和两段。
+  linux/arm64 的 `AnalyzeNative` 是另一个文件里的同一段，前四种改法在 `qemu-aarch64` 里各做了一遍，失败的是同样的七段、一段、两段和一段。
 
   P3 的规则（`literalTestOutcome` 和 `emitCompareTerm` 里用它的一段）做了十种改法，P3 构建，跑 `internal/gibbous/wasm`、`internal/crescent` 两个包，以及 `test/difftest` 里名字以 `TestTiered`、`TestP3`、`TestAuto` 开头的测试和上面三个 `TestDiff_`：
 

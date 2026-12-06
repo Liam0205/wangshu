@@ -479,7 +479,7 @@ CALL  RETURN
 - `GETGLOBAL` / `SETGLOBAL` 要求 IC slot Kind 为 `NodeHit`(注释里记录了从「无门直接接受」造成的 ~14% Transform CallInto 回归教训);
 - `NEWTABLE` B/C ≥ 256 拒(超出编译期烧立即数范围);
 - `CALL` B == 0 或 C == 0 拒(vararg 窗口 / to-top);
-- **CALL 密度门**:`totalOps / callCount ≥ 16`,否则拒(注释里记录 fib 解释器 11 ms vs native 18 ms 的实测起因——CALL 占比过高时,exit-reason 往返成本压过 inline 收益);`callCount` 只数可达的块里的 CALL,`totalOps` 另外数上 LOADBOOL 的边越过的测试和它不走的那一侧(`reachableBlocksByPlainEdges`),这样比较结果或者布尔字面量存进局部变量再测试的函数,大小与测试结果不知道时一样;
+- **CALL 密度门**:`totalOps / callCount ≥ 16`,否则拒(注释里记录 fib 解释器 11 ms vs native 18 ms 的实测起因——CALL 占比过高时,exit-reason 往返成本压过 inline 收益);`callCount` 只数可达的块里的 CALL,`totalOps` 另外数上 LOADBOOL 的边越过的测试和它不走的那一侧(`reachableBlocksByPlainEdges`),这样比较结果或者布尔字面量存进局部变量再测试的函数,大小与测试结果不知道时一样;函数有没有 RETURN / TAILCALL(没有就不编译)也在这个范围里找;
 - `returnCount == 0` 拒(全无 RETURN 出口的 Proto)。
 
 **Multi-return 分流**:`codeBufProto.MultiReturn` 为 true 时,每条 RETURN 都被 lower 成 `HelperReturn` exit-reason(由 Go dispatcher 完整跑弹帧 + 多值回填);single-return 走 xor-eax 快出口 + Go 端 `DoReturn`。
