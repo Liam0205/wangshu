@@ -7,8 +7,10 @@
 // the two words after it leaders here and none in the P3 CFG (issue #383).
 // And the edge of every LOADBOOL, whatever its C, goes past a TEST or TESTSET
 // of the register it loaded, to the side that test takes
-// (loadBoolContinuation); the P3 CFG has the same rule on the test's side
-// (literalTestOutcome there). The only reason it's a separate
+// (loadBoolContinuation). The P3 CFG has a narrower rule, on the test's side
+// (literalTestOutcome there): only for a LOADBOOL with C = 0 in the block of
+// its test, so a comparison stored in a local and tested next keeps both
+// sides of the test there. The only reason it's a separate
 // file (not an import of the P3 CFG) is the build tag mismatch: P3 wasm CFG
 // is under wangshu_p3, this translator is under wangshu_p4, and the two are
 // mutually exclusive.
