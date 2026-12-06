@@ -45,6 +45,10 @@ HeavyRecursion(collatz 自递归)升层后 6.48ms,比 P1 解释器的 5.81ms 慢
   当 callee 就是正在运行的 closure 时,「复用后的帧」与「用搬移后的参数重进本段」**位级等价**——
   这是把整个跨界往返压缩成「参数 shuffle + jmp BB 0」的语义依据。SelfTailCallHitCount 白盒探针证明
   fast path 真的执行(collatz 200 次外层调用产生 119084 次段内循环命中,零次 HelperTailCall)。
+
+> **2026-11-29 更正(#427)**:「位级等价」只对寄存器成立。官方每次尾调用还给这一帧的尾调用层数加一并置尾调用标记,
+> 段内循环当时没有做这一步,`debug.getinfo` 数到的层数和 `error(msg, level)` 报的位置因此与解释器、与官方不同。
+> 现在循环体在跳回入口之前记层数、置标记,见 P4 implementation-progress §31.5。
 - **nil-fill 是正确性义务不是优化**:enterLuaFrame 每次清 [numFixed, MaxStack) 为 nil;段内循环不清
   的话上一迭代的局部变量会泄漏进下一迭代(difftest 用 `p4_selftail_stale_local_clear` 钉住)。同时
   它顺便覆盖了参数不足(`f()` 缺参数补 nil)的情况——与 enterLuaFrame 同一段语义,一段代码两个义务。
