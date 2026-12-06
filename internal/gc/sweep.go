@@ -238,6 +238,9 @@ func (c *Collector) clearWeakTable(w weakTable, dead uint8) {
 			// next collection on it does not keep a string key alive
 			// (scanTable).
 			object.ClearNodeValue(c.a, t, i)
+			if value.Tag(k) == value.TagString {
+				c.clearedStringKeyed++
+			}
 		}
 		cleared = true
 	}
@@ -269,8 +272,14 @@ func (c *Collector) clearDeadStringKeys(dead uint8) {
 	}
 	// The backing array is kept for the collections to come, unless it is larger than
 	// minKeptUnsettledKeys and this is the unsettledKeysIdleRounds-th collection in a row
-	// to use less than a quarter of it.
-	if len(c.unsettledKeys) < cap(c.unsettledKeys)/4 {
+	// with no use for a quarter of it: neither nodes recorded nor entries cleared whose
+	// nodes the next collection may record.
+	used := len(c.unsettledKeys)
+	if c.clearedStringKeyed > used {
+		used = c.clearedStringKeyed
+	}
+	c.clearedStringKeyed = 0
+	if used < cap(c.unsettledKeys)/4 {
 		c.unsettledKeysIdle++
 	} else {
 		c.unsettledKeysIdle = 0
