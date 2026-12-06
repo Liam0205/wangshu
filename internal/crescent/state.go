@@ -372,9 +372,11 @@ type State struct {
 	// the translator does not emit a read of it at present. LoadProgram writes
 	// the words of the protos it adds; a word never changes afterwards (proto
 	// fields are fixed at compile time). The segment has room for protoCacheCap
-	// words, of which the first protoCacheLen (= len(st.protos)) are written, and
-	// moves when it runs out of room, so a reader goes through the base mirrored
-	// in protoCacheBaseRef.
+	// words, of which the first protoCacheLen are written, and moves when it runs
+	// out of room, so a reader goes through the base mirrored in
+	// protoCacheBaseRef. protoCacheLen is len(st.protos) after a LoadProgram that
+	// returned; one that panicked at the arena limit has appended its protos
+	// without writing their words, and the next LoadProgram writes them.
 	protoCacheRef     arena.GCRef
 	protoCacheBaseRef arena.GCRef
 	protoCacheLen     uint32
