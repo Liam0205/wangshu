@@ -305,12 +305,71 @@ end`)
 	}
 }
 
+// TestPJ10_CallSite_LuaCalleeRecordedThoughAHostClosureWasFreed: a host
+// closure freed during a call makes the call site drop its observation only
+// when the observation is of a math intrinsic, whose address it would cache.
+// Here the callee is a Lua function that removes math.sqrt; the host collects
+// at every safepoint for that run, so the closure is freed at the callee's
+// next allocation. The site records the Lua function all the same. The
+// kernel runs one iteration, so a site that dropped the observation has
+// recorded nothing.
+func TestPJ10_CallSite_LuaCalleeRecordedThoughAHostClosureWasFreed(t *testing.T) {
+	pad := strings.Repeat("    local t = i + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10\n", 8)
+	for _, tier := range intrinsicTiers {
+		t.Run(tier.name, func(t *testing.T) {
+			st := wangshu.NewState(wangshu.Options{})
+			tier.setup(st)
+			compiles := peroptranslator.NativeCompileCount.Load()
+			runOn(t, st, `
+WEAK372 = setmetatable({}, {__mode = "v"})
+WEAK372[1] = math.sqrt
+local function callee(x)
+  if DROP372 then
+    DROP372 = false
+    math.sqrt = nil
+    local t = {}
+    FREED372 = WEAK372[1] == nil
+  end
+  return x + 1
+end
+function G372(n)
+  local r = 0
+  for i = 1, n do
+`+pad+`    r = callee(i)
+  end
+  return r
+end`)
+			// The kernel reads no global and no table, so nothing has to run
+			// in the interpreter first: every call up to the one that compiles
+			// it runs no iteration, and the compiled call site has seen no
+			// callee when the dropping call arrives.
+			for i := 0; i <= tier.interpreted; i++ {
+				runOn(t, st, `return G372(0)`)
+			}
+			if n := peroptranslator.NativeCompileCount.Load() - compiles; n != 1 {
+				t.Fatalf("%d functions were compiled to native code, want 1 (the kernel)", n)
+			}
+			warmed := peroptranslator.CallICWarmedCount.Load()
+			runOn(t, st, `DROP372 = true`)
+			st.SetGCStressMode(true)
+			got := runOn(t, st, `return G372(1)`)
+			st.SetGCStressMode(false)
+			if freed := st.GetGlobal("FREED372").Display(); got != "2" || freed != "true" {
+				t.Fatalf("G(1) = %s, FREED372 = %s, want 2 and true: math.sqrt has to be freed while the callee runs", got, freed)
+			}
+			if n := peroptranslator.CallICWarmedCount.Load() - warmed; n != 1 {
+				t.Errorf("the call site recorded a Lua callee %d times, want 1", n)
+			}
+		})
+	}
+}
+
 // TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain is about the sites
 // that call a math intrinsic through the host every time: one that passes
 // three arguments, which the segment does not inline, and one that went Stuck
-// on a second intrinsic. The dispatcher looks at the callee before each of
-// those calls (see CalleeCollectedDuringItsFirstCall for why before); once the
-// slot is settled there is nothing to record, and the slot is left alone.
+// on a second intrinsic. The dispatcher sees the callee at each of those
+// calls; once the slot is settled there is nothing to record, and the slot
+// is left alone.
 func TestPJ10_MathIntrinsic_SettledSiteIsNotRecordedAgain(t *testing.T) {
 	const kernel = `
 function G372(n)
