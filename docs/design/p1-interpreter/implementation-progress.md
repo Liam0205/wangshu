@@ -1588,14 +1588,15 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   第二次回收修改后慢 9%（20 万个节点多 2.5 ms），三组的范围两两分开；同一个程序执行三次，这一行最多差 3.6 ms。慢的原因是上面说过的：修改前走到节点就换键，
   修改后先把 20 万个节点记进数组（每项 16 字节）、全部弱表走完再回看，结果才与弱表的先后无关。上一版慢 21%，多出来的一半是记录数组的释放规则造成的：
   那时一轮回收用不到数组的四分之一就释放，这段脚本的第三次回收用 0 项，数组每一轮都被释放、下一轮再从空的长到 20 万项。现在连续 8 轮都用不到四分之一才释放（06 §8.4）。
-  1.09 这个数只对上面这种回收序列成立：两次回看之间别的回收不到 8 轮，数组一直留着（逐轮计数：容量 231424 项，从不释放）。清条目的那一轮自己记 0 个节点，也算用不到四分之一的一轮，
-  所以这段脚本里两次回看之间已经有 2 轮（第三次回收和下一轮的第一次）；每一轮末尾再多回收 6 次，就凑够 8 轮，数组在下一轮清条目的那次回收结束时释放，紧接着的第二次回收又从空的长到 20 万项，每一轮都这样（计数：16 轮里释放 15 次；多回收 5 次时 0 次）。
-  每一轮末尾多回收 7 次再量（修改前、修改后各 6 个排列，每个排列执行两次取平均，1 分钟 load 7.3 到 9.7；同一次测量里不多回收的对照是 26.59 / 26.80 / 27.66 → 28.84 / 29.52 / 30.06 ms，1.10，分开）：
-  第二次回收 26.43 / 27.51 / 28.03 → 32.09 / 32.24 / 33.92 ms，比值 1.17，范围分开；第一次 0.97、第三次 0.96，都重叠。与不多回收的对照比，中位数多 2.7 ms，是数组从空的重新长到 20 万项的时间，最多每 8 轮回收付一次。
+  1.09 这个数只对上面这种回收序列成立：两次回看之间别的回收不到 8 轮，数组一直留着（逐轮计数：容量 231424 项，从不释放）。清条目的那一轮自己记 0 个节点，但它清掉了 20 万个字符串键的条目，不算空闲的一轮，
+  所以这段脚本里一次回看之后、下一批条目被清掉之前只有第三次回收这 1 轮空闲；每一轮末尾再多回收 7 次，才凑够 8 轮，数组在第 8 轮结束时释放，下一轮的第二次回收又从空的长到 20 万项，每一轮都这样（计数：16 轮里释放 16 次；多回收 6 次时 0 次）。
+  每一轮末尾多回收 0 次、6 次、7 次各量一遍（修改前、修改后各 6 个排列，每个排列执行两次取平均，1 分钟 load 2.2 到 3.1），第二次回收：不多回收时 25.83 / 26.50 / 27.33 → 28.66 / 28.84 / 29.96 ms，比值 1.09，范围分开；
+  多回收 6 次时 26.16 / 26.52 / 27.09 → 28.54 / 28.75 / 29.63 ms，1.08，分开，与不多回收时一样（数组没有被释放）；多回收 7 次时 26.20 / 26.48 / 27.23 → 31.19 / 31.74 / 33.25 ms，1.20，分开。
+  第一次回收三种都是 0.99，第三次是 1.00 到 1.02，都重叠。多回收 7 次的与不多回收的比，修改后的中位数多 2.9 ms，是数组从空的重新长到 20 万项的时间，最多每 8 轮回收付一次。
   合起来看，量过的这几种输入里，弱值表在计时的那次回收不回看节点时修改后不慢（比值 0.96 到 1.00），回看的节点只占 1%（约 2000 个、同时清 20 万个）的那一行也不慢（0.95），回看的节点占多数时慢一成到两成。弱值表是 2000 张小表的那种堆上：回看约 14.4 万到 14.6 万个、同时清约 5.4 万到 5.6 万个时是 1.09 到 1.10，
-  回看约 17.6 万个、同时清约 2.4 万个时是 1.13（值是不捕获变量的函数、共用元表的一行，范围分开），回看全部 20 万个、一个都不清时是 1.09 到 1.10（数组留着）或 1.17（数组在两次回看之间被释放过）。
+  回看约 17.6 万个、同时清约 2.4 万个时是 1.13（值是不捕获变量的函数、共用元表的一行，范围分开），回看全部 20 万个、一个都不清时是 1.08 到 1.10（数组留着）或 1.20（数组在两次回看之间被释放过）。
   比值不是只由回看的个数决定的（17.6 万个的一行比 20 万个的高），还随堆的样子变化：独立审查把 2000 张小表换成一张 20 万个条目的弱值表，只回看节点的那次回收在 3 个排列上各量两次，比值是 1.07 到 1.20，中间约 1.14；
-  后一轮独立审查在同样的一张大表上换 4 个排列再量（每个排列三次取中位数，数组一直留着），是 26.27 / 26.69 / 27.75 → 30.33 / 31.46 / 32.13 ms，比值 1.18，范围分开；它重量「每轮末尾多回收 7 次」的一行是 1.19（这里量到 1.17）。
+  后一轮独立审查在同样的一张大表上换 4 个排列再量（每个排列三次取中位数，数组一直留着），是 26.27 / 26.69 / 27.75 → 30.33 / 31.46 / 32.13 ms，比值 1.18，范围分开；它重量「每轮末尾多回收 7 次」的一行是 1.19（这里量到 1.20）。
 - 回看不一定只做一轮。弱值表里被清掉的节点，它的字符串键如果只由另一张弱表保着（字符串从不被弱表清掉，是那张表的清理阶段把它标活的），
   而回收器又先走到这张弱值表，那么每一轮回收这些节点都被记下来、等全部弱表走完再回看一遍，一个也不替换。量过一段：一张弱值表 20 万个条目的值都死了，
   同样的 20 万个字符串另外只作一张弱键表的键（修改后各 6 个排列，每个排列执行三次取中位数，1 分钟 load 7.7 到 12.5）。先走到弱值表时每一轮记下并回看 102408 个节点，
@@ -1641,6 +1642,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 查过的元表把结果记在自己的表头里，后面用它的表不再查（06 §8.4 第 1 点）。所以耗时取决于不同的元表有多少个，不取决于带元表的表有多少个（上表的元表都不带 `__mode`，查找都落空；查到 `__mode` 的元表见本段末尾的表）：
 M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连续创建，修改后的中位数都低 5% 到 8%，其中七行两组的范围分开。
 每张表各有一张元表时 20 万个元表各查一次，结果还取决于四件事：表和它的元表是按什么顺序创建的，回收器先扫到表还是先扫到它的元表，元表有多少个字段，元表的字段指向什么。
+还有第五件，下面各行没有分开量：对象相对 64 字节缓存行的位置。每张表各配一张弱表元表的那一组按位置量过（本段末尾），同一种堆整体挪 8 到 48 个字节，比值在 0.96 和 1.11 之间变；下面各行量的都只是脚本恰好落在的那一个位置。
 回收器先扫到哪一个由脚本怎样持有它们决定：主代码块的局部变量从栈底往上标记，灰色的对象后进先出，所以两张大表各由一个局部变量持有时，后声明的那张先被扫。
 放进全局变量时，先后由两个名字落在全局表的哪个节点决定（节点按下标入灰色栈，排在后面的先被扫）。给 `markMetatable` 加计数数过六组名字：
 `GMTS` / `GOBJS`、`mts` / `objs`、`x` / `y` 是 20 万个元表全部先被扫到，`MTS` / `OBJS`、`M` / `T`、`y` / `x` 是 20 万张表全部先被扫到。
@@ -1688,8 +1690,26 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 | 对照：`{name = "v"}`，State 里没有 `"__mode"` 这个字符串 | 15.37 / 15.60 / 16.18 ms | 14.33 / 14.67 / 14.92 ms | 0.94 | 分开，修改后低 |
 | 对照：20 万张表共用一个 `{__mode = "k"}` | 9.73 / 9.88 / 9.98 ms | 8.00 / 8.12 / 8.29 ms | 0.82 | 分开，修改后低 |
 
-值弱的一种 6 个排列全部是修改后更慢，中位数多 2.05 ms，合每张表约 10 ns；键弱的一种多 0.83 ms，键值都弱的一种范围重叠。三种模式的幅度为什么不同没有拆开量。
-同样是一个字段的元表，字段不是 `__mode` 时比值是 1.02，共用一个弱表元表时修改后低 18%：多出来的时间只在「每张表各有一张带 `__mode` 的元表」时出现，幅度与十个字段的那一行（1.13）同一量级。
+前三行的差别不是模式的差别，是位置的差别。这种堆里一张表、它的数组块、它的元表、元表的节点块连着分配，合计正好 128 字节，所以 20 万对对象相对 64 字节缓存行的位置全都一样；
+脚本在建表之前多分配或少分配几个字节，20 万对就一起挪动。上表的 `"v"`、`"k"` 两行，表的地址除以 64 余 56；`"kv"` 一行余 16（脚本从一个字符串里截出模式，`"v"` 和 `"k"` 这两个字符串在 State 里已经有了，`"kv"` 要新分配 24 字节）。
+在建表之前先分配一个长度可调的字符串，把三种模式各放到七个位置上再量（修改前后各 6 个排列，每个排列每个位置执行两次取平均，1 分钟 load 1.9 到 3.6；格子里是 6 个排列的中位数，修改前 → 修改后，单位 ms，括号里是比值和两组的范围）。这件事是独立审查先量到的：
+
+| 表的地址除以 64 的余数 | `{__mode = "v"}` | `{__mode = "k"}` | `{__mode = "kv"}` |
+|---|---|---|---|
+| 0 | 18.42 → 19.99（1.09，分开） | 17.96 → 18.67（1.04，分开） | 18.33 → 19.90（1.09，分开） |
+| 8 | 18.30 → 19.95（1.09，分开） | 17.93 → 18.75（1.05，分开） | 18.30 → 20.06（1.10，分开） |
+| 16 | 18.22 → 18.32（1.01，重叠） | 18.06 → 18.81（1.04，重叠） | 18.45 → 18.48（1.00，重叠） |
+| 24 | 18.28 → 18.38（1.01，重叠） | 17.88 → 18.59（1.04，分开） | 18.29 → 18.52（1.01，重叠） |
+| 32 | 18.35 → 18.38（1.00，重叠） | 17.88 → 18.73（1.05，分开） | 18.34 → 18.56（1.01，重叠） |
+| 48 | 18.29 → 18.35（1.00，重叠） | 17.98 → 17.20（0.96，分开） | 18.39 → 18.48（1.00，重叠） |
+| 56 | 18.25 → 20.35（1.11，分开） | 17.78 → 18.78（1.06，分开） | 18.24 → 20.19（1.11，分开） |
+
+值弱和键值都弱的两种规律相同：余数是 0、8、56 时修改后高 9% 到 11%（6 个排列都高，范围分开，中位数多 1.6 到 2.1 ms），余数是 16、24、32、48 时是 1.00 到 1.01，范围重叠。
+键弱的一种在六个位置上高 4% 到 6%（6 个排列都高，五个位置范围分开），余数是 48 时低 4%（6 个排列都低，范围分开）。修改前的耗时不随位置变（各格在 17.78 到 18.45 ms 之间）。
+为什么是这几个位置没有查。元表的表头和它的节点指针在不在同一条缓存行解释不了它：表在余 48 的位置时两者分在两条缓存行，不慢；表在余 8 的位置时两者在同一条，慢。
+元表不是弱表的两种对照不随位置变（另一次测量，各 6 个排列，量法相同，1 分钟 load 2.4 到 5.5；这段脚本里同样长度的填充在两个版本上落在不同的位置，按各自读到的位置对齐，两个版本都量到的位置各有六个）：`{name = "v"}`、State 里另有一张弱表时六个位置的比值是 1.00 到 1.03，范围都重叠
+（上表这一行是 1.02、范围分开，这一次同一个位置上是 1.00）；State 里没有 `"__mode"` 这个字符串时六个位置都是 0.93 到 0.94，范围都分开。
+所以多出来的时间只在「每张表各有一张带 `__mode` 的元表、并且表落在上面那几个位置」时出现，量到的最多一成一；20 万张弱表共用一个元表时修改后低 18%。
 
 一段不停分配、由阈值触发回收的脚本，量的是整段脚本的耗时：
 
@@ -1733,6 +1753,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   容量正好 1024 的保留，1025 的释放；容量 4096、这一轮记了 1024 个节点的保留，记了 1023 个的释放。没有用到的四种是一次没有弱表的完整回收。
   用例里的 8 和 1024 是写死的数，不从 `unsettledKeysIdleRounds`、`minKeptUnsettledKeys` 两个常量推导，所以只改常量的值它也失败），
   `TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`（一轮记 4096 个节点、接着 7 轮什么都不记，重复两遍，数组一直留着；再来一轮什么都不记的，连续够 8 轮，数组被释放），
+  `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`（容量 4096、前面已经 7 轮空闲，这一轮清条目而不记节点：清掉 1024 个字符串键条目的保留，并且轮数从头数起，之后再过 8 轮空闲才释放；清掉 1023 个的释放；清掉 1024 个数字键条目的释放，数字键的条目不留下要记的节点），
   `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`（被回看的节点分属两张弱表，两张表的 gen 都加一），
   `TestMarkRoots_DropsWhatAnUnfinishedCollectionListed`（手工在三个列表里各留一项，`markRoots` 之后三个列表都是空的）。
 - `test/difftest`：`TestDiff_WeakTables` 十四段，每段记下 `lua5.1` 的输出并与本机的 `lua5.1` 核对，望舒按「普通回收 / 每个安全点都回收」两种方式各执行一遍。
@@ -1762,23 +1783,26 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 |---|---|
 | `deadOnWeakSide` 里字符串也算死（去掉标活和它后面的 `return false`） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_WeakTables`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestRemovedStringKeysOfWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringKeyOfAnEntryClearedForItsValue`、`TestWeak_StringsAreNotCleared` |
 | `deadOnWeakSide` 里字符串不算死，但不标活（条目留下了，字符串照样被释放） | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode`、`TestWeak_KeptStringStaysTheKeyOfAClearedNodeInAStrongTable`、`TestWeak_StringsAreNotCleared`；`TestRemovedStringKeysOfWeakTables` 不结束（到 120 秒的超时）；跳过它（`-skip`）之后，被它挡住的 `TestDiff_WeakTables` 也失败 |
-| `clearWeakTable` 里走到「已清条目留下的、字符串还没标活的节点」时不等，马上把键换成占位值 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
-| `clearWeakTables` 里不回看记下来的节点（去掉对 `clearDeadStringKeys` 的调用，只把记录清空） | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
-| `clearWeakTable` 里走到这种节点时既不记下来也不换键 | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
+| `clearWeakTable` 里走到「已清条目留下的、字符串还没标活的节点」时不等，马上把键换成占位值 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
+| `clearWeakTables` 里不回看记下来的节点（去掉对 `clearDeadStringKeys` 的调用，只把记录清空） | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
+| `clearWeakTable` 里走到这种节点时既不记下来也不换键 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromDebugNamesOfClearedEntries`、`TestDiff_NextFromFixedKeysOfClearedEntries`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestDiff_NextFromKeysOfClearedEntries`、`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestWeak_ClearedEntryAssignedNilKeepsItsMark`、`TestWeak_ClearedEntryDoesNotKeepItsStringKey`、`TestWeak_ClearedEntryKeepsItsMarkWhenRelinked`、`TestWeak_StringKeyOfAnEntryClearedForItsValue` |
 | `clearDeadStringKeys` 回看时不看字符串的颜色，记下来的节点一律换键 | `TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestDiff_NextFromKeysHeldByWeakTables`、`TestWeak_KeptStringStaysTheKeyOfAClearedNode` |
 | `clearDeadStringKeys` 换键之后不更新表的 gen | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
 | `clearDeadStringKeys` 结束时不清空记录（下一轮的 `markRoots` 会清空它，所以脚本看不出差别） | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
-| `clearDeadStringKeys` 从不释放记录用的数组 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
-| `clearDeadStringKeys` 每次都释放记录用的数组 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
-| `clearDeadStringKeys` 里「用到不足四分之一」改成「一个都没用到」 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
-| 同一处，改成「用到不足一半」 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
-| 同一处，「容量超过 1024」改成「容量超过 4096」 | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
-| 同一处，连续 7 轮就释放 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
-| 同一处，连续 9 轮才释放 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
-| 同一处，一轮用不到四分之一就释放 | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
-| 同一处，用够四分之一的一轮不把连续的轮数清零 | `TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
-| 不动比较式，只把常量 `unsettledKeysIdleRounds` 从 8 改成 1、2、7、9（各一次） | `TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
-| 不动比较式，只把常量 `minKeptUnsettledKeys` 从 1024 改成 512、4096（各一次） | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| `clearDeadStringKeys` 从不释放记录用的数组 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
+| `clearDeadStringKeys` 每次都释放记录用的数组 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes` |
+| `clearDeadStringKeys` 里「用到不足四分之一」改成「一个都没用到」 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| 同一处，改成「用到不足一半」 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| 同一处，「容量超过 1024」改成「容量超过 4096」 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge` |
+| 同一处，连续 7 轮就释放 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
+| 同一处，连续 9 轮才释放 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
+| 同一处，一轮用不到四分之一就释放 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
+| 同一处，用够四分之一的一轮不把连续的轮数清零 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
+| 同一处，清掉的字符串键条目不计入这一轮用到的项数 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`（第一段） |
+| `clearWeakTable` 里清掉的条目不管键是不是字符串都计数 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`（数字键的一段） |
+| `markRoots` 开头不把清掉的条目数归零 | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`（第一段：之后空闲的各轮都被当成用到了 1024 项，数组不再释放） |
+| 不动比较式，只把常量 `unsettledKeysIdleRounds` 从 8 改成 1、2、7、9（各一次） | `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate` |
+| 不动比较式，只把常量 `minKeptUnsettledKeys` 从 1024 改成 512、4096（各一次） | `TestClearWeakTables_GivesBackAListThatGotTooLarge`；改成 4096 时还有 `TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne` |
 | `clearDeadStringKeys` 只给第一张被回看的表更新 gen（`n.t != bumped` 改成 `bumped == 0`） | `TestClearWeakTables_EveryTableThatLosesAKeyGetsANewGen` |
 | `clearWeakTables` 在这一轮没有弱表时提前返回（不经过 `clearDeadStringKeys`） | `TestClearWeakTables_GivesBackAListThatGotTooLarge` |
 | `markRoots` 开头不清空 `weakList`、`unsettledKeys`、`deadKeyList` | `TestMarkRoots_DropsWhatAnUnfinishedCollectionListed` |
@@ -1789,11 +1813,11 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
 | `sweep` 里留下来的对象不清回收器专用的三位（去掉 `ClearScratchFlags`） | `TestDiff_WeakTables`、`TestMarkMetatable_LooksOncePerCollection`、`TestWeakMode_NothingLeftInTheHeaders`、`TestWeakMode_SetAfterTheMetatable` |
 | `markMetatable` 里不置 `TableFlagModeKnown`（每张表都重新读元表的 `__mode`） | `TestMarkMetatable_LooksOncePerCollection` |
 | `markMetatable` 里读到的模式不写进元表的表头（去掉 `h = object.SetFlags(h, flags)`） | `TestMarkMetatable_LooksOncePerCollection` |
-| `markMetatable` 里不标记元表（不改颜色、不进灰色栈） | 22 个：`TestMarkMetatable_LooksOncePerCollection`、`TestWeakMode_NothingLeftInTheHeaders`、`TestWeakMode_SetAfterTheMetatable`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_StringsAreNotCleared`、`TestGCStress_AllocHeavy`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestTableForeach_PanicInCallbackReleasesTheValue`，其余 13 个是用到元表的差分测试（`TestDiff_WeakTables`、`TestDiff_ClearWhileTraversing` 等） |
+| `markMetatable` 里不标记元表（不改颜色、不进灰色栈） | 23 个：`TestMarkMetatable_LooksOncePerCollection`、`TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`、`TestWeakMode_NothingLeftInTheHeaders`、`TestWeakMode_SetAfterTheMetatable`、`TestWeak_StringValueOfAnEntryClearedForItsKey`、`TestWeak_StringsAreNotCleared`、`TestGCStress_AllocHeavy`、`TestOfficialSuite`、`TestOfficialSuiteHostTriggered`、`TestTableForeach_PanicInCallbackReleasesTheValue`，其余 13 个是用到元表的差分测试（`TestDiff_WeakTables`、`TestDiff_ClearWhileTraversing` 等） |
 | `markMetatable` 里元表进了灰色栈，但改过的表头不写回（去掉末尾的 `SetHeader`） | `TestMarkMetatable_LooksOncePerCollection` |
 | `markMetatable` 里 `__mode` 不是 nil 也不是字符串时把两位都置上 | `TestDiff_WeakTables`、`TestWeakMode_Values` |
 | `object.FlagScratchMask` 从 `0xE` 改成 `0xF`（把各类型私有的第 0 位也算成回收器专用） | 34 个：回收过一次之后，留下来的对象的第 0 位都被清掉（表和 userdata 的「有元表」、闭包的「宿主函数」、upvalue 的「已关闭」），用到这些对象的差分、压力、API 和官方套件测试都失败（`TestGC_CollectMidExecution`、`TestDiff_RandomScripts`、`TestGCStress_SeedCorpus`、`TestOfficialSuite` 等）；`internal/crescent` 在 `TestFinalizer_GCRunsUserDataGC` 上 panic，这个包里排在它后面的测试没有执行。`table.go` 里的编译期断言只管模式位在不在掩码里，拦不住这一种 |
-| `markRoots` 里把 `c.modeKey = c.findInterned(modeName)` 改成 `c.modeKey = 0` | 36 个：`TestWeakMode_*` 5 个、`TestWeak_*` 13 个、`TestMarkMetatable_LooksOncePerCollection`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`，其余是用到弱表的差分和 API 测试（`TestDiff_WeakTables` 等），以及 `internal/crescent` 里用一张弱值表作探针的 `TestDeadKey_ObjectDiesAndKeyIsReplaced`；另外 `TestOfficialSuite` 的 `closure.lua` 不结束（到 120 秒的超时，同一个包里排在它后面的测试因此没有执行） |
+| `markRoots` 里把 `c.modeKey = c.findInterned(modeName)` 改成 `c.modeKey = 0` | 37 个：`TestWeakMode_*` 5 个、`TestWeak_*` 13 个、`TestMarkMetatable_LooksOncePerCollection`、`TestClearWeakTables_RecordsOnlyTheUnsettledNodes`、`TestClearWeakTables_GivesBackAListThatGotTooLarge`、`TestClearWeakTables_KeepsTheListWhileCollectionsThatRecordAlternate`、`TestClearWeakTables_ACollectionThatClearsEntriesIsNotAnIdleOne`，其余是用到弱表的差分和 API 测试（`TestDiff_WeakTables` 等），以及 `internal/crescent` 里用一张弱值表作探针的 `TestDeadKey_ObjectDiesAndKeyIsReplaced`；另外 `TestOfficialSuite` 的 `closure.lua` 不结束（到 120 秒的超时，同一个包里排在它后面的测试因此没有执行） |
 | `object.TableGetStr` 里把沿冲突链前进的 `i = int32(a.WordAt(base + 16))` 改成 `i = -1` | `TestDiff_WeakTables`、`TestTableGetStr` |
 | `object.TableGetStr` 里把比较键的条件改成恒真 | `TestDiff_WeakTables`、`TestTableGetStr` |
 | `Collect` 结尾去掉 `c.stopped = false` | `TestCollect_EndsAScriptsStop`、`TestCollect_EndsAStop`、`TestCollect_EndsAStopInTheGCPendingWord`、`TestDiff_GCStopEndedByCollectOrStep` |
