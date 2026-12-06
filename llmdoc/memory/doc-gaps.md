@@ -158,10 +158,10 @@
 
 - **【已完成 2026-11-30，#394】P3 升层代码里的元方法让值栈搬了位置之后，升层代码继续按旧位置读写寄存器** — Wasm 一侧把寄存器基址放在局部变量里，只有 `CALL` 和继续循环的 `TFORLOOP` 在助手返回之后刷新它；
   算术、取负、连接、比较、表读写、全局变量读写、方法查找的助手调用的元方法让值栈换了栈段之后，升层代码用的还是旧地址，默认阈值下就出现；泛型 for 的迭代器在结束循环的那一次调用里让值栈搬位置也一样。
-  现在这些助手在值栈搬过位置时返回一个专门的状态，Wasm 一侧据此重新读基址；泛型 for 结束时经中转字读。记录在 [P3 implementation-progress §19.2](../../docs/design/p3-wasm-tier/implementation-progress.md)。
+  现在这些助手把这一帧寄存器现在的地址作为返回值交给 Wasm 一侧，Wasm 一侧每次都用它作基址；泛型 for 结束时经中转字读。记录在 [P3 implementation-progress §19.2](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【已完成 2026-11-30，#395】P3 循环跳回处的检查点助手不先同步 Go 一侧的帧深度和栈顶** — 它触发的回收如果执行 Lua 写的终结器，终结器的帧会建在调用方的寄存器中间。
-  现在没有入口能登记终结器，脚本走不到；助手已经改成先同步。`NewTable`、`SetList`、`Closure` 三个助手末尾的回收执行的终结器让值栈搬位置时，也已经改成把这件事告诉升层代码。
+  现在没有入口能登记终结器，脚本走不到；助手已经改成先同步。`NewTable`、`SetList`、`Closure` 三个助手末尾的回收执行的终结器让值栈搬位置时，升层代码同样从助手的返回值拿到新的基址。
   记录在 [P3 implementation-progress §19.3](../../docs/design/p3-wasm-tier/implementation-progress.md)。
 
 - **【已完成 2026-11-30，#399】P3 升层函数在自己的助手返回之前被再次进入时结果错误或报内部错误** — 元方法的处理函数、泛型 for 的迭代器里又调用同一个升层函数，
@@ -170,6 +170,9 @@
 
 - **P3 共享表占满之后，没有槽位的函数递归时每一层都嵌套一次 `Run`，再进入的水位管不到** — 结果正确，19000 层约 110 ms（解释器 5 ms），每层一个各占一段栈的 wazero `Function`。
   登记在 [#417](https://github.com/Liam0205/wangshu/issues/417)。
+
+- **【未修，产品缺陷】P3 升层的循环执行当中，宿主函数启用步数预算或者换上已取消的 context，这个循环看不到** — 循环配额字只在进入升层代码和配额用完时装填，
+  `SetStepBudget`、`SetContext` 不动它；循环开始之前就启用的预算和 context 不受影响。登记在 [#431](https://github.com/Liam0205/wangshu/issues/431)。
 
 - **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
   登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
