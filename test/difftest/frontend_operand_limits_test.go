@@ -55,12 +55,20 @@ var jumpListFarCases = []struct{ name, gen string }{
 	{"or_with_a_comparison", `"local a, b, x local r = a or {" .. rep("x,", 131080) .. "} == b"`},
 }
 
+// operandLimitCasesTooLargeForRace are the two cases with 262143 entries in one table. Under the
+// race detector they take 1.6 and 0.7 GiB; the same two limits are tested without a State in
+// internal/frontend/compile (TestFunctionLiteralAndConstantCounts).
+var operandLimitCasesTooLargeForRace = map[string]bool{"function_literals": true, "constants": true}
+
 // TestDiff_OperandLimits compiles each source with loadstring at its limit and one past it, and
 // compares with lua5.1 where one is installed and with the recorded result otherwise.
 func TestDiff_OperandLimits(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range operandLimitCases {
 		t.Run(c.name, func(t *testing.T) {
+			if raceEnabled && operandLimitCasesTooLargeForRace[c.name] {
+				t.Skip("too much memory under the race detector")
+			}
 			src := fmt.Sprintf(`
 local rep = string.rep
 local function numbers(n)
