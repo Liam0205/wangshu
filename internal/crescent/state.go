@@ -331,8 +331,7 @@ type State struct {
 	// call_indirect argument. The base of the frame that goes on running is
 	// written for the caller to read after call_indirect returns, by the
 	// callee's return fast path in Wasm or by publishRegBase from DoReturn and
-	// TailCall; publishRegBase also writes it from okStatus, when a helper
-	// found the value stack moved, and from TForLoop when the loop ends. Every
+	// TailCall; publishRegBase also writes it from TForLoop when the loop ends. Every
 	// reader reads the word before it calls anything else, so a value is never
 	// read after a later write. 0 = not allocated (also allocated in non-p3
 	// builds, so the offset logic is unified).
@@ -530,9 +529,9 @@ func NewWithOptions(arenaOpts arena.Options) *State {
 	st.openGuardRef = a.AllocWords(1)
 	a.SetWordAt(st.openGuardRef, 0)
 	// top mirror word (PW10 zero-cross ①): the linear-memory mirror of the main
-	// thread's stack top th.top (slot index); the Wasm-side frame build/teardown
-	// writes it without going back to Go to change th.top (the GC stack-root scan
-	// upper bound). Stores the slot index → grow-safe.
+	// thread's stack top th.top (slot index). setTop writes it with every change
+	// of th.top; a compiled caller writes its own top back after a call returns.
+	// Stores the slot index → grow-safe.
 	st.topRef = a.AllocWords(1)
 	a.SetWordAt(st.topRef, 0)
 	// proto cache base mirror word (PW10 zero-cross infra-b): the byte base of the
@@ -639,10 +638,9 @@ func (st *State) visitThreadValues(th *thread, seen map[*thread]bool, visit func
 	if seen != nil {
 		seen[th] = true
 	}
-	// PW10 zero-cross ①: the GC stack-root scan upper bound reads liveTop() (after
-	// the Wasm frame build/teardown changes the top word, the segment is
-	// authoritative); when ① lands the Wasm has not yet written the word, so
-	// liveTop equals th.top and the flip is a zero behavior change.
+	// PW10 zero-cross ①: the GC stack-root scan upper bound reads liveTop(), the
+	// top word, which a compiled caller may have written since Go last set
+	// th.top (it writes its own top back after a call returns).
 	top := th.liveTop()
 	for i := 0; i < top; i++ {
 		visit(th.slot(i))
