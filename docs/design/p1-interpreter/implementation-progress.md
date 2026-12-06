@@ -2000,6 +2000,8 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   - `test/difftest` 的 `TestDiff_OperandLimits`（每种构建）：上表的十三种写法各在上限处用 `loadstring` 编译并执行、在上限加 1 处要求编译不通过；十二种相隔太远的跳转链
     （七种链上有第三个节点，五种只有两个节点、回填的目标离后一个节点近）要求 `loadstring` 返回 nil 和 `control structure too long`；
     与 `lua5.1` 比较，没有装 `lua5.1` 时与记下来的结果比较。
+    带 `-race` 构建时跳过函数字面量和常量两种（各 262143 项）：这两段在 `-race` 下各占 1.6 GiB 和 0.7 GiB，整个测试的峰值是 2.1 GiB，跳过之后是 0.35 GiB（不带 `-race` 是 0.8 GiB，不跳过）。
+    CI 里带 `-race` 的是各平台的 `go test` 一步；`make difftest-*` 不带 `-race`，这两种照常执行。同样的两个上限在 `internal/frontend/compile` 的 `TestFunctionLiteralAndConstantCounts` 里不经 State 再测一遍，那个包带 `-race` 的峰值是 1.0 GiB。
   - 把 `stmt.go`、`funcstate.go`、`codegen.go` 换回修改前（`go test -overlay`）：`TestNumericForBodyAtTheJumpLimit` 的 131071 一段失败；`TestJumpListMembersTooFarApart` 十二段 panic
     （只有两个 `break`、`if` 语句后面接 `while` 的 `break`、`if` 的分支、两个操作数的 `or` 四段修改前就报错，通过）；`TestIfWithoutElseAtTheJumpLimit` 三段失败；
     `TestFunctionLiteralAndConstantCounts` 两段 262144 的失败；`TestDiff_OperandLimits` 十八段失败（数值 for、三种没有 `else` 的 `if`、函数字面量、常量、十二种跳转链）。
@@ -2110,7 +2112,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   字面量直接作条件的 `if false then … end` 现在与 `local dbg = false  if dbg then … end` 是同一个样子的字节码（`LOADBOOL`、`TEST`、`JMP`），分不开，所以它恒假的分支体也计入大小。
   修改前它是一条 `JMP`，分支体不可达、不计入；分支体够长、函数里又有调用时，函数从不升层变成升层：
   `for i = 1, 3 do if false then c = c + 1 … c = c + 6 end c = c + a end local rs = tostring(c) return rs`（分支体里六条加法）修改前 18 条指令、可达 11 条，不升层；现在 20 条、计入大小的 19 条，升层。
-  两种写法只能按同一种办法数，选的是不让 master 上升层的函数退回解释器的那一种。
+  两种写法只能按同一种办法数，选的是让字节码没有变的函数升层与否不变的那一种（master 上升层的不退回解释器）。
   这五个内核的耗时（P4，量法同上面的耗时表，每个内核调 30 万次，master 对现在；先量了 6 个排列，又换排列量了两次各 12 个；括号里是现在更慢的排列数）：
 
   | 内核 | 6 个排列，load 1.7 到 2.7 | 12 个排列，load 2.5 到 3.7 | 另外 12 个排列，load 2.2 到 3.0 |
@@ -2121,7 +2123,21 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | `if false then`（六条加法）`end`，master 上不升层 | 90.58 → 101.21 ms，1.12（4 个） | 92.03 → 93.64 ms，1.02（8 个） | 93.81 → 97.22 ms，1.04（8 个） |
 
   表里是各排列中位数的中位数。十一格的两组范围都重叠：同一个内核在不同排列上相差一成上下，两个方向都有（例如第一行 6 个排列里有一个是 104.07 对 97.35）。
-  前三行在 master 和现在都升层，没有量到分得开的差别。最后一行 master 由解释器执行、现在升层，也没有量到分得开的差别：这个内核升层与否耗时相近。
+  前三行在 master 和现在都升层，没有量到分得开的差别。最后一行 master 由解释器执行、现在升层，在这个内核上也没有量到分得开的差别：它能执行到的 11 条指令配一次调用，离 16 条的界线不远，升层与否耗时相近。
+  升层与否差得多的函数上，恒假的分支体计不计入大小量得出来，而且两个方向都有。下面四个内核各量 6 个排列（量法同上；前两个调 30 万次，1 分钟 load 3.0 到 4.0；后两个调 3 万次，load 2.3 到 2.5；
+  第一个内核是独立审查提出的）。「另一种数法」是在可达的块之外只加被 `LOADBOOL` 越过的测试、不加恒假的一侧；方括号里是进入升层代码的次数：
+
+  | 内核 | master | 现在 | 另一种数法 |
+  |---|---|---|---|
+  | `if false then`（30 条加法）`end local a = tonumber(c) local b = tonumber(a) return b` | 42.35 / 43.48 / 45.14 [0] | 64.51 / 64.98 / 65.62 [299800] | 43.52 / 44.37 / 44.97 [0] |
+  | 同一个函数写成 `local DEBUG = false  if DEBUG then … end` | 64.71 / 64.97 / 65.17 [299800] | 64.95 / 65.38 / 66.05 [299800] | 44.03 / 44.49 / 45.55 [0] |
+  | `if false then`（20 条加法）`end for i = 1, 100 do s = s + i end local r = tostring(s) return r` | 50.58 / 51.11 / 51.77 [0] | 17.43 / 17.85 / 18.58 [29990] | 50.67 / 51.44 / 51.79 [0] |
+  | 同一个函数写成 `local dbg = false  if dbg then … end` | 17.51 / 17.58 / 18.46 [29990] | 17.34 / 17.95 / 18.51 [29990] | 50.91 / 51.41 / 51.75 [0] |
+
+  第一行（两次调用、别的指令很少）现在比 master 慢 49%，第三行（一个一百圈的循环）现在是 master 的 0.35 倍，两行的范围都分开。第二、四行的字节码修改前后相同，现在与 master 的范围重叠；
+  换成另一种数法，第二行会快 32%，第四行会慢到 2.9 倍。也就是说这个取舍对调用占多数的函数和循环占多数的函数方向相反：密度条件拿指令条数估计「调用之外的工作量」，从不执行的指令也被算了进去，
+  这在 master 上对 `local dbg = false  if dbg then … end` 的写法就是这样。现在的数法保证的是字节码没有变的函数升层与否不变；`if false then … end` 的字节码变了，它跟着另一种写法走，快慢两种后果都有。
+  字面量条件要不要回到一条 `JMP`（那样它的分支体又不计入大小）登记在 [#413](https://github.com/Liam0205/wangshu/issues/413)。
   还有一类写法在这次改动之后从升层变成不升层，没有处理：取值的写法少一条指令（`x and true or false`、`false and x`、`true or x`），函数的指令条数修改前正好压在一个按条数算的阈值上时，修改后低于它。量到的有三个阈值：
   升层的最短长度（`MinPromotableCodeLen`，10 条）：`local function K(x, n) local v = x and true or false n = n + 1 return v end` 修改前 10 条、修改后 9 条，P4 默认阈值下调 400 次，进入升层代码从 200 次变成 0 次；多一条 `n = n + 1` 的函数两边都是 200 次。
   P3 对没有循环的函数要求的 32 条（`straightLineMinCodeLen`）：`local v = x and true or false` 后面接 23 条 `c = c + 1` 再 `return c`，修改前 32 条、修改后 31 条，P3 默认阈值下调 400 次，从 200 次变成 0 次；接 24 条的两边都是 200 次。
