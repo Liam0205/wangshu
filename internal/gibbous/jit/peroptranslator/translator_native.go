@@ -51,9 +51,8 @@ type nativeCode struct {
 	retPC int32
 
 	// callICs / callSitePCs are the per-CALL-site inline cache (issue
-	// #50). The Go-side dispatcher for HelperCall populates them: after
-	// a successful host.CallBaseline for a Lua or plain host callee,
-	// before the call for a math intrinsic (see the HelperCall case of
+	// #50). The Go-side dispatcher for HelperCall populates them after
+	// a successful host.CallBaseline (see the HelperCall case of
 	// dispatchHelper). The mmap segment consults them to gate the
 	// in-segment frame build and the intrinsic fast path.
 	//
@@ -64,6 +63,11 @@ type nativeCode struct {
 	// as read-only after translate keeps concurrent Run safe).
 	callICs     []CallIC
 	callSitePCs []int32
+
+	// hostCalleeForgets counts the ForgetHostCallee calls this code has
+	// received: the host closures of math intrinsics the collector has
+	// freed while the code was installed.
+	hostCalleeForgets uint64
 }
 
 func (c *nativeCode) Proto() *bytecode.Proto { return c.proto }

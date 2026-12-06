@@ -1129,9 +1129,9 @@ func (st *State) CalleeSeg2SegRetCount(protoID uint32) int32 {
 
 // ObserveCallCallee snapshots the callee shape at R(A) for the issue
 // #50 Spike 1 per-CALL-site inline cache. Returns a packed uint64 the
-// PJ10 native dispatcher uses to populate the IC: after
-// host.CallBaseline succeeds, or before the call when the callee is a
-// math intrinsic (issue #372).
+// PJ10 native dispatcher uses to populate the IC after
+// host.CallBaseline succeeds. The dispatcher drops the observation of a
+// math intrinsic when a host closure was freed during the call (issue #372).
 //
 // Packing (matches jit.P4HostState.ObserveCallCallee):
 //
