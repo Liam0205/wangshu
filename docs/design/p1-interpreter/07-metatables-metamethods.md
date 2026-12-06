@@ -775,7 +775,7 @@ equal(a, b):
 - **处理器取自 a 的元表，b 的处理器只用来核对**（`get_compTM`）：a 没有 `__eq` 直接 false，不会退而用 b 的；两个元表不是同一张时，b 的 `__eq` 要与 a 的相等才用，否则也是 false。
 - **两个元表是同一张时不比较处理器**，直接用它；不是同一张时两个处理器按 rawequal 比较（数字按数值）。这两条只在处理器是数字时看得出来：
   同一张元表里 `__eq = 0/0`，处理器被取用（接着报「调用一个 number」）；两张元表各放一个 NaN，rawequal 为假，结果是不相等；
-  一张放 `0`、一张放 `-0`，rawequal 为真，处理器被取用。实现是 `internal/crescent/execute.go` 的 `eqHandler`;解释器主循环的 EQ 和升层代码用的宿主助手(经 `doCompare`)都经 `eqByHandler` 调它。
+  一张放 `0`、一张放 `-0`，rawequal 为真，处理器被取用。实现是 `internal/crescent/execute.go` 的 `eqHandler`；解释器主循环的 EQ 和升层代码用的宿主助手（经 `doCompare`）都经 `eqByHandler` 调它。
 - **处理器不要求是函数**（§2.4）：`__eq` 是带 `__call` 的表时被调用，是数字、字符串、布尔值时报 `attempt to call a <type> value`。
 - **结果取真值**(`truthy`,[01](./01-value-object-model.md) §6):`__eq` 返回任意值,非 nil/false 即视为相等。
 - **`EQ` 指令的 `bool(A)`**:05 §4.4 的 `比较结果 ≠ bool(A) ⇒ pc++`。`equalMeta` 返回 bool 结果,由 05 的 EQ case 套用 `bool(A)` 逻辑。
