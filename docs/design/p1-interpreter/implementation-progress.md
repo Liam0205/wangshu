@@ -2171,9 +2171,9 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
     一个只能以出错离开（唯一的 `RETURN` 在 `until false` 后面），要求不升层（那条 `RETURN` 不算出口；它经 `pcall` 调用，`pcall` 不进入升层代码，所以看的是升层的函数个数）。
     `internal/gibbous/jit/peroptranslator` 的 `TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`：五段手写的指令序列上核对可达的指令条数和按普通边数到的条数
     （比较加测试 7 和 8，字面量加测试 3 和 5，`C` 不为 0 的 `LOADBOOL` 越过一条指令再到测试 3 和 5，没有 `LOADBOOL` 的 4 和 4，`JMP` 越过的指令 2 和 2）。
-  - `test/difftest` 的 `TestTiered_DeadBranchWithCodeATierDeclines`（P3、P4）七个内核：恒假的一侧里是 P3 不翻译的指令（字符串常量装进寄存器、与字符串常量连接、以调用结尾的表构造式），
-    写法是 `if false`、`while false`、`false and "s"`、`true or {g()}`，后两种各有一个 `TESTSET` 的版本。要求正好进入升层代码 14 次；去掉 P3 的规则时 P3 上是 0 次。
-    恒假一侧是多值调用 `f(g())` 的内核没有放进去：修改前后两个升层都不编译它们（各调 400 次，进入 0 次）。
+  - `test/difftest` 的 `TestTiered_DeadBranchWithCodeATierDeclines`（P3、P4）九个内核：恒假的一侧里是 P3 不翻译的指令（字符串常量装进寄存器、与字符串常量连接、以调用结尾的表构造式、最后一个实参是调用的调用 `f(g())`），
+    写法是 `if false`、`while false`、`false and "s"`、`true or {g()}`，后两种各有一个 `TESTSET` 的版本，另有 `if false then c = c + f(g()) end` 和 `true or f(g())`。要求正好进入升层代码 18 次；去掉 P3 的规则时 P3 上是 0 次。
+    最后两个内核里的 `f`、`g` 是局部函数。它们是脚本定义的全局函数时，内核在修改前后两个升层上都不编译（各调 400 次，进入 0 次），那是因为调用了分析不出来的全局函数（`ReasonUnknownCall`），调用写在哪里都一样，与恒假的一侧无关，所以这种写法测不到这两条规则。
     `internal/gibbous/wasm` 的 `TestCFG_TestOfABooleanLiteral`（P3）：手写的五条指令上核对测试所在的块只有一个后继、恒假一侧的块不可达、`SupportsAllOpcodes` 因此接受或者拒绝
     （那一侧放的是字符串常量的 `LOADK`），八种组合加测别的寄存器的两种；`TestCFG_TestOfABooleanLiteral_NotInTheSameBlock`：别处能跳到的测试仍有两个后继。
     `TestTranslate_TestOfABooleanLiteral`（P3）：把同样的五条指令编译出来执行，从寄存器里读出走的是哪一侧、`TESTSET` 有没有赋值，八种组合。
@@ -2187,20 +2187,21 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   | `goIfFalse` 对字面量 `true` 发一条 `JMP` | `TestBooleanLiteralOperandIsTested` 三段，`TestSetListBatchWordIsLeftAlone` 的 `true or`，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的 `true or` |
   | `goIfTrue` 把字面量 `false` 当成恒真（不跳） | `TestBooleanLiteralOperandIsTested` 的第一段，`TestBooleanLiteralConditionIsTested` 四段，`TestDiff_BooleanLiteralShortCircuit`，`TestDiff_StatementBeforeBooleanLiteral`，`TestDiff_ConstructorBeforeBooleanLiteral` 的三段（作条件的三种），另有 `TestConformance` 三段、`TestDiff_MethodNameBeyondRKRange` 四段、`TestDiff_RandomScripts` 和官方测试套 |
 
-  P4 控制流图的那条规则（`loadBoolContinuation`）另外做了七种改法，P4 构建，跑 `internal/gibbous/jit/peroptranslator`、`internal/crescent` 两个包，以及 `test/difftest` 里名字以 `TestTiered`、`TestP4`、`TestAuto` 开头的测试和上面三个 `TestDiff_`：
+  P4 控制流图的那条规则（`loadBoolContinuation`）另外做了八种改法，P4 构建，跑 `internal/gibbous/jit/peroptranslator`、`internal/crescent` 两个包，以及 `test/difftest` 里名字以 `TestTiered`、`TestP4`、`TestAuto` 开头的测试和上面三个 `TestDiff_`：
 
   | 改法 | 失败的测试 |
   |---|---|
+  | 去掉规则（边只到 `LOADBOOL` 的落点） | `TestPJ10Native_CFG_LoadBoolPastItsTest` 九段，`TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestTiered_DeadBranchBehindBooleanLiteral`（进入 0 次），`TestTiered_DeadBranchWithCodeATierDeclines`（进入 8 次，应为 18 次），`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 两段 |
   | 测试走哪一侧算成相反的 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 九段，`TestPJ10_Compare_NaN_LTLE` 两段，`TestTiered_BooleanLiteralShortCircuit`，`TestTiered_BooleanLiteralCondition`，`TestTiered_DeadBranchBehindBooleanLiteral` |
   | 经过 `TESTSET` 时不做它的赋值 | `TestTiered_BooleanLiteralShortCircuit`，`TestTiered_DeadBranchBehindBooleanLiteral`，`TestTiered_DeadBranchWithCodeATierDeclines` |
   | `TESTSET` 不走跳转的一侧时也赋值 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 两段（不赋值的两种） |
   | 只认 `TEST`，不认 `TESTSET` | `TestPJ10Native_CFG_LoadBoolPastItsTest` 四段，`TestTiered_DeadBranchBehindBooleanLiteral`，`TestTiered_DeadBranchWithCodeATierDeclines` |
   | `TEST` 测的是别的寄存器时也越过它 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段 |
   | `TESTSET` 测的是别的寄存器时也越过它 | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段 |
-  | 不看 `LOADBOOL` 自己的 `C` | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段，`TestPJ10_Compare_NaN_LTLE` 两段，`TestDiff_BooleanLiteralShortCircuit`，`TestTiered_StepBudgetLineInWhileAndRepeat` 两段，`TestTiered_ContextCancelLineInLoops` 两段 |
+  | 不看 `LOADBOOL` 自己的 `C` | `TestPJ10Native_CFG_LoadBoolPastItsTest` 一段，`TestPJ10Native_CFG_PlainEdgesReachTheTestAndBothSides`，`TestPJ10_Compare_NaN_LTLE` 两段，`TestDiff_BooleanLiteralShortCircuit`，`TestTiered_StepBudgetLineInWhileAndRepeat` 两段，`TestTiered_ContextCancelLineInLoops` 两段，`TestP4_FunctionSizeCountsWhatALoadBoolPasses` 一段 |
 
-  第三行和第五、六行只有手写指令序列的那个测试看得到：前端给布尔字面量生成的测试总是走跳转的一侧，测的也总是刚装进去的那个寄存器，另外几种情况脚本写不出来。
-  第一行的改法下 `TestTiered_DeadBranchWithCodeATierDeclines` 不结束（`while false do … end` 成了死循环），`test/difftest` 以超时结束。
+  第四行和第六、七行只有手写指令序列的那个测试看得到：前端给布尔字面量生成的测试总是走跳转的一侧，测的也总是刚装进去的那个寄存器，另外几种情况脚本写不出来。
+  第二行的改法下 `TestTiered_DeadBranchWithCodeATierDeclines` 不结束（`while false do … end` 成了死循环），`test/difftest` 以超时结束。
 
   函数的大小怎么数（`reachableBlocksByPlainEdges` 和 `AnalyzeNative` 里用它的一段）另外做了五种改法，构建和包与上表相同：
 
