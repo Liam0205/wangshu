@@ -284,11 +284,12 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 				if e != nil {
 					return e
 				}
-				// __eq/__lt/__le handler may re-enter execute → refresh ci
+				// LT or LE (EQ was settled above); a __lt/__le handler may
+				// re-enter execute → refresh ci
 				ci = currentCI(th)
 				proto = st.protoOf(ci)
 				code = proto.Code
-				if profileEnabled && bytecode.Op(i) != bytecode.EQ {
+				if profileEnabled {
 					recordArithMetaHit(&proto.IC[ci.pc-1])
 				}
 			}
