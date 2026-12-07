@@ -238,7 +238,7 @@ realloc 后偏移语义不变(`words[ref>>3]` 自动指向新 backing 的同一�
 扩容策略:**翻倍**(`cap *= 2`),摊还 O(1)。初始容量可配(默认如 64 KiB);上限受 GCRef 48-bit 与 `bump uint32`(本设计 4 GiB)约束——
 单 arena 最大 4 GiB(`bump`/`cap` 用 uint32)。超 4 GiB 需求(罕见)留待把 bump/cap 升 uint64 + GCRef 用满 48-bit(256 TiB),P1 不做。
 实现里 `Options.MaxArenaBytes` 不设时的上限是 2 GiB（`arena.MaxBytes`），留一半余量防 uint32 计算溢出。
-底层数组按 8 字节的字分配，所以上限不是 8 的倍数时向下取到 8 的倍数（`arena.New`）；容量字段和底层数组在同一步里一起换（`setBacking`），换不成时两者都不变。
+底层数组按 8 字节的字分配，所以上限不是 8 的倍数时向下取到 8 的倍数，初始容量向上取到 8 的倍数、但不超过取整之后的上限（`arena.Options.Sizes`，`arena.New` 和 P3 构建建线性内存之前都用它）；初始容量大于给定的上限、或者上限不足 8 字节时 panic。容量字段和底层数组在同一步里一起换（`setBacking`），换不成时两者都不变。
 
 **缩容(`Arena.Compact`,#11 / #296)**:每次收集结束时，收集器按 GC 水位算出下次收集前堆预计要用到的大小
 `target = (live + live × GCPAUSE / 100) × 1.25`(live 是本轮清扫后的存活字节,GCPAUSE 默认 200,即 3.75 × live),

@@ -138,7 +138,7 @@ type Options struct {
 
 **注入点的约定**(P3 实现时必须遵守):
 
-1. **`NewBacking(words uint32)` 必须返回长度恰好为 `words` 的 `[]uint64`**;短了 arena.New 会 panic(P1 已写防御),长了被截断为 `words`(P3 适配器内部允许底层 buffer 长于请求,但要确保返回视图是请求长度——见 §1.5 实代码骨架)。
+1. **`NewBacking(words uint32)` 必须返回长度恰好为 `words` 的 `[]uint64`**;短了 arena 会 panic(`backing size mismatch`);长了不截断:不超过上限时原样接受,超过上限时 panic(`backing of N bytes exceeds max capacity M`)。P3 适配器内部允许底层 buffer 长于请求,但返回的视图正好是请求的长度(见 §1.5 实代码骨架)。
 2. **返回的 slice 必须保证起始 8 字节对齐**——这是 NaN-boxed `uint64` 字段读写的硬约束([01](../p1-interpreter/01-value-object-model.md) §2「GCRef 低 3 bit 恒为 0」与 [06](../p1-interpreter/06-memory-gc.md) §1.1「`[]byte` 起始地址不保证 8 对齐,在某些平台读 `uint64` 会触发非对齐访问」)。wazero memory 以 64 KiB 页为单位,起始天然 64 KiB 对齐,远超 8 字节门槛——本约束自动满足。
 3. **返回的 slice 元素初值必须为零**——arena 的 nullReserve(`words[0] = 0`)与 GCHeader 的 white 颜色字节都依赖此。wazero memory 新分配页的初值是 0(Wasm spec 要求),`memory.grow` 扩展的页同样零填充——本约束自动满足。
 4. **slice 在 arena 不主动调 `setBacking` 之前,其内容稳定**——也即 `NewBacking` 返回的视图在 wazero memory 不发生 `memory.grow` 之前不被替换。P3 适配器把视图替换严格限定在 `setBacking` 路径(§1.6),由 grow 协议触发。

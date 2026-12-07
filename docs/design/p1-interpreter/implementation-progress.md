@@ -1485,29 +1485,54 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 
 - **现象**：`Options.MaxArenaBytes` 不是 8 的倍数（例如 100001、300001）时，arena 第一次要扩到上限，报的是内部错误 `arena: backing size mismatch: want >=100001 bytes, got 100000`，
   这时离上限还远（上限 100001 时底层数组还是 64 KiB）；之后 arena 记的容量比底层数组长，同一个 `State` 上后面的执行可能报 Go 的下标越界。三种构建相同。
+  核对 `arena.New` 对这两个数的处理时在 master 上另外量到三件事，都出在「初始容量和上限各自怎样取整、谁先谁后」上，一起修了：
+  1. 初始容量和上限传同一个不是 8 的倍数的数（都传 100001）时 `NewState` panic，报 `arena: InitialBytes 100008 exceeds MaxBytes 100001`：初始容量先向上取整，再与没有取整的上限比。三种构建相同。
+  2. `InitialArenaBytes` 在 4 GiB 以下 7 个字节以内（0xFFFFFFF9 到 0xFFFFFFFF）时，向上取整在 32 位里回绕成 0。默认构建和 P4 构建上 `NewState` 正常返回，arena 从容量 0 开始（`ArenaCapKB()` 是 16）；
+     P3 构建上报 `memadapter: memory.grow(1 pages) failed (cur=0 need=64 bytes)`。
+  3. P3 构建先按给的初始容量建好 wazero 的线性内存，再调 `arena.New`；`arena.New` 因为初始容量超过上限而 panic 时，线性内存已经建好并且没有人关。初始容量很大时每次这样的 `NewState` 留下几 GiB 的地址空间：
+     初始容量 0xFFFFFFF8 或者第 2 条里的那几个值，一次调用之后进程的虚拟内存多 4.0 GiB；2 GiB 加 1 时多 2.1 GiB。同一个进程里依次用 0xFFFFFFF8、0xFFFFFFF9、0xFFFFFFFF、2 GiB 加 1 调四次：
+     第三次用了 988 毫秒，之后进程的常驻内存是 4.2 GB；第四次没有返回，进程在两秒之内超过量的时候给它设的 6 GiB 内存上限，被杀掉。初始容量只比上限大几个字节的小例子（100002 对 100001）量不出增长。
 - **原因**：`grow64` 在容量超过上限的一半时把新容量直接取成上限，底层数组按字分配（`newCap / 8` 向下取整），比容量短 1 到 7 个字节；容量字段先赋了值，`setBacking` 随后才发现数组不够长而 panic。
-  `arena.New` 对初始容量向上取整到 8，对上限没有处理。
-- **修法**（`internal/arena/arena.go`）：
-  - `arena.New` 把上限向下取到 8 的倍数。上限是「不能超过」的数，所以向下；这样 `grow64` 和 `Compact` 里不会再出现不是 8 的倍数的容量。
+  `arena.New` 对初始容量向上取整到 8（在 32 位里算），对上限没有处理，两个数取整之后才比较。P3 构建的 `newStateArena` 自己读这两个数去建线性内存，不知道 `arena.New` 会不会接受它们。
+- **修法**（`internal/arena/arena.go`、`internal/crescent/arena_p3.go`）：
+  - 两个数的处理收进一个函数 `arena.Options.Sizes`，`arena.New` 和 P3 的 `newStateArena` 都用它，后者在建 wazero runtime 之前调用，所以不被接受的选项在什么都还没建的时候 panic。
+  - 上限向下取到 8 的倍数。上限是「不能超过」的数，所以向下；这样 `grow64` 和 `Compact` 里不会再出现不是 8 的倍数的容量。上限不足 8 字节时 panic（`MaxBytes N is less than a word`）。
+  - 初始容量先与给定的上限比（比的是使用者传进来的两个数，报错里打印的也是这两个数），大于上限就 panic；不大于时在 64 位里向上取到 8 的倍数，超过取整之后的上限就取上限。
+    所以初始容量和上限都传 100001 时 arena 从 100000 字节开始，0xFFFFFFF9 到 0xFFFFFFFF 这几个值在三种构建上都报 `InitialBytes … exceeds MaxBytes …`。
   - `setBacking` 多带一个参数（新的容量），检查通过之后才在同一步里改容量字段和底层数组。底层数组的工厂函数交回的数组不够长时照样 panic，但 arena 还是原来的样子。
+    交回的数组超过上限时单独报 `backing of N bytes exceeds max capacity M`（原来与「不够长」共用一句 `want >=4096 bytes, got 4104`，读起来像是短了）。
 - **测试**：
   - `internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`：九个上限（8 的倍数和不是的，其中 100008、100012、100015 用来分清取整到 8 和取整到 16），把 arena 填到报 `cannot grow`，
     断言容量正好是不超过上限的 8 的倍数、底层数组与容量一样长，剩下的位置逐字分得出去，再要一个字又报 `cannot grow`。
     `TestGrow_BackingTooShortLeavesTheArenaAlone`：工厂函数交回少一个字的数组，断言 panic 之后容量、底层数组、之前写的字都不变，下一次分配同样报错，工厂函数恢复之后扩容成功。
-  - `test/regression` 的 `TestIssue429_ArenaLimitNotAMultipleOfEight`（三种构建）：七个上限，一段脚本把 arena 占满（只接受 arena 到达上限的两种错误），断言容量正好是不超过上限的 8 的倍数，
+    `TestOptionsSizes`：二十三组初始容量和上限，十三组断言得到的两个数，十组断言 panic 的全文。
+    `TestNew_StartsWithTheSizesOfItsOptions`：初始容量和上限都是 100001 时向工厂函数要的正好是 12500 个字，arena 从上限开始、填满之后报 `cannot grow`；四组不被接受的选项不向工厂函数要内存。
+    `TestSetBacking_BackingLongerThanTheCeiling`：工厂函数多交回 4 个字、没有超过上限时原样接受；超过上限一个字时报新的那句，arena 不变。
+  - `test/regression`（三种构建）：`TestIssue429_ArenaLimitNotAMultipleOfEight`，七个上限，一段脚本把 arena 占满（只接受 arena 到达上限的两种错误），断言容量正好是不超过上限的 8 的倍数，
     之后同一个 `State` 上再执行会分配和不会分配的两段脚本各三次、中间 `Collect()`，每一步要么结果正确要么报到达上限的错误。
-  - 把 `arena.go` 换回修改前（`go test -overlay`）：三个测试都失败，`TestNew_MaxBytesRoundedDownToWords` 所在的测试进程另报下标越界；回归测试在三种构建上都报 `backing size mismatch`。
-- **变异**（默认构建，`./internal/arena/ ./internal/crescent/` 和 `test/regression` 的 #420、#429 两组，经 `go test -overlay` 施加）：
+    `TestIssue429_InitialArenaBytesAtTheLimit`，六组初始容量和上限，断言 arena 开始时的容量，并执行一段脚本。
+    `TestIssue429_InitialArenaBytesAboveTheLimit`，六组初始容量大于上限的选项，断言 `NewState` panic 的全文，并且（Linux 上，读 `/proc/self/statm`）每次调用之后进程的地址空间没有多出 1 GiB。
+  - 把 `arena.go`、`arena_p3.go` 换回修改前（`go test -overlay`；`TestOptionsSizes` 测的函数修改前没有，不参与）：其余七个测试都失败，默认构建和 P3 构建相同，三个回归测试在 P4 构建上也都失败。
+    `TestNew_MaxBytesRoundedDownToWords` 所在的测试进程另报下标越界；`TestIssue429_InitialArenaBytesAboveTheLimit` 在 P3 构建上失败在地址空间那一条上。
+- **变异**（默认构建，`./internal/arena/ ./internal/crescent/` 和 `test/regression` 的 #420、#429 两组，经 `go test -overlay` 施加；最后一行改的是 `arena_p3.go`，另在 P3 构建上执行）：
 
   | 改法 | 失败的测试 |
   |---|---|
-  | 上限不取整 | `TestNew_MaxBytesRoundedDownToWords`、`TestIssue429_ArenaLimitNotAMultipleOfEight` |
-  | 上限向上取整 | 同上两个 |
-  | 上限取到 16 的倍数 | 同上两个 |
-  | 容量字段在检查之前赋值 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
+  | 上限不取整 | `TestNew_MaxBytesRoundedDownToWords`、`TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_ArenaLimitNotAMultipleOfEight`、`TestIssue429_InitialArenaBytesAtTheLimit` |
+  | 上限向上取整 | 同上五个 |
+  | 上限取到 16 的倍数 | 上面五个里除 `TestNew_StartsWithTheSizesOfItsOptions` 之外的四个 |
+  | 容量字段在检查之前赋值 | `TestGrow_BackingTooShortLeavesTheArenaAlone`、`TestSetBacking_BackingLongerThanTheCeiling` |
   | 不检查数组够不够长 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
-  | `setBacking` 不改容量字段 | 十个：上面三个，加 `internal/arena` 的 `TestGrowPreservesContent`、`TestCustomBacking`、四个 `TestCompact_*`，和 `internal/crescent` 的 `TestNewWithOptions_InitialBytesRespected` |
+  | `setBacking` 不改容量字段 | 十三个：`internal/arena` 的 `TestNew_MaxBytesRoundedDownToWords`、`TestGrow_BackingTooShortLeavesTheArenaAlone`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestSetBacking_BackingLongerThanTheCeiling`、`TestGrowPreservesContent`、`TestCustomBacking`、四个 `TestCompact_*`，`internal/crescent` 的 `TestNewWithOptions_InitialBytesRespected`，回归测试的 `…ArenaLimitNotAMultipleOfEight`、`…InitialArenaBytesAtTheLimit` |
+  | 不检查数组超过上限 | `TestSetBacking_BackingLongerThanTheCeiling` |
+  | 数组超过上限时报「不够长」的那一句 | `TestSetBacking_BackingLongerThanTheCeiling` |
+  | 初始容量在 32 位里取整 | `TestOptionsSizes` |
+  | 初始容量取整之后不压到上限 | `TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_InitialArenaBytesAtTheLimit` |
+  | 初始容量取整之后才与上限比 | `TestOptionsSizes`、`TestNew_StartsWithTheSizesOfItsOptions`、`TestIssue429_InitialArenaBytesAtTheLimit`、`TestIssue429_InitialArenaBytesAboveTheLimit` |
+  | 上限不足 8 字节时不报错 | `TestOptionsSizes` |
+  | P3：先建线性内存，再调 `Sizes` | 默认构建没有测试失败（不涉及）；P3 构建 `TestIssue429_InitialArenaBytesAboveTheLimit` |
 - **没有在这里做的**：arena 到达上限之后 `State` 该是什么状态（会分配的执行大多失败，要宿主 `Collect()`）是 [#376](https://github.com/Liam0205/wangshu/issues/376)、[#378](https://github.com/Liam0205/wangshu/issues/378) 的范围。
+  `State` 没有 `Close`，P3 构建里正常建成的 `State` 的 wazero runtime 和线性内存同样没有人关（`arenaCleanup` 没有调用它的代码），与 P4 的代码页一起记在 [#328](https://github.com/Liam0205/wangshu/issues/328)。
 
 ## 相关
 
