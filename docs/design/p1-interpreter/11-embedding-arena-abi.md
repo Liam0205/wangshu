@@ -66,7 +66,7 @@ package wangshu
 
 // Options 配置一个 State 的资源参数与行为开关。
 type Options struct {
-    InitialArenaBytes uint32 // VM 主 arena 初始容量(默认 64 KiB,见 06 §3)
+    InitialArenaBytes uint32 // VM 主 arena 初始容量(默认 64 KiB,见 06 §3);向上取到 8 的倍数,但不超过取整之后的上限;大于 MaxArenaBytes 时 NewState panic
     MaxArenaBytes     uint32 // 主 arena 上限(默认 2 GiB,即 arena.MaxBytes;bump/cap 是 uint32,06 §3);不是 8 的倍数时向下取到 8 的倍数
     MaxCallDepth      int    // Lua 调用深度上限(CallInfo 数,05 §7.4);NewState 不读,实际上限是常量 20000
     MaxCCalls         int    // host→Lua 重入深度上限(真 Go 栈,05 §7.4);NewState 不读,实际上限是常量 200
