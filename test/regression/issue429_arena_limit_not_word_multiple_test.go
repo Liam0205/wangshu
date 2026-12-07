@@ -10,6 +10,8 @@
 package regression
 
 import (
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -73,6 +75,80 @@ return t[1] .. t[300] .. #t`)
 				}
 			}
 			st.Collect()
+		}
+	}
+}
+
+// TestIssue429_InitialArenaBytesAtTheLimit: the initial size is rounded up to
+// a multiple of 8 and the limit down, so an initial size equal to a limit with
+// a remainder used to be refused ("InitialBytes 100008 exceeds MaxBytes
+// 100001"). It now starts the arena at the limit's multiple of 8, and the
+// State works as far as that goes.
+func TestIssue429_InitialArenaBytesAtTheLimit(t *testing.T) {
+	small, err := wangshu.Compile([]byte(`return 1 + 1`), "i429")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	for _, c := range []struct{ initial, limit, want uint32 }{
+		{100001, 100001, 100000}, {100007, 100007, 100000}, {100009, 100015, 100008},
+		{100000, 100001, 100000}, {100008, 100008, 100008}, {1 << 20, 1<<20 + 3, 1 << 20},
+	} {
+		st := wangshu.NewState(wangshu.Options{InitialArenaBytes: c.initial, MaxArenaBytes: c.limit})
+		if got := st.ArenaCapKB() * 1024; got != float64(c.want) {
+			t.Errorf("initial %d, limit %d: the arena starts with %.0f bytes, want %d", c.initial, c.limit, got, c.want)
+		}
+		res, err := small.Run(st)
+		if err != nil || res[0].Display() != "2" {
+			t.Errorf("initial %d, limit %d: 1 + 1 gave %v, %v", c.initial, c.limit, res, err)
+		}
+	}
+}
+
+// virtualBytes is the size of the address space of this process, 0 where
+// /proc does not say (other systems than Linux).
+func virtualBytes() uint64 {
+	b, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return 0
+	}
+	pages, err := strconv.ParseUint(strings.Fields(string(b))[0], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return pages * uint64(os.Getpagesize())
+}
+
+// TestIssue429_InitialArenaBytesAboveTheLimit: NewState refuses an initial size
+// above the limit with the numbers it was given, in every build, before it has
+// set anything up. Within 7 bytes of 4 GiB the rounding of the initial size
+// used to wrap to 0: the default build made a State with an empty arena, and
+// the Wasm tier's build asked for its linear memory first and failed there,
+// leaving 4 GiB of address space behind with every call.
+func TestIssue429_InitialArenaBytesAboveTheLimit(t *testing.T) {
+	before := virtualBytes()
+	for _, c := range []struct {
+		initial, limit uint32
+		want           string
+	}{
+		{0xFFFFFFFF, 0, "arena: InitialBytes 4294967295 exceeds MaxBytes 2147483648"},
+		{0xFFFFFFF9, 0, "arena: InitialBytes 4294967289 exceeds MaxBytes 2147483648"},
+		{0xFFFFFFF8, 0, "arena: InitialBytes 4294967288 exceeds MaxBytes 2147483648"},
+		{1<<31 + 1, 0, "arena: InitialBytes 2147483649 exceeds MaxBytes 2147483648"},
+		{0xFFFFFFFF, 1 << 20, "arena: InitialBytes 4294967295 exceeds MaxBytes 1048576"},
+		{100002, 100001, "arena: InitialBytes 100002 exceeds MaxBytes 100001"},
+	} {
+		func() {
+			defer func() {
+				r := recover()
+				if msg, _ := r.(string); msg != c.want {
+					t.Errorf("initial %d, limit %d: NewState panicked with %v, want %q", c.initial, c.limit, r, c.want)
+				}
+			}()
+			st := wangshu.NewState(wangshu.Options{InitialArenaBytes: c.initial, MaxArenaBytes: c.limit})
+			t.Errorf("initial %d, limit %d: NewState returned a State with %.0f bytes of arena", c.initial, c.limit, st.ArenaCapKB()*1024)
+		}()
+		if after := virtualBytes(); after > before+1<<30 {
+			t.Fatalf("initial %d, limit %d: the refused NewState left %d MiB of address space behind", c.initial, c.limit, (after-before)>>20)
 		}
 	}
 }
