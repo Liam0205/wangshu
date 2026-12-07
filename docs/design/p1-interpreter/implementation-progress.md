@@ -1506,7 +1506,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   | 上限取到 16 的倍数 | 同上两个 |
   | 容量字段在检查之前赋值 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
   | 不检查数组够不够长 | `TestGrow_BackingTooShortLeavesTheArenaAlone` |
-  | `setBacking` 不改容量字段 | 九个：上面三个，加 `TestGrowPreservesContent`、`TestCustomBacking` 和四个 `TestCompact_*` |
+  | `setBacking` 不改容量字段 | 十个：上面三个，加 `internal/arena` 的 `TestGrowPreservesContent`、`TestCustomBacking`、四个 `TestCompact_*`，和 `internal/crescent` 的 `TestNewWithOptions_InitialBytesRespected` |
 - **没有在这里做的**：arena 到达上限之后 `State` 该是什么状态（会分配的执行大多失败，要宿主 `Collect()`）是 [#376](https://github.com/Liam0205/wangshu/issues/376)、[#378](https://github.com/Liam0205/wangshu/issues/378) 的范围。
 
 ## 相关
