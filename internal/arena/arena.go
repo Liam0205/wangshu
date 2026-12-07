@@ -55,7 +55,8 @@ func DefaultBacking(words uint32) []uint64 { return make([]uint64, words) }
 
 // Options configures Arena behavior.
 type Options struct {
-	// InitialBytes is the initial capacity (bytes, rounded up to a multiple of 8).
+	// InitialBytes is the initial capacity (bytes, rounded up to a multiple of 8,
+	// and to no more than the ceiling). Zero value = 64 KiB.
 	// Zero value = 64 KiB.
 	InitialBytes uint32
 	// MaxBytes is the ceiling (bytes, rounded down to a multiple of 8: the
@@ -88,7 +89,7 @@ type Arena struct {
 	words   []uint64 // word view (the real backing)
 	bytes   []byte   // byte view (unsafe alias sharing the same memory as words)
 	bump    uint32   // next unallocated byte offset (always 8-aligned)
-	cap     uint32   // current capacity (bytes, = len(words)*8)
+	cap     uint32   // current capacity (bytes; len(words)*8 unless the backing factory handed back more)
 	maxCap  uint32   // ceiling (bytes)
 	backing BackingFn
 	inPlace bool // Options.InPlaceBacking: whether grow skips the copy (P3 adoption semantics)
@@ -121,26 +122,45 @@ type Arena struct {
 	freeSite map[GCRef]string
 }
 
-// New creates an Arena with the given options.
-// InitialBytes > MaxBytes panics outright (fail-fast, consistent with grow
-// overflow, no silent truncation).
-func New(opts Options) *Arena {
-	cap := opts.InitialBytes
-	if cap == 0 {
-		cap = 64 * 1024
+// Sizes returns the initial capacity and the ceiling of an arena made with
+// these options, both multiples of 8. It panics, as New does, when InitialBytes
+// is above MaxBytes or MaxBytes is less than a word (fail-fast, consistent
+// with grow overflow, no silent truncation). A caller that has to set up the
+// backing before it calls New asks here first, so that it builds nothing for
+// options New would turn away.
+func (o Options) Sizes() (initial, max uint32) {
+	want := o.InitialBytes
+	if want == 0 {
+		want = 64 * 1024
 	}
-	cap = roundUp8(cap)
-	given := opts.MaxBytes
+	given := o.MaxBytes
 	if given == 0 {
 		given = MaxBytes
 	}
 	// The backing is allocated in words, so a ceiling with a remainder could
 	// never be reached: grow64 would ask for it and get a backing that is
 	// 1 to 7 bytes short (issue #429).
-	max := given &^ 7
-	if cap > max {
-		panic(fmt.Sprintf("arena: InitialBytes %d exceeds MaxBytes %d", cap, given))
+	max = given &^ 7
+	if max == 0 {
+		panic(fmt.Sprintf("arena: MaxBytes %d is less than a word", given))
 	}
+	if want > given {
+		panic(fmt.Sprintf("arena: InitialBytes %d exceeds MaxBytes %d", want, given))
+	}
+	// Rounded up in 64 bits: within 7 bytes of 4 GiB the sum wraps in 32. An
+	// initial size at or below the given ceiling that rounds up past the
+	// ceiling's multiple of 8 is that multiple.
+	up := (uint64(want) + 7) &^ 7
+	if up > uint64(max) {
+		up = uint64(max)
+	}
+	return uint32(up), max
+}
+
+// New creates an Arena with the given options; see Options.Sizes for the
+// sizes it starts with and for the options it panics on.
+func New(opts Options) *Arena {
+	cap, max := opts.Sizes()
 	bf := opts.NewBacking
 	if bf == nil {
 		bf = DefaultBacking
@@ -164,9 +184,12 @@ func New(opts Options) *Arena {
 // []byte start address is not guaranteed 8-aligned, and deriving in reverse
 // would trigger unaligned uint64 reads on some platforms).
 func (a *Arena) setBacking(words []uint64, capBytes uint32) {
-	if len(words)*8 > int(a.maxCap) || len(words)*8 < int(capBytes) {
+	if len(words)*8 < int(capBytes) {
 		// Defensive: the backing must be able to hold capBytes bytes.
 		panic(fmt.Sprintf("arena: backing size mismatch: want >=%d bytes, got %d", capBytes, len(words)*8))
+	}
+	if len(words)*8 > int(a.maxCap) {
+		panic(fmt.Sprintf("arena: backing of %d bytes exceeds max capacity %d", len(words)*8, a.maxCap))
 	}
 	a.cap = capBytes
 	a.words = words
