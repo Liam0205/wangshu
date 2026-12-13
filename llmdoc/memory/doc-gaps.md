@@ -95,7 +95,7 @@
   记录在 [P4 implementation-progress §33](../../docs/design/p4-method-jit/implementation-progress.md)。
 
 - **【已完成 2026-11-30，#389、#390、#391】元方法的三处查找和调用与官方不同** — `==` 对两个 userdata 不查 `__eq`、`__eq` 不是函数时被当成没有；
-  算术元方法的处理器是带 `__call` 的表时报错；`#userdata` 不调用 `__len`。三处都在解释器里，P3、P4 经宿主助手走同一段代码。
+  算术元方法的处理器是带 `__call` 的表时报错；`#userdata` 不调用 `__len`。三处在默认构建中都能出现。解释器和 P3、P4 的宿主助手共用 `__eq` 和算术元方法的相关实现。`__len` 的类型判断分别在解释器和宿主助手中实现，两处都用 `metaFieldOfValue` 查找处理器，再用 `callMetaHandler` 调用。
   规则在 [07](../../docs/design/p1-interpreter/07-metatables-metamethods.md) §2.4、§7、§9.1，记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 2026-11-30 一节。
 
 - **【已完成 2026-11-30，#410】字符串的元表没有 `__index` 时取下标返回 nil** — `getmetatable("").__index = nil` 之后 `s.y` 返回 nil，官方报 `attempt to index`。
@@ -106,7 +106,7 @@
   默认阈值下就出现，只影响 arm64。现在与 amd64 一样按 `C` 决定。原有的 `and` / `or` 白盒测试只在 amd64 上构建；新加的差分测试没有架构限制。
   记录在 [P4 implementation-progress §34](../../docs/design/p4-method-jit/implementation-progress.md)。
 
-- **【未做，只影响耗时】P4：比较两个带元表的不同对象每次都回宿主** — #388 的修复之后，两个都有元表的不同对象之间的 `==` 每次离开原生代码查一次 `__eq`，
+- **【未做，只影响耗时】P4：同类型对象的元方法比较开销** — 比较两张不同的表或两个不同的 userdata 时，如果双方都有元表，原生代码每次执行 `==` 都要回到宿主查询 `__eq`，
   元表里没有 `__eq` 时也是。比较直接写在循环里时，量过的三段里两段比解释器慢一成上下（循环体只有这一个比较的内核 200 万次 11 ms 变成 111 ms，解释器 100 ms），一段（在 64 个实例里线性查找）比解释器低 10%；写在被循环调用的小函数里时每次还要把整个调用退回去重做，比解释器慢四成（200 万次 23 ms 变成 323 ms，解释器 228 ms）。只有一个操作数有元表的比较留在原生代码里。
   要留在原生代码里，需要一个随元表的写入失效的「没有 `__eq`」标记。
   见 [#392](https://github.com/Liam0205/wangshu/issues/392)。
