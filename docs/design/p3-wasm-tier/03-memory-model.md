@@ -216,12 +216,15 @@ func (h *MemoryHolder) Backing() arena.BackingFn {
 // ensureBytes 在 wazero memory 容量不足时 grow。本方法是 grow 协议的入口
 //(详见 §1.6)。返回前 memory 容量 ≥ needBytes。
 func (h *MemoryHolder) ensureBytes(needBytes uint64) {
-    cur := uint64(h.memory.Size())
-    if cur >= needBytes {
+    // 65536 页时，Size() 返回的 uint32 字节数为 0。用页数计算容量。
+    curPage, ok := h.memory.Grow(0)
+    if !ok {
+        panic("memadapter: memory.grow(0) failed")
+    }
+    if uint64(curPage) * 65536 >= needBytes {
         return
     }
-    needPage := ceilDiv(uint32(needBytes), 65536)
-    curPage := uint32(cur / 65536)
+    needPage := ceilDivPage64(needBytes)
     if needPage > h.maxPage {
         panic(fmt.Sprintf("memadapter: need %d pages exceeds max %d", needPage, h.maxPage))
     }

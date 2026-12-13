@@ -1498,7 +1498,8 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   - 两个数的处理收进一个函数 `arena.Options.Sizes`，`arena.New` 和 P3 的 `newStateArena` 都用它，后者在建 wazero runtime 之前调用，所以不被接受的选项在什么都还没建的时候 panic。
   - 上限向下取到 8 的倍数。上限是「不能超过」的数，所以向下；这样 `grow64` 和 `Compact` 里不会再出现不是 8 的倍数的容量。上限不足 8 字节时 panic（`MaxBytes N is less than a word`）。
   - 初始容量先与给定的上限比（比的是使用者传进来的两个数，报错里打印的也是这两个数），大于上限就 panic；不大于时在 64 位里向上取到 8 的倍数，超过取整之后的上限就取上限。
-    所以初始容量和上限都传 100001 时 arena 从 100000 字节开始，0xFFFFFFF9 到 0xFFFFFFFF 这几个值在三种构建上都报 `InitialBytes … exceeds MaxBytes …`。
+    初始容量和上限都传 100001 时，arena 从 100000 字节开始。使用默认上限时，初始容量为 0xFFFFFFF9 至 0xFFFFFFFF 的请求在三种构建上都会报 `InitialBytes … exceeds MaxBytes …`。显式指定上限 0xFFFFFFFF 时，这些初始容量都取整为 0xFFFFFFF8。
+  - P3 的 `MemoryHolder` 用 `Grow(0)` 查询当前页数，再按 64 位计算字节数。最后一页分配后，65536 页共 4 GiB，wazero 的 `Size()` 在这个边界返回 0。`TestEnsureBytesLastWasm32Page` 用页数模拟从空内存、65535 页和 65536 页开始的连续容量请求，不实际分配 4 GiB。
   - `setBacking` 多带一个参数（新的容量），检查通过之后才在同一步里改容量字段和底层数组。底层数组的工厂函数交回的数组不够长时照样 panic，但 arena 还是原来的样子。
     交回的数组超过上限时单独报 `backing of N bytes exceeds max capacity M`（原来与「不够长」共用一句 `want >=4096 bytes, got 4104`，读起来像是短了）。
 - **测试**：
