@@ -587,11 +587,9 @@ func TestMarkMetatable_LooksOncePerCollection(t *testing.T) {
 // key is not marked is settled after all weak tables have been walked, and only such nodes
 // are gone back to, not the tables that hold them.
 //
-// The weak-valued table has three nodes: a live entry under a string key, a DEAD node whose
-// string key nothing else holds, and a DEAD node whose string key is a value of a second
-// weak-valued table that comes later in the list. After a collection the first DEAD node has
-// lost its key, the second still has it (the later table marked the string), and the live
-// entry is untouched. The list of recorded nodes is empty again and keeps its array.
+// The weak-valued table has a live entry and three DEAD nodes. Only the two keys not yet
+// marked need a second look: one dies, the other is marked by a later weak table. The
+// third key is already reachable from the globals and must not enter the list. The list of recorded nodes is empty again and keeps its array.
 func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 	a, c := newTestVM(t)
 	str := func(s string) value.Value { return value.MakeGC(value.TagString, c.Intern([]byte(s))) }
@@ -607,12 +605,15 @@ func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 	cache := table(0, 4)
 	object.SetTableMeta(a, cache, meta)
 	object.SetNode(a, cache, 0, str("kept"), value.MakeGC(value.TagTable, live), -1)
-	// The two DEAD nodes are made the way the collector leaves them when it clears an
+	// These DEAD nodes are made the way the collector leaves them when it clears an
 	// entry; a DEAD node left by a store of nil keeps its string key alive instead.
 	object.SetNode(a, cache, 1, str("nobody holds this key"), value.True, -1)
 	object.ClearNodeValue(a, cache, 1)
 	object.SetNode(a, cache, 2, str("a later table holds this key"), value.True, -1)
 	object.ClearNodeValue(a, cache, 2)
+	rooted := str("a global holds this key")
+	object.SetNode(a, cache, 3, rooted, value.True, -1)
+	object.ClearNodeValue(a, cache, 3)
 
 	later := table(1, 0)
 	object.SetTableMeta(a, later, meta)
@@ -620,7 +621,8 @@ func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 
 	// The roots. The gray stack is last in, first out, so the cache is scanned, and listed
 	// as a weak table, before the later table.
-	g := table(3, 0)
+	g := table(4, 0)
+	object.SetTableArrayAt(a, g, 3, rooted)
 	object.SetTableArrayAt(a, g, 0, value.MakeGC(value.TagTable, live))
 	object.SetTableArrayAt(a, g, 1, value.MakeGC(value.TagTable, later))
 	object.SetTableArrayAt(a, g, 2, value.MakeGC(value.TagTable, cache))
@@ -633,6 +635,9 @@ func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 		t.Fatalf("the weak list is %v, want the cache and then the later table", c.weakList)
 	}
 	dead := c.deadWhite()
+	if c.refIsDead(rooted, dead) {
+		t.Fatal("the global string key was not marked before the weak table walk")
+	}
 	c.clearWeakTable(c.weakList[0], dead)
 	if len(c.unsettledKeys) != 2 || c.unsettledKeys[0] != (deadNode{cache, 1}) || c.unsettledKeys[1] != (deadNode{cache, 2}) {
 		t.Fatalf("after the cache was walked the recorded nodes are %v, want its nodes 1 and 2", c.unsettledKeys)
@@ -651,6 +656,9 @@ func TestClearWeakTables_RecordsOnlyTheUnsettledNodes(t *testing.T) {
 	}
 	if k := object.NodeKey(a, cache, 2); k != str("a later table holds this key") {
 		t.Errorf("the DEAD node whose key a later weak table holds has the key %#x, want the string", uint64(k))
+	}
+	if k := object.NodeKey(a, cache, 3); k != rooted {
+		t.Errorf("the DEAD node whose key is rooted has key %#x, want the original string", uint64(k))
 	}
 	if k, v := object.NodeKey(a, cache, 0), object.NodeVal(a, cache, 0); k != str("kept") || v != value.MakeGC(value.TagTable, live) {
 		t.Errorf("the live entry is %#x = %#x after the walk", uint64(k), uint64(v))
