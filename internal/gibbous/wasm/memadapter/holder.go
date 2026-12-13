@@ -115,11 +115,20 @@ func (h *MemoryHolder) Backing() arena.BackingFn {
 	}
 }
 
+// Size returns a uint32 byte count and wraps to zero at 65536 pages.
+func (h *MemoryHolder) sizeBytes() uint64 {
+	pages, ok := h.memory.Grow(0)
+	if !ok {
+		panic("memadapter: memory.grow(0) failed")
+	}
+	return uint64(pages) * wasmPageBytes
+}
+
 // ensureBytes grows the wazero memory when its capacity falls short of needBytes.
 // After a grow the old view is invalidated (per the spike measurements); the
 // Backing closure then re-fetches a fresh view to replace it.
 func (h *MemoryHolder) ensureBytes(needBytes uint64) {
-	cur := uint64(h.memory.Size())
+	cur := h.sizeBytes()
 	if cur >= needBytes {
 		return
 	}
@@ -143,7 +152,7 @@ func (h *MemoryHolder) viewWords(words uint32) []uint64 {
 	byteLen := uint64(words) * 8
 	buf, ok := h.memory.Read(0, uint32(byteLen))
 	if !ok {
-		panic(fmt.Sprintf("memadapter: memory.Read(0, %d) failed (size=%d)", byteLen, h.memory.Size()))
+		panic(fmt.Sprintf("memadapter: memory.Read(0, %d) failed (size=%d)", byteLen, h.sizeBytes()))
 	}
 	if len(buf) == 0 {
 		return nil
