@@ -45,12 +45,17 @@ var tieredAndOrOperands = []string{
 // TestTiered_AndOr runs each kernel the four ways TestTiered_ClearWhileTraversing does and
 // requires them to agree with each other and with lua5.1. The run chunk calls the kernel with
 // every operand pair, three rounds; under force-all the first call compiles the kernel and
-// the remaining thirty-five enter it.
+// the remaining thirty-five enter it. Only KAO is called once per pair:
+// formatting must not add Lua calls to the entry count.
 func TestTiered_AndOr(t *testing.T) {
 	oracle := findOracle()
 	calls := ""
 	for i, ops := range tieredAndOrOperands {
-		calls += fmt.Sprintf("    out[%d] = show(KAO(%s))\n", i+1, ops)
+		calls += fmt.Sprintf(`  do
+    local r1, r2, r3, r4, r5, r6 = KAO(%s)
+    out[%d] = tostring(r1) .. " " .. tostring(r2) .. " " .. tostring(r3) .. " " .. tostring(r4) .. " " .. tostring(r5) .. " " .. tostring(r6)
+  end
+`, ops, i+1)
 	}
 	for _, c := range tieredAndOrCases {
 		t.Run(c.name, func(t *testing.T) {
@@ -59,9 +64,6 @@ function KAO(a, b)
   local r1, r2, r3, r4, r5, r6 = 1, 2, 3, 4, 5, 6
   %s
   return r1, r2, r3, r4, r5, r6
-end
-local function show(r1, r2, r3, r4, r5, r6)
-  return tostring(r1) .. " " .. tostring(r2) .. " " .. tostring(r3) .. " " .. tostring(r4) .. " " .. tostring(r5) .. " " .. tostring(r6)
 end
 function RUNAO()
   local out = {}
