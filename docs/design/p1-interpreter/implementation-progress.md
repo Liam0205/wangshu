@@ -36,7 +36,7 @@
 | stdlib 必做列 | table(insert/remove/concat/sort/getn/unpack)、math 补全(fmod/modf/random/三角/deg/rad + pi/huge)、os(time/clock/date/getenv)、io.write、unpack/xpcall;**io 三个标准流 + io.read/io.lines 与 debug 的 traceback/getinfo 在 2026-07-29(#205)补上**(见下方对账条目) | 10 裁剪表 / 10 §10.1.1 / 09 §13.4 | `72a09d5` + #205 一轮 |
 | 协程 | 路线 B:yield 哨兵经显式错误通道冒泡(08 §3.4 对称机制),pendingResume 记录恢复点,resume 参数写回 yield CALL 结果寄存器;coroutine.create/resume/yield/status/wrap/running;跨 thread upvalue 经 uvOwner | 08 §3 | `c0f2ba9` |
 | 错误目录 | chunkname:line: 位置前缀(error level 语义,level=0 不加)+ traceback(顶层未捕获自动附)| 09 | `473e4dd` |
-| 弱表/finalizer | __mode 解析缓存进 GCHeader flags(setmetatable 唯一写入口),GC clear 弱分支激活;SetFinalizerRunner + __gc 创建逆序执行 | 06 §8.4/§10、07 §13 | `7078fcf` |
+| 弱表/finalizer | GC 标记表时读元表的 __mode(2026-11-29 之前是 setmetatable 时解析并缓存进 GCHeader flags,见本文 2026-11-29 一节),GC clear 弱分支激活;SetFinalizerRunner + __gc 创建逆序执行 | 06 §8.4/§10、07 §13 | `7078fcf` |
 | arena ABI | wangshu.Arena 四类型列(float64/int64/bool/string)+ presence bitmap + 字符串池去重;Program.Call(state, arena, args);脚本侧 arena.col[i] 零拷贝即时装箱、只读、ColInt64 2^53 护栏 | 11 §3-§5 | `5122ae8` |
 | difftest 生成器 | 受控文法随机脚本(类型化局部池),200 确定性种子差分测试官方 5.1.5 全部逐字节一致 | 12 §3.2 | `e1ddf2f` |
 | per-item drop-in 子集 | `State.SetGlobal/GetGlobal/Call(fn,args...)` + `Register/RegisterModule` + 公共 `HostFn` 类型;`Value` 加 `kFunction` kind(外部不可构造,只能 GetGlobal 取);State pin 表 + GC 根接入(`PinRef/UnpinRef/visitExtraRefs`),globals 覆盖与 freelist 复用下旧 fn Value 仍安全可调;`Value.Release()` 显式释放 pin 槽 | 11 §7.1 / §9.1 (issue #1) | `87031c2` + `cb6e1ae` |
@@ -120,7 +120,7 @@
 | xpcall handler 时机 | 栈展开前调用(09) | 出错点调用(2026-10-02 起) | **已对齐**(#279 本地审查补修):原先在捕获后调用、栈已回滚,`xpcall(f, debug.traceback)` 只看到调用 xpcall 的那一帧;现在按 5.1 的 `luaG_errormsg` 在出错点调用，见 09 §6.2 |
 | C 调用深度的起点 | `LUAI_MAXCCALLS` = 200;宿主运行 chunk 的 `lua_pcall` 本身是一层 `luaD_call`,lua5.1 独立解释器另外还有 `lua_cpcall(pmain)` 一层 | 宿主运行 chunk(`callOnStack`)计一层，与嵌入式 PUC 一致 | **已知限制，只剩 lua.c 独有的 1 层**(2026-10-02 #276-#279 本地审查):原先主 chunk 从深度 0 开始，比嵌入式 PUC 多走 1 层;第六轮审查用内嵌 oracle 查出后改为计入宿主那一层，`test/fuzz/cdepth_oracle_test.go::TestCDepthMatchesEmbeddedPUC` 在六种写法上与 oracle 逐字节一致。与 lua5.1 独立解释器相比仍浅 1 层(`__index` 自递归 197 对 196),那是 lua.c 自己的 `lua_cpcall(pmain)`,嵌入式 VM 没有，不模仿。差分侧按 `SkipClassError` 的「实现常数类护栏」跳过 |
 | 语法层数的起点 | `lparser.c` 的 `enterlevel` 记在 `nCcalls` 上，同一个 200 | `parse.maxParseDepth` = 200,减去当前 C 调用深度(`ParseAtCDepth`) | **已知限制，同上一行**:计层位置一致(块与子表达式各一层),随调用深度的变化一致，与嵌入式 PUC 逐字节一致;与 lua5.1 独立解释器相比多 1 层(顶层 197 对 196),来源就是上一行 lua.c 的那 1 层 |
-| ephemeron | 键活则值无条件活(07 §13.5 P1 简化,自带) | 同设计 | 一致(设计本身即简化) |
+| ephemeron | 弱键表的值无条件标活,不看键活不活(07 §13.5;5.1 没有 ephemeron,官方也是这样) | 同设计 | 一致 |
 
 ## 重要实现决策与差分修偏记录
 
@@ -1193,10 +1193,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 - `test/difftest`：`TestDiff_ClearWhileTraversing`，18 段结果与遍历顺序无关的脚本，不经过 prelude，直接与 `lua5.1` 比较，在普通回收
   和每个安全点都回收两种方式下各执行一遍；`nextvar.lua` 的「erasing values」一段原样收在里面。`TestTiered_ClearWhileTraversing`，6 段
   脚本在 P3 / P4 下按「解释器预热、再强制升层」执行，断言进入了升层代码。`TestDiff_NextFromCollectedStringKey` 固定上面第 2 条里与官方
-  不同的那一种情况（见下）。`TestDiff_NextFromKeysOfClearedEntries`、`TestRemovedStringKeysOfWeakValuedTable` 固定弱表上两种已删除节点
+  不同的那一种情况（见下）。`TestDiff_NextFromKeysOfClearedEntries`、`TestRemovedStringKeysOfWeakTables` 固定弱表上两种已删除节点
   各自的结果，`TestDiff_InsertionsAfterClearedEntries` 固定「回收器清掉过条目的表里再插入新键，结果随回收时机变化」（弱表上两边相同；
   变成强表之后望舒仍随回收变化），`TestDiff_NextFromRuntimeHeldKeysOfClearedEntries`、`TestDiff_NextFromDebugNamesOfClearedEntries` 固定键是官方另有引用的字符串
-  （库表和注册表里的名字、函数原型里的源名和局部变量名、只作为另一张弱键表里条目的键、或者另一张弱值表里条目的值存在的字符串，最后一种是 `TestDiff_NextFromKeysHeldByWeakTables`）时两边各自的结果，`TestDiff_NextFromConstantsOfDroppedChunks` 固定键是已经丢掉的
+  （库表和注册表里的名字、函数原型里的源名和局部变量名）时两边各自的结果，`TestDiff_NextFromKeysHeldByWeakTables` 固定键是另一张弱表引用着的字符串时两边相同，`TestDiff_NextFromConstantsOfDroppedChunks` 固定键是已经丢掉的
   代码块的字符串常量（望舒一直让它存活，[#359](https://github.com/Liam0205/wangshu/issues/359)）时望舒一侧的结果，
   `TestDiff_NextFromKeysRemovedFromAnotherTable` 固定键在别的表里被赋 nil 删过（望舒由那张表的节点保活）时望舒一侧的结果。
 - `test/api`：`TestTableForEach_ClearingEntries`；`TestTableForeach_PanicInCallbackReleasesTheValue`（`table.foreach` 的回调里 arena 用尽，
@@ -1222,7 +1222,7 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
   `TestDiff_NextFromKeysOfClearedEntries` 固定望舒一侧的结果。键是官方永远不回收的字符串（保留字、`ltm.c` 列的元方法名、`"not enough memory"`）时，官方的 `next` 总是成功，
   望舒里这个字符串没有别的引用时报错（`__index` 这样另有引用的两边都成功），这一种修改前就有，`TestDiff_NextFromFixedKeysOfClearedEntries` 固定两边各自的结果。
   更一般地，一个字符串在两边是否另有引用不一定相同，被清掉的条目上 `next` 的结果随之不同，两个方向都有：官方的库表、`package` 表、注册表
-  和函数原型的调试信息（源名、局部变量名、upvalue 名）引用着望舒没有引用的字符串，官方的弱表也从不清字符串（[#348](https://github.com/Liam0205/wangshu/issues/348)），这时官方成功、望舒报错；望舒让加载过的每个代码块的字符串常量
+  和函数原型的调试信息（源名、局部变量名、upvalue 名）引用着望舒没有引用的字符串，这时官方成功、望舒报错；望舒让加载过的每个代码块的字符串常量
   一直存活（[#359](https://github.com/Liam0205/wangshu/issues/359)），别的表里赋 nil 删掉的键也由那张表的节点保活（本条开头的保活对每张表都生效，
   官方的已删除节点不算引用），这两种情况望舒成功。
 - 上面第 6 条。`TestDiff_NextOnRemovedKeyAfterStores` 固定十段脚本两边各自的结果：前三段的原因是布局，#349 解决之后应当变成两边
@@ -1249,10 +1249,10 @@ arena 大小跟着比例变。`TestTiered_StdlibNames` 加一段
 [P4 implementation-progress §30](../p4-method-jit/implementation-progress.md)），`TestTiered_SingleStoreTemplate` 的第 6 段
 （`array_slot_outside_another_table`）断言。
 
-**这一轮没有修、另外登记的存量问题**：弱表会清掉字符串（[#348](https://github.com/Liam0205/wangshu/issues/348)）；
-弱表模式在 `setmetatable` 时缓存，之后改元表的 `__mode` 不起作用（[#367](https://github.com/Liam0205/wangshu/issues/367)）；
-`loadstring` 得到的函数丢掉之后它的字符串常量不回收（[#359](https://github.com/Liam0205/wangshu/issues/359)）；
-哈希部分的遍历顺序与官方不同（[#349](https://github.com/Liam0205/wangshu/issues/349)）。同时登记的另外两项随后修了：P4 单条表访问的
+**这一轮没有修、另外登记的存量问题**：`loadstring` 得到的函数丢掉之后它的字符串常量不回收（[#359](https://github.com/Liam0205/wangshu/issues/359)）；
+哈希部分的遍历顺序与官方不同（[#349](https://github.com/Liam0205/wangshu/issues/349)）。同时登记的另外四项随后修了。弱表会清掉字符串
+（[#348](https://github.com/Liam0205/wangshu/issues/348)）、弱表模式在 `setmetatable` 时缓存（[#367](https://github.com/Liam0205/wangshu/issues/367)）
+这两项的记录在本文 2026-11-29 一节。另外两项：P4 单条表访问的
 模板不检查下标是否在表内（[#350](https://github.com/Liam0205/wangshu/issues/350)）；P4 arm64 的同一组模板在数组下标 4096 以上、
 哈希部分节点下标从 1365 起的若干段上访问到错误的槽位（逐段的情况在 issue 里，[#351](https://github.com/Liam0205/wangshu/issues/351)）。两项的记录在
 [P4 implementation-progress §30](../p4-method-jit/implementation-progress.md)。
