@@ -176,8 +176,8 @@ type MemoryHolder struct {
 
 // New 构造 MemoryHolder,分配 initialBytes 字节的 linear memory(向上对齐到 64KiB 页)。
 func New(ctx context.Context, runtime wazero.Runtime, initialBytes, maxBytes uint32) (*MemoryHolder, error) {
-    initPage := ceilDiv(initialBytes, 65536)
-    maxPage := ceilDiv(maxBytes, 65536)
+    initPage := ceilDivPage(initialBytes)
+    maxPage := ceilDivPage(maxBytes)
     if maxPage > 65536 { // wasm32 上限 4 GiB = 65536 页
         return nil, fmt.Errorf("memadapter: maxBytes %d exceeds wasm32 4GiB", maxBytes)
     }
@@ -249,7 +249,13 @@ func unsafeBytesToWords(b []byte, words uint32) []uint64 {
     return unsafe.Slice((*uint64)(unsafe.Pointer(&b[0])), int(words))
 }
 
-func ceilDiv(a, b uint32) uint32 { return (a + b - 1) / b }
+func ceilDivPage(bytes uint32) uint32 {
+    return ceilDivPage64(uint64(bytes))
+}
+
+func ceilDivPage64(bytes uint64) uint32 {
+    return uint32((bytes + 65535) / 65536)
+}
 ```
 
 #### 1.5.1 `buildMemoryHolderModuleBinary` 构造的 stub module 形式
