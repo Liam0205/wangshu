@@ -19,9 +19,7 @@ func panicText(fn func()) (msg string) {
 
 // TestNew_MaxBytesRoundedDownToWords: a ceiling that is not a multiple of 8
 // counts as the multiple below it. The arena grows to exactly that many bytes,
-// and the allocation that does not fit is turned away as one over the limit
-// (issue #429: grow64 asked for the ceiling itself, got a backing 1 to 7 bytes
-// short, and reported a backing size mismatch with the capacity already set).
+// and the next allocation must report the capacity limit (issue #429).
 func TestNew_MaxBytesRoundedDownToWords(t *testing.T) {
 	for _, c := range []struct{ limit, want uint32 }{
 		{100000, 100000}, {100001, 100000}, {100004, 100000}, {100007, 100000},

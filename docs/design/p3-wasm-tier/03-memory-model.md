@@ -89,26 +89,21 @@ P3 阶段的目标是让 wazero 生成码与解释器**共见同一块物理内�
 
 P3 build 与 P1-only build 的初始化路径分流(编译期 build tag,详见 §1.8):
 
-**P3 build 下的 `NewState`(伪代码,实代码骨架在 §1.4-§1.5)**:
+**P3 构建下的初始化顺序**（伪代码，省略资源清理函数的传递）：
 
 ```go
-// internal/gibbous/wasm/memadapter (新增子包,P3 build 专属)
-func NewArenaWithWazero(opts arena.Options, runtime wazero.Runtime) *arena.Arena {
-    // 1. 用 wazero 编译一个仅 declare memory 的 stub module,实例化得到 api.Memory。
-    //    memory 起始页 = ceil(opts.InitialBytes / 64KiB);max page 由 opts.MaxBytes 推算。
-    mem := buildAndInstantiateMemoryHolder(runtime, opts.InitialBytes, opts.MaxBytes)
-
-    // 2. 注入 BackingFn:每次 arena 需要 backing 时,从 wazero memory 派生 []uint64 视图。
-    //    grow 走 §1.6 的协议——本注入点的 words 参数 ≤ memory 当前容量;
-    //    超容由调用前 ensureCapacity(words*8) 触发 memory.grow。
-    opts.NewBacking = func(words uint32) []uint64 {
-        ensureCapacity(mem, uint64(words)*8)
-        buf := mem.UnsafeUnderlyingBuffer() // []byte,长度 = mem.Size()
-        return unsafeBytesToWords(buf)       // unsafe.Slice 别名,见 §1.5
+func newArena(opts arena.Options) *arena.Arena {
+    initial, maxBytes := opts.Sizes()
+    ctx := context.Background()
+    rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigCompiler())
+    holder, err := memadapter.New(ctx, rt, initial, maxBytes)
+    if err != nil {
+        _ = rt.Close(ctx)
+        panic(err)
     }
-
-    a := arena.New(opts) // arena.New 内部调 BackingFn 拿到 backing,后续完全照常运行
-    return a
+    opts.InitialBytes, opts.MaxBytes = initial, maxBytes
+    opts.NewBacking, opts.InPlaceBacking = holder.Backing(), true
+    return arena.New(opts)
 }
 ```
 
@@ -176,7 +171,7 @@ type MemoryHolder struct {
     runtime wazero.Runtime
     module  api.Module
     memory  api.Memory
-    maxPage uint32 // 上限页数,= ceil(opts.MaxBytes / 64KiB)
+    maxPage uint32 // Page count rounded up from the normalized ceiling.
 }
 
 // New 构造 MemoryHolder,分配 initialBytes 字节的 linear memory(向上对齐到 64KiB 页)。
@@ -310,29 +305,9 @@ P1 单 mutator 假设下 grow 永不与执行并发——grow 触发于 Alloc �
 
 实代码层:`internal/arena` 包不依赖 wazero;`internal/gibbous/wasm/memadapter` 子包独立(P3 build tag 下编译进二进制)。`NewState` 的拼装路径分流:
 
-```go
-// internal/wangshu/state.go(伪代码,示意 build tag 分流)
-
-//go:build !wangshu_p3
-// (默认/P1 build)
-func newArena(opts arena.Options) *arena.Arena {
-    // opts.NewBacking 不设,走 arena.DefaultBacking。
-    return arena.New(opts)
-}
-
-//go:build wangshu_p3
-// (P3 build)
-func newArena(opts arena.Options) *arena.Arena {
-    holder, err := memadapter.New(ctx, sharedRuntime, opts.InitialBytes, opts.MaxBytes)
-    if err != nil { panic(err) }
-    opts.NewBacking = holder.Backing()
-    return arena.New(opts)
-}
-```
-
-> **build tag 名待定**:暂以 `wangshu_p3` 占位,PW1 完成时与 `internal/gibbous/wasm` 包的 build tag 同批确定(参考 [implementation-progress](./implementation-progress.md))。
->
-> **实代码 zero-cost 原则**:P1-only build 下二进制不链接 wazero;P3 build 下 wazero 是必备依赖。这条分流让 P1 仅靠 Go 标准库即可运行(对宿主部署友好),也让 P3 不强迫 P1 用户接受 wazero 的二进制体积。具体 build tag 命名与 go.mod 拓扑待 PW1 完成。
+- 默认构建和 P4 构建不设置 `NewBacking`，由 `arena.New` 使用 `arena.DefaultBacking`。
+- `wangshu_p3` 构建执行 §1.3 的初始化顺序。`internal/crescent/arena_p3.go` 中的 `newStateArena` 在创建 runtime 前调用 `opts.Sizes()`，再按处理后的初始容量和上限计算页数。例如两个选项都填 65537 时，两个容量都是 65536 字节，只需一页。
+- 只有 P3 构建需要为 arena 引入 wazero。
 
 ---
 
@@ -402,17 +377,10 @@ Wasm 侧:GCRef 取出后**直接当 i32 linear memory 地址用**——因为单
 P1 当时定 `bump`/`cap` 为 `uint32`,有两个看似无关的理由:① 4 GiB 对实际负载够用;② uint32 比 uint64 在 32-bit 平台上原子操作便宜。**P3 揭示了第三个理由——隐性红利**:
 
 - **wasm32 的地址空间恰好 4 GiB**(`i32` 偏移 + 64 KiB 页 × 65536 页);
-- arena 上限 4 GiB 与 wasm32 容量 4 GiB **恰好匹配**——一个 arena 等于一个 wasm32 linear memory 的全部容量,无需「分段」或「切片」;
+- arena 的逻辑容量以完整的 8 字节为单位，最多为 `0xFFFFFFF8` 字节，能放进一个 wasm32 线性内存；
 - GCRef 48-bit 偏移在单 arena 内永远 ≤ 32 位有效,Wasm 侧用 i32 地址直接寻址,**无需跨 arena 边界处理**。
 
-`internal/arena/arena.go` 的实代码注释已经记录:
-
-```go
-// MaxBytes 是单 arena 容量上限。
-MaxBytes uint32 = 1 << 31 // 2 GiB(留一半 headroom 防 uint32 边界溢出,06 §3)
-```
-
-P1 实际取 2 GiB(留 headroom 防 uint32 计算溢出);wasm32 上限 4 GiB——P1 实际容量永远在 wasm32 的安全寻址范围内。**P3 不需要为 arena 容量上限做任何调整**。
+`internal/arena/arena.go` 中的 `MaxBytes` 是默认上限（2 GiB）。宿主可以显式指定更高的上限。给定 `0xFFFFFFFF` 时，有效上限为 `0xFFFFFFF8` 字节；P3 最多需要 65536 页，共 4 GiB，最后 8 字节不计入 arena 的逻辑容量。
 
 > **4 GiB 上限突破(wasm64 升级)留 P3+ / P5**:Lua 5.1 的实际负载(脚本 + 表 + 字符串)在 4 GiB 内常态;真正触发 wasm64 升级的是 P5 trace JIT 多 arena 共存或巨型表场景。本期 [00-overview](./00-overview.md) §10 与 §8 缺口仅记录,不展开方案。
 
@@ -793,7 +761,7 @@ Go 堆内(crescent / gibbous 不共见,经整数 ID 桥接):
 
 §2.3 已展开。要点:
 
-- P1 实际取 2 GiB(留 headroom),wasm32 上限 4 GiB——P1 容量永远在 wasm32 安全寻址范围内。
+- arena 的默认上限是 2 GiB。显式上限允许的最大逻辑容量比 wasm32 的 4 GiB 少 8 字节，详见 §2.3。
 - 真正触发 wasm64 升级的是 P5 trace JIT 多 arena 共存或巨型表场景。
 - 本期不展开方案,在 [00-overview](./00-overview.md) §10 风险与未决缺口汇总记录。
 

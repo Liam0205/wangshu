@@ -31,10 +31,7 @@ type p3Env struct {
 // place without copying). Returns p3Env so that wireP3 can take the runtime to
 // build the Compiler.
 func newStateArena(arenaOpts arena.Options) (*arena.Arena, func(), any) {
-	// The sizes arena.New will use, before the runtime and the linear memory
-	// exist: options it turns away panic here, with nothing built that would
-	// have to be closed again (an initial size near 4 GiB used to get its
-	// linear memory first and was refused afterwards).
+	// Reject invalid sizes before acquiring a runtime or linear memory.
 	initial, maxB := arenaOpts.Sizes()
 
 	ctx := context.Background()
