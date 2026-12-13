@@ -2033,7 +2033,7 @@ M 不超过 1000 的十行，不管同一个元表的表是分散创建还是连
   升层阈值设成 3 和 8、调 20 次，从 17 次变成 0 次（默认阈值下调 20 次两边都不升层）；接 5 条的两边都是 17 次。
   耗时一条里第三行说的是相反的方向（8 条变 10 条）。
   两种新序列里带 `TESTSET` 的那一种，测试是 `C` 为 0 的 `TESTSET`，修改前这两类写法里没有（`z = false and b` 是 `JMP` 加两条 `LOADBOOL`；`z = a or (false and b)` 只有 `a or` 那一条 `C` 为 1 的 `TESTSET`）。
-  linux/arm64 的 P4 上 `TESTSET` 的发射原来不看 `C`、`C` 为 0 时不赋值（[#396](https://github.com/Liam0205/wangshu/issues/396)），它的修复和测试 `TestTiered_AndOr` 放在同一组提交里。
+  linux/arm64 的 P4 上 `TESTSET` 原来不论 `C` 取何值都在真值分支赋值，因而漏掉了 `and` 在假值分支需要的赋值（[#396](https://github.com/Liam0205/wangshu/issues/396)），它的修复和测试 `TestTiered_AndOr` 放在同一组提交里。
   字面量的 `TESTSET` 在两个升层上都不经过 `TESTSET` 的发射代码：控制流图知道这次测试的结果，赋值在越过它的地方做（上面说的两条规则）。
   在 `qemu-aarch64` 里只把 `emitTESTSETArm64Inline` 换回 #396 修复之前的写法：`KSET406(nil, 2)` 得到 `false false false true 7`，字面量的四项都对，错的只有变量作左操作数的 `z5 = a and (true or b)`，
   就是 #396 本来的缺陷；`TestTiered_BooleanLiteralShortCircuit` 因为这一项失败（三种升层方式都与解释器不同），`TestTiered_AndOr` 十一段里七段失败；不换时都通过。amd64 上不编译这个文件。

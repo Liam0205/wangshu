@@ -2,8 +2,8 @@
 
 // cfg.go — CFG builder for PJ10 native per-op translator.
 //
-// Mirrors internal/gibbous/wasm/cfg.go — same reachability, and the same
-// successor edges and BB slicing rules but for LOADBOOL. One with C = 0 makes
+// LOADBOOL can change both block boundaries and reachability relative to
+// internal/gibbous/wasm/cfg.go. A LOADBOOL with C = 0 makes
 // the two words after it leaders here and none in the P3 CFG (issue #383).
 // And the edge of every LOADBOOL, whatever its C, goes past a TEST or TESTSET
 // of the register it loaded, to the side that test takes
