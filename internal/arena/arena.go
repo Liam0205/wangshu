@@ -35,11 +35,9 @@ type GCRef uint64
 // IsNull reports whether ref is the null reference.
 func (r GCRef) IsNull() bool { return r == 0 }
 
-// Limits. bump/cap use uint32 ⇒ the theoretical uint32 addressing ceiling is
-// 4 GiB; in practice we cap at 2 GiB, leaving half as headroom against uint32
-// boundary overflow (06 §3).
+// Arena capacities and offsets must fit in uint32.
 const (
-	// MaxBytes is the per-arena capacity ceiling.
+	// MaxBytes is the default per-arena capacity ceiling.
 	MaxBytes uint32 = 1 << 31 // 2 GiB
 	// nullReserve is the reserved region at offset 0 (bytes). bump starts at 8.
 	nullReserve uint32 = 8
@@ -57,7 +55,6 @@ func DefaultBacking(words uint32) []uint64 { return make([]uint64, words) }
 type Options struct {
 	// InitialBytes is the initial capacity (bytes, rounded up to a multiple of 8,
 	// and to no more than the ceiling). Zero value = 64 KiB.
-	// Zero value = 64 KiB.
 	InitialBytes uint32
 	// MaxBytes is the ceiling (bytes, rounded down to a multiple of 8: the
 	// capacity is a whole number of words). Zero value = arena.MaxBytes.

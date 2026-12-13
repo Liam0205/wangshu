@@ -5,9 +5,8 @@ import "testing"
 // TestOptionsSizes: the initial capacity and the ceiling an arena starts with.
 // Both are multiples of 8, the ceiling rounded down and the initial capacity
 // rounded up but never past the ceiling; an initial size above the given
-// ceiling panics with the numbers the caller passed. Within 7 bytes of 4 GiB
-// the rounding of the initial size used to wrap to 0, and an initial size
-// equal to a ceiling with a remainder used to be turned away.
+// ceiling panics with the numbers the caller passed. Rounding must not wrap
+// even for an initial size within seven bytes of 4 GiB.
 func TestOptionsSizes(t *testing.T) {
 	for _, c := range []struct {
 		initial, limit   uint32

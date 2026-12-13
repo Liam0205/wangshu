@@ -1,11 +1,8 @@
 // issue429_arena_limit_not_word_multiple_test.go — issue #429 regression: an
 // arena limit that is not a multiple of 8.
 //
-// Options.MaxArenaBytes is a number of bytes and the arena's memory is a slice
-// of 8-byte words. Growing to a limit with a remainder asked for a slice 1 to 7
-// bytes short of it: the script failed with "arena: backing size mismatch" long
-// before the arena was full, and the arena was left with a capacity larger than
-// its memory, so a later run could fail with a Go index out of range.
+// The arena can use only whole words below Options.MaxArenaBytes. A failed
+// growth must leave the capacity consistent with the backing for later runs.
 
 package regression
 
@@ -79,11 +76,7 @@ return t[1] .. t[300] .. #t`)
 	}
 }
 
-// TestIssue429_InitialArenaBytesAtTheLimit: the initial size is rounded up to
-// a multiple of 8 and the limit down, so an initial size equal to a limit with
-// a remainder used to be refused ("InitialBytes 100008 exceeds MaxBytes
-// 100001"). It now starts the arena at the limit's multiple of 8, and the
-// State works as far as that goes.
+// An initial size equal to a non-aligned limit must fit in its whole words.
 func TestIssue429_InitialArenaBytesAtTheLimit(t *testing.T) {
 	small, err := wangshu.Compile([]byte(`return 1 + 1`), "i429")
 	if err != nil {
@@ -118,12 +111,8 @@ func virtualBytes() uint64 {
 	return pages * uint64(os.Getpagesize())
 }
 
-// TestIssue429_InitialArenaBytesAboveTheLimit: NewState refuses an initial size
-// above the limit with the numbers it was given, in every build, before it has
-// set anything up. Within 7 bytes of 4 GiB the rounding of the initial size
-// used to wrap to 0: the default build made a State with an empty arena, and
-// the Wasm tier's build asked for its linear memory first and failed there,
-// leaving 4 GiB of address space behind with every call.
+// Reject an initial size above the limit before reserving linear memory.
+// The diagnostic must use the caller-supplied numbers, even near 4 GiB.
 func TestIssue429_InitialArenaBytesAboveTheLimit(t *testing.T) {
 	before := virtualBytes()
 	for _, c := range []struct {
