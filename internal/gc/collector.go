@@ -119,9 +119,8 @@ type weakTable struct {
 	weakKey, weakVal bool
 }
 
-// deadNode names hash node i of table t (an unsettledKeys entry). Nothing allocates or
-// rehashes between the walk that records it and the one that reads it, so the index stays
-// valid.
+// deadNode identifies a table node until the end of the weak table walk.
+// The Go scratch list can grow, but no table is rehashed before the revisit.
 type deadNode struct {
 	t arena.GCRef
 	i uint32
