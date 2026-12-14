@@ -112,70 +112,69 @@ return s, p`
 // value first, so that only the kernel's own access reaches the handler.
 var tieredStackMoveCases = []struct {
 	name, setup, stmt string
-	eq                bool // the metamethod is __eq, see eqMetamethodRunsCompiled
 }{
 	{"add",
 		`ARG394 = setmetatable({}, {__add = function(...) return rec(DEPTH394) end})`,
-		`local z = o + 1`, false},
+		`local z = o + 1`},
 	{"unary_minus",
 		`ARG394 = setmetatable({}, {__unm = function(...) return rec(DEPTH394) end})`,
-		`local z = -o`, false},
+		`local z = -o`},
 	{"concat",
 		`ARG394 = setmetatable({}, {__concat = function(...) return rec(DEPTH394) end})`,
-		`local z = o .. 1`, false},
+		`local z = o .. 1`},
 	{"index",
 		`ARG394 = setmetatable({}, {__index = function(...) return rec(DEPTH394) end})`,
-		`local z = o.foo`, false},
+		`local z = o.foo`},
 	{"newindex",
 		`ARG394 = setmetatable({}, {__newindex = function(...) SEEN394 = rec(DEPTH394) end})`,
 		`o.n = 5
-  local z = 0`, false},
+  local z = 0`},
 	// SELF leaves the method and the receiver in two registers through the helper; the kernel
 	// then writes the two arguments next to them itself.
 	{"method_lookup",
 		`local function method(...) local self, a, b = ... return a + b end
 ARG394 = setmetatable({}, {__index = function(...) rec(DEPTH394) return method end})`,
-		`local z = o:m(l7, l8)`, false},
+		`local z = o:m(l7, l8)`},
 	{"global_read",
 		`ARG394, ARG394B = false, false
 setmetatable(_G, {__index = function(...) return rec(DEPTH394) end})`,
-		`local z = UNSET394`, false},
+		`local z = UNSET394`},
 	{"global_write",
 		`ARG394, ARG394B = false, false
 K394 = false
 setmetatable(_G, {__newindex = function(...) rawset(_G, "SEEN394", rec(DEPTH394)) end})`,
 		`UNSET394 = 5
-  local z = 0`, false},
+  local z = 0`},
 	{"lt",
 		`local mt = {__lt = function(...) return rec(DEPTH394) > 0 end}
 ARG394, ARG394B = setmetatable({}, mt), setmetatable({}, mt)`,
-		`local z = o < o2`, false},
+		`local z = o < o2`},
 	{"le",
 		`local mt = {__le = function(...) return rec(DEPTH394) > 0 end}
 ARG394, ARG394B = setmetatable({}, mt), setmetatable({}, mt)`,
-		`local z = o <= o2`, false},
+		`local z = o <= o2`},
 	{"lt_as_a_condition",
 		`local mt = {__lt = function(...) return rec(DEPTH394) > 0 end}
 ARG394, ARG394B = setmetatable({}, mt), setmetatable({}, mt)`,
 		`local z = 0
-  if o < o2 then z = l8 end`, false},
+  if o < o2 then z = l8 end`},
 	{"eq",
 		`local mt = {__eq = function(...) return rec(DEPTH394) > 0 end}
 ARG394, ARG394B = setmetatable({}, mt), setmetatable({}, mt)`,
-		`local z = o == o2`, true},
+		`local z = o == o2`},
 	// The stack moves in a call of the iterator after which the loop goes on. The helper
 	// hands the new base back as its result, not through a status.
 	{"a_generic_for",
 		`ARG394 = function(...) local s, c = ... if c < 2 then return c + rec(DEPTH394) end end`,
 		`local z = 0
-  for i in o, nil, 0 do z = z + i end`, false},
+  for i in o, nil, 0 do z = z + i end`},
 	// The stack moves in the iterator's last call, the one that returns nil and ends the
 	// loop. That result of the helper has no room for an address; the kernel takes its base
 	// from the transfer word.
 	{"a_generic_for_whose_last_call_moves_the_stack",
 		`ARG394 = function(...) local s, c = ... if c < 2 then return c + 1 end rec(DEPTH394) end`,
 		`local z = 0
-  for i in o, nil, 0 do z = z + i end`, false},
+  for i in o, nil, 0 do z = z + i end`},
 	// The same with a host function as the iterator. Its last call returns nil followed by
 	// 5999 values, and the stack moves to make room for them.
 	{"a_generic_for_whose_host_iterator_moves_the_stack",
@@ -184,7 +183,7 @@ BIG394 = {}
 for i = 1, 6000 do BIG394[i] = i end
 BIG394[1] = nil`,
 		`local z = 0
-  for a, b, c in unpack, (DEPTH394 > 1 and BIG394 or o) do z = z + 1 end`, false},
+  for a, b, c in unpack, (DEPTH394 > 1 and BIG394 or o) do z = z + 1 end`},
 }
 
 // TestTiered_ValueStackMovesInAMetamethod runs each kernel the four ways
@@ -194,9 +193,6 @@ func TestTiered_ValueStackMovesInAMetamethod(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredStackMoveCases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.eq && !eqMetamethodRunsCompiled {
-				t.Skip("compiled code on this build does not call __eq")
-			}
 			warm := fmt.Sprintf(`
 local function rec(...)
   local n = ...

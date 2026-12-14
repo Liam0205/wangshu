@@ -20,30 +20,31 @@ import (
 // function.
 var tieredReentryCases = []struct {
 	name, setup, stmt string
-	eq                bool // the handler is __eq, see eqMetamethodRunsCompiled
 }{
 	{"lt", `mt.__lt = function(...) local l, r = ... inner() return l.v < r.v end`,
-		`if a < b then c = c + 1 end`, false},
+		`if a < b then c = c + 1 end`},
 	{"le", `mt.__le = function(...) local l, r = ... inner() return l.v <= r.v end`,
-		`if a <= b then c = c + 1 end`, false},
+		`if a <= b then c = c + 1 end`},
 	{"eq", `mt.__eq = function(...) local l, r = ... inner() return l.v ~= r.v end`,
-		`if a == b then c = c + 1 end`, true},
+		`if a == b then c = c + 1 end`},
+	{"callable_eq", `mt.__eq = setmetatable({}, {__call = function(...) local _, l, r = ... inner() return l.v ~= r.v end})`,
+		`if a == b then c = c + 1 end`},
 	{"add", `mt.__add = function(...) inner() return 1 end`,
-		`c = c + (a + b)`, false},
+		`c = c + (a + b)`},
 	{"unary_minus", `mt.__unm = function(...) inner() return 1 end`,
-		`c = c + (-a)`, false},
+		`c = c + (-a)`},
 	{"concat", `mt.__concat = function(...) inner() return 1 end`,
-		`c = c + (a .. b)`, false},
+		`c = c + (a .. b)`},
 	{"index", `mt.__index = function(...) inner() return 1 end`,
-		`c = c + a.nope`, false},
+		`c = c + a.nope`},
 	{"newindex", `mt.__newindex = function(...) inner() end`,
 		`a.nope = i
-    c = c + 1`, false},
+    c = c + 1`},
 	{"method_lookup", `local function method(...) return 1 end
 mt.__index = function(...) inner() return method end`,
-		`c = c + a:nope()`, false},
+		`c = c + a:nope()`},
 	{"a_generic_for", `ITER399 = function(...) local s, k = ... if k == 0 then inner() return 1 end end`,
-		`for _ in ITER399, nil, 0 do c = c + 1 end`, false},
+		`for _ in ITER399, nil, 0 do c = c + 1 end`},
 }
 
 // TestTiered_KernelEnteredAgainFromItsOwnHelper runs each kernel the four ways
@@ -53,9 +54,6 @@ func TestTiered_KernelEnteredAgainFromItsOwnHelper(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredReentryCases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.eq && !eqMetamethodRunsCompiled {
-				t.Skip("compiled code on this build does not call __eq")
-			}
 			warm := fmt.Sprintf(`
 local mt = {}
 local depth = 0
@@ -103,9 +101,6 @@ func TestTiered_CallerEnteredAgainFromItsCalleesHelper(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredReentryCases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.eq && !eqMetamethodRunsCompiled {
-				t.Skip("compiled code on this build does not call __eq")
-			}
 			warm := fmt.Sprintf(`
 local mt = {}
 local depth = 0
