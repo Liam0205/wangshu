@@ -28,9 +28,21 @@ type p3Code struct {
 	slot    uint32
 	hasSlot bool
 
+	// active counts the Run calls on this code that have not returned, and nested holds
+	// one more entry function for each level of that nesting beyond the first (see Run).
+	// Between calls nested keeps at most maxKeptNested of them. Neither field is
+	// synchronized: a p3Code belongs to the Compiler of one State (every State makes its
+	// own Bridge and Compiler), and a State runs on one goroutine at a time.
+	active int
+	nested []api.Function
+
 	// pendingErr records a wazero internal error (rare; when run returns a non-nil err).
 	pendingErr error
 }
+
+// maxKeptNested is how many nested entry functions a code keeps while no call of it is in
+// progress.
+const maxKeptNested = 64
 
 // Proto implements bridge.GibbousCode.
 func (c *p3Code) Proto() *bytecode.Proto { return c.proto }
@@ -40,9 +52,37 @@ func (c *p3Code) Proto() *bytecode.Proto { return c.proto }
 //
 // stack reuse (CallWithStack zero-alloc path, PW0 spike measured 14.8ns): the caller
 // passes a []uint64 of len≥1, stack[0]=base as input, and after return stack[0]=status.
+//
+// A wazero Function executes on one native stack of its own and starts every call at the
+// top of it. Run can be entered again before an earlier Run on the same code has returned:
+// the compiled function calls a helper, the helper runs Lua (a metamethod handler, an
+// iterator, a host function that calls back), and that Lua calls this function. Calling
+// the same Function then would run the inner call over the frames the outer one is
+// suspended in, so each level of such nesting gets a Function of its own, made the first
+// time the level is reached and kept. Calls from compiled code to compiled code
+// (call_indirect) do not come through here; they stay on the stack they are on.
+//
+// A Function owns its stack (10 KiB to start with), and a function that recurses through
+// here reaches as many levels as the call depth allows. When the outermost call returns,
+// the Functions beyond maxKeptNested are let go.
 func (c *p3Code) Run(stack []uint64, base uint32) int32 {
+	fn := c.fn
+	if c.active > 0 {
+		if c.active > len(c.nested) {
+			c.nested = append(c.nested, c.module.ExportedFunction("run"))
+		}
+		fn = c.nested[c.active-1]
+	}
+	c.active++
 	stack[0] = uint64(base)
-	if err := c.fn.CallWithStack(c.ctx, stack); err != nil {
+	err := fn.CallWithStack(c.ctx, stack)
+	c.active--
+	if c.active == 0 && len(c.nested) > maxKeptNested {
+		kept := make([]api.Function, maxKeptNested)
+		copy(kept, c.nested)
+		c.nested = kept
+	}
+	if err != nil {
 		c.pendingErr = err
 		return 1
 	}

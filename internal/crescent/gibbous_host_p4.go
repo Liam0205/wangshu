@@ -68,6 +68,13 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 		// enterLuaFrame; the in-segment path cannot).
 		ctx.SetValueStackEnd(arenaBase +
 			uintptr(th.stackBaseW)*8 + uintptr(th.stackCap)*8)
+		// The running frame's tail-call count and flag, for the segment's
+		// self-tail-call loop to count in. th.cur is the frame this Run
+		// executes (see vsByte above) and lives in the thread, which the
+		// State keeps for as long as it runs code on it.
+		ctx.SetFrameTailAddrs(
+			uintptr(unsafe.Pointer(&th.cur.tailDepth)),
+			uintptr(unsafe.Pointer(&th.cur.tailcall)))
 	} else {
 		ctx.SetUpvalInlineFields(0, 0, false)
 		ctx.SetValueStackEnd(0)

@@ -464,7 +464,7 @@ GETGLOBAL  SETGLOBAL
 CALL  RETURN
 ```
 
-其中 MOVE/LOADK/LOADBOOL/LOADNIL/算术/NOT/UNM/EQ/LT/LE/TEST/TESTSET/JMP/FORPREP/FORLOOP/RETURN 走 **inline emit**(段内自跑,无跨界);GETTABLE/SETTABLE/NEWTABLE/GETUPVAL/SETUPVAL/GETGLOBAL/SETGLOBAL/CALL 及部分算术 slow path 走 **exit-reason 协议**(下文详)。
+其中 MOVE/LOADK/LOADBOOL/LOADNIL/算术/NOT/UNM/EQ/LT/LE/TEST/TESTSET/JMP/FORPREP/FORLOOP/RETURN 走 **inline emit**(段内自跑,无跨界);GETTABLE/SETTABLE/NEWTABLE/GETUPVAL/SETUPVAL/GETGLOBAL/SETGLOBAL/CALL 及部分算术、比较的 slow path 走 **exit-reason 协议**(下文详;比较的 slow path 是 LT/LE 的操作数不是数字,以及 EQ 的两个操作数都是表或都是 userdata、不是同一个对象且两个都有元表,见 implementation-progress §33)。
 
 **被 opSupported 排除的 op**(仍走 head-op 回放 fallback,不进 native mmap 段):LEN / CONCAT / SELF / SETLIST / TAILCALL / CLOSURE / CLOSE / TFORLOOP / MOD / POW / VARARG。这些的 emit 函数在 PJ10d 脚手架里都存在(§14.2),只是不被 native path 接受。
 

@@ -72,11 +72,11 @@ func (c *Compiler) emitGenCheck(em *emitter, taddrConst int32, snapGen uint32) {
 	em.i32Eq()
 }
 
-// emitHelperEpilogue5 emits the table IC slow-path helper call + error
-// bubbling:
+// emitHelperEpilogue5 emits the table IC slow-path helper call and consumes its
+// result (emitBaseOrRaise: an error bubbles up, otherwise the result is $base):
 //
-//	(local.set $st (call helper(base, pc, a, b, c)))
-//	(if (i32.eq $st 1) (then (return 1)))
+//	(call helper(base, pc, a, b, c))
+//	<emitBaseOrRaise>
 func (c *Compiler) emitHelperEpilogue5(em *emitter, helper uint32, pc, a, b, cc int32) {
 	em.localGet(localBase)
 	em.i32Const(pc)
@@ -84,13 +84,7 @@ func (c *Compiler) emitHelperEpilogue5(em *emitter, helper uint32, pc, a, b, cc 
 	em.i32Const(b)
 	em.i32Const(cc)
 	em.call(helper)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.i32Eq()
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 }
 
 // emitHelperEpilogue4 is the same but with 4 args (getglobal/setglobal:
@@ -101,13 +95,7 @@ func (c *Compiler) emitHelperEpilogue4(em *emitter, helper uint32, pc, a, bx int
 	em.i32Const(a)
 	em.i32Const(bx)
 	em.call(helper)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.i32Eq()
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 }
 
 // emitGetGlobal GETGLOBAL A Bx —— R(A) := Gtable[K(Bx)] (02 §3.4.4).
@@ -550,9 +538,11 @@ func (c *Compiler) emitSelf(em *emitter, proto *bytecode.Proto, ins bytecode.Ins
 //
 // gibbous code itself never allocates (00-overview §8); allocation + GC +
 // bulk write + possible rehash all complete synchronously inside the imported
-// helper, GC is done by the time the helper returns, and the Wasm side is
-// unaware. Inline translation is complex and low-yield (table construction is
-// not the body of a hot loop) → the helper is simplest (02 §3.4.6/§3.4.7).
+// helper, and GC is done by the time the helper returns. What the Wasm side
+// sees of it is $base: a finalizer the collection ran can move the value stack
+// (emitBaseOrRaise). Inline translation is complex and low-yield
+// (table construction is not the body of a hot loop) → the helper is simplest
+// (02 §3.4.6/§3.4.7).
 
 // emitNewTable NEWTABLE A B C —— R(A) := {} (via h_newtable; allocation +
 // setReg + safepoint all inside the helper).
@@ -588,10 +578,11 @@ func (c *Compiler) emitSetList(em *emitter, ins bytecode.Instruction, pc int32) 
 //     double cross-layer re-entry of code.Run, the core PW10 R3 gain). The
 //     callee run returns status: ≠0 ⟹ call h_callerr to pop leftover frames +
 //     return 1; =0 ⟹ read this frame's refreshed base from the transfer word
-//     (DoReturn has written it) and continue.
+//     (the callee's return wrote it: its return fast path, DoReturn, or
+//     TailCall when it ended in a Lua tail call) and continue.
 //
-// **base refresh**: the callee (fallback synchronous path / the R3 direct-call
-// path's DoReturn) may growStack, relocating the value-stack segment within the
+// **base refresh**: the callee (on the fallback synchronous path as on the R3
+// direct-call path) may growStack, relocating the value-stack segment within the
 // arena, invalidating this frame's $base. Both paths refresh base before
 // continuing, avoiding a stale-base UAF.
 func (c *Compiler) emitCall(em *emitter, proto *bytecode.Proto, ins bytecode.Instruction, pc int32) {
@@ -656,7 +647,7 @@ func (c *Compiler) emitCall(em *emitter, proto *bytecode.Proto, ins bytecode.Ins
 	em.i32Const(1)
 	em.ret()
 	em.end()
-	// OK: refresh this frame's base = i32.load(xfer) (DoReturn wrote the refreshed caller base)
+	// OK: refresh this frame's base = i32.load(xfer) (the callee's return wrote the refreshed caller base)
 	em.i32Const(0)
 	em.i32Load(xfer)
 	em.localSet(localBase)

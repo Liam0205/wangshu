@@ -330,7 +330,7 @@ func (c *Compiler) loadRK(em *emitter, proto *bytecode.Proto, rk int) {
 //	if IsNumber(vb) && IsNumber(vc):
 //	  r := f64(vb) op f64(vc); canonicalizeNaN(r); R(A) := r
 //	else:
-//	  status := h_arith(base,pc,op,b,c,a); if status==1 return 1
+//	  h_arith(base,pc,op,b,c,a); <emitBaseOrRaise>
 func (c *Compiler) emitArith(em *emitter, proto *bytecode.Proto, ins bytecode.Instruction, pc int32) {
 	a := uint32(bytecode.A(ins))
 	b := bytecode.B(ins)
@@ -368,9 +368,30 @@ func (c *Compiler) emitArith(em *emitter, proto *bytecode.Proto, ins bytecode.In
 	em.end()
 }
 
+// emitBaseOrRaise consumes the i32 a helper that can move the value stack left
+// on the Wasm stack: the byte address of the frame's registers as they are now,
+// or -1 for an error (an address is a multiple of 8, so -1 is none). The
+// address becomes $base; -1 returns 1 (the error bubbles up, 04 §4.1). The
+// value stack moves when a metamethod's frames, or a finalizer's, do not fit,
+// and $base, a byte address, would otherwise keep pointing at the segment that
+// was left behind (issue #394). Taking the address from the helper every time
+// costs the emitted code no branch beyond the one for the error, which keeps a
+// call site at one basic block.
+//
+//	(if (i32.eq (local.tee $base (call helper ...)) (i32.const -1))
+//	  (then (return (i32.const 1))))
+func (c *Compiler) emitBaseOrRaise(em *emitter) {
+	em.localTee(localBase)
+	em.i32Const(-1)
+	em.i32Eq()
+	em.ifVoid()
+	em.i32Const(1)
+	em.ret()
+	em.end()
+}
+
 // emitArithSlow emits the arithmetic slow-path helper call:
-// h_arith(base,pc,op,b,c,a)→status; status==1 then return 1 (error bubbles up,
-// 04 §4.1).
+// h_arith(base,pc,op,b,c,a), whose result emitBaseOrRaise consumes.
 func (c *Compiler) emitArithSlow(em *emitter, op bytecode.OpCode, b, cc int, a uint32, pc int32) {
 	em.localGet(localBase)
 	em.i32Const(pc)
@@ -379,13 +400,7 @@ func (c *Compiler) emitArithSlow(em *emitter, op bytecode.OpCode, b, cc int, a u
 	em.i32Const(int32(cc))
 	em.i32Const(int32(a))
 	em.call(helperArith)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 }
 
 // emitArithFast emits the double-number fast path: f64(vb) op f64(vc) →
@@ -485,13 +500,7 @@ func (c *Compiler) emitUnm(em *emitter, ins bytecode.Instruction, pc int32) {
 	em.i32Const(int32(b))
 	em.i32Const(int32(a))
 	em.call(helperUnm)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 	em.end()
 }
 
@@ -525,8 +534,8 @@ func (c *Compiler) emitNot(em *emitter, ins bytecode.Instruction) {
 }
 
 // emitLen LEN A B —— R(A) := #R(B) (02 §3.2.5). All go through h_len (string
-// length / table border / error on other types — inlining is too complex, the
-// helper reuses execute.go's LEN section).
+// length / table border / __len on anything else, or the error when there is
+// none — inlining is too complex, the helper reuses execute.go's LEN section).
 func (c *Compiler) emitLen(em *emitter, ins bytecode.Instruction, pc int32) {
 	a := uint32(bytecode.A(ins))
 	b := uint32(bytecode.B(ins))
@@ -535,13 +544,7 @@ func (c *Compiler) emitLen(em *emitter, ins bytecode.Instruction, pc int32) {
 	em.i32Const(int32(b))
 	em.i32Const(int32(a))
 	em.call(helperLen)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 }
 
 // emitConcat CONCAT A B C —— R(A) := R(B)..…..R(C) (02 §3.2.6). All go through
@@ -556,13 +559,7 @@ func (c *Compiler) emitConcat(em *emitter, ins bytecode.Instruction, pc int32) {
 	em.i32Const(int32(b))
 	em.i32Const(int32(cc))
 	em.call(helperConcat)
-	em.localTee(localI32)
-	em.i32Const(1)
-	em.raw(0x46) // i32.eq
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 }
 
 // emitMove MOVE A B —— R(A) := R(B) (02 §3.1.1).

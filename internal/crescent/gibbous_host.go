@@ -165,12 +165,39 @@ func (st *State) gibbousStack() []uint64 {
 // Go's th.cur/th.ciDepth are frozen while the segment is live. All HostState
 // helper entries get ci through here, ensuring that after Wasm modifies the
 // segment the Go side reads the latest frame (not a stale dead frame ->
-// register-addressing misalignment corruption, Option A risk #1). syncCurFromSeg
-// is idempotent and cheap (a no-op when word==Go), and the slow-path helper has
-// already crossed the tier boundary anyway, so the cost is negligible.
+// register-addressing misalignment corruption, Option A risk #1). The same sync
+// takes th.top from the top word under the Wasm tier, where a compiled caller
+// writes that word after a call (issue #387). syncCurFromSeg is idempotent and
+// cheap (one or two word reads and a compare when nothing changed), and the
+// slow-path helper has already crossed the tier boundary anyway.
 func (st *State) gibCI(th *thread) *callInfo {
 	th.syncCurFromSeg()
 	return &th.cur
+}
+
+// regBase is the byte address of the top frame's registers.
+func regBase(th *thread) uint32 {
+	return (th.stackBaseW + uint32(th.cur.base)) * 8
+}
+
+// RegBase returns the byte address of the registers of the frame on top, which
+// is the compiled frame when one of its helpers is about to return without an
+// error. A compiled Wasm frame keeps that address in a local, and the value
+// stack can move while a helper runs: a metamethod's frames, or those of a
+// finalizer a collection ran, did not fit and growStack moved the segment. So
+// the Wasm tier hands the address back to the frame as the result of each such
+// helper (issue #394). P4 computes the address anew each time it comes back
+// from a helper (RefreshJitCtxAddrs) and does not ask.
+func (st *State) RegBase() uint32 {
+	return regBase(st.runningThread)
+}
+
+// publishRegBase leaves the byte address of the top frame's registers in the
+// transfer word, for the two places where a compiled Wasm frame cannot get it
+// as a helper's result: after a callee it reached through call_indirect
+// returned, and when a generic for ends (TForLoop, whose result says "exit").
+func (st *State) publishRegBase(th *thread) {
+	st.arena.SetWordAt(st.ciTransferRef, uint64(regBase(th)))
 }
 
 // SetReg writes val directly into the current frame's R(idx) slot (NaN-box u64;
@@ -289,8 +316,8 @@ func (st *State) CISegBaseHostAddr() uintptr {
 // §9.20 Option B Spike 1).
 //
 // **Reuses the P3 PW10 Stage 1a mirror word** (st.topRef): top is a stack slot
-// index, written by the P4 mmap segment when enterLuaFrame sets the callee
-// frame top (top = base + MaxStack).
+// index. No native code reads or writes the word today; Go keeps it equal to
+// th.top (setTop).
 func (st *State) TopHostAddr() uintptr {
 	words := st.arena.Words()
 	if len(words) == 0 {
@@ -366,8 +393,8 @@ func (st *State) DoReturn(base int32, pc int32, a int32, b int32) int32 {
 	// callee may have growStack-relocated the segment). Ignored (harmless) when
 	// the caller is non-gibbous or takes the baseline Run path.
 	if th.ciDepth > 0 {
-		caller := st.gibCI(th)
-		st.arena.SetWordAt(st.ciTransferRef, uint64((th.stackBaseW+uint32(caller.base))*8))
+		st.gibCI(th)
+		st.publishRegBase(th)
 	}
 	return 0 // OK
 }
@@ -460,6 +487,10 @@ const loopFuelUnlimited = 1 << 30
 // tier-up to P3.
 func (st *State) Safepoint(base int32, pc int32) int32 {
 	st.safepointCalls++
+	// A collection can run a finalizer, and a finalizer written in Lua gets its
+	// frame at th.top: take the depth and the top over from Wasm first, as every
+	// other helper does (issue #395).
+	st.runningThread.syncCurFromSeg()
 	st.gc.MaybeCollect()
 	// Refill loop fuel + charge. When a budget/ctx is armed, use a small quantum
 	// (periodically returning here to check); otherwise use a large amount
@@ -553,8 +584,8 @@ func (st *State) Unm(base, pc, b, a int32) int32 {
 	return 0
 }
 
-// Len handles LEN (string length / table border / error on other types; reuses
-// the execute.go LEN section).
+// Len handles LEN (string length / table border / __len on anything else, or
+// the error when there is none; mirrors the execute.go LEN section).
 func (st *State) Len(base, pc, b, a int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
@@ -570,7 +601,16 @@ func (st *State) Len(base, pc, b, a int32) int32 {
 		setReg(th, ci, int(a), value.NumberValue(float64(border)))
 		return 0
 	default:
-		return st.raiseGibbous(st.errWithName(ci, "get length of", int(b), bv))
+		h := st.metaFieldOfValue(bv, "__len")
+		if h == value.Nil {
+			return st.raiseGibbous(st.errWithName(ci, "get length of", int(b), bv))
+		}
+		res, e := st.callMetaHandler(th, h, []value.Value{bv, value.Nil}, 1)
+		if e != nil {
+			return st.raiseGibbous(e)
+		}
+		setReg(th, ci, int(a), res)
+		return 0
 	}
 }
 
@@ -589,8 +629,9 @@ func (st *State) Concat(base, pc, a, b, c int32) int32 {
 	return 0
 }
 
-// Compare is the LT/LE slow path (string comparison / __lt/__le metamethods;
-// reuses doCompare). Returns packed: bit0=comparison result, bit1=error flag.
+// Compare is the slow path of LT, LE and EQ (string comparison, __lt / __le,
+// and the __eq lookup for two tables or two userdata; reuses doCompare).
+// Returns packed: bit0=comparison result, bit1=error flag.
 func (st *State) Compare(base, pc, op, b, c int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
@@ -857,8 +898,10 @@ func (st *State) LoopBudgetAddr() uint32 {
 }
 
 // CITransferAddr returns the linear-memory byte address of the ci-transfer
-// relay word (P3 PW10 R3). A gibbous->gibbous call_indirect direct call passes
-// the callee/refreshed base byte offset through this word.
+// relay word (P3 PW10 R3), through which Go hands a compiled Wasm frame a
+// register base: the callee's before a call_indirect, and the frame's own
+// wherever publishRegBase is called. The return fast path of a compiled callee
+// writes the word too, from Wasm, with its caller's base.
 func (st *State) CITransferAddr() uint32 {
 	return uint32(st.ciTransferRef)
 }
@@ -888,10 +931,12 @@ func (st *State) OpenGuardAddr() uint32 {
 }
 
 // TopAddr returns the linear-memory byte address of the top mirror word (P3
-// PW10 zero-cross (1)). Word value = th.top (slot index); the Wasm frame build
-// writes it when setting the callee frame top / the caller restores top itself,
-// and the GC stack-root scan reads it to bound [0,top). A slot-index coordinate
-// (grow-safe). The address is constant during the State's lifetime.
+// PW10 zero-cross (1)). Word value = th.top (slot index). Go writes it with
+// every change of th.top (setTop); compiled Wasm code reads it at function entry
+// and writes it only to restore the caller's own top after a call. The GC
+// stack-root scan reads it to bound [0,top), and the Go boundary takes th.top
+// from it (syncCurFromSeg). A slot-index coordinate (grow-safe). The address is
+// constant during the State's lifetime.
 func (st *State) TopAddr() uint32 {
 	return uint32(st.topRef)
 }
@@ -921,8 +966,8 @@ func (st *State) FastCallHitsAddr() uint32 {
 // Closure handles CLOSURE A Bx (same as execute.go:394-397). After makeClosure
 // reads it, the following pseudo-instructions (MOVE/GETUPVAL at ci.pc) consume
 // the upvalue captures — so we must first set ci.pc to just past CLOSURE (pc+1),
-// consistent with the interpreter's post-fetch state. No base refresh needed
-// (does not enter a nested frame, does not growStack).
+// consistent with the interpreter's post-fetch state. makeClosure runs no Lua
+// code; the collection at the end can (a finalizer).
 func (st *State) Closure(base, pc, a, bx int32) int32 {
 	th := st.runningThread
 	ci := st.gibCI(th)
@@ -954,7 +999,8 @@ func (st *State) Close(base, pc, a int32) int32 {
 // design-claims-vs-codebase-physics §2). Returns i64:
 //
 //	>=0 = the refreshed base byte offset for this frame (continue the loop) /
-//	-1 = ERR / -2 = exit (first value nil).
+//	-1 = ERR / -2 = exit (first value nil; the refreshed base is in the
+//	transfer word then).
 func (st *State) TForLoop(base, pc, a, c int32) int64 {
 	th := st.runningThread
 	ci := st.gibCI(th)
@@ -983,42 +1029,32 @@ func (st *State) TForLoop(base, pc, a, c int32) int64 {
 		setReg(th, ci, ra+2, results[0]) // control variable = first return value, continue the loop
 		return int64((th.stackBaseW + uint32(ci.base)) * 8)
 	}
-	return -2 // first value nil: exit the loop
+	// First value nil: exit the loop. The iterator's last call may have moved the value
+	// stack too, and -2 has no room for an address: the Wasm tier takes it from the
+	// transfer word (P4 computes it anew when it comes back).
+	if wasmTier {
+		st.publishRegBase(th)
+	}
+	return -2
 }
 
-// ExecutePlainCallInlineFrame is the plain-CALL variant of
-// ExecuteCalleeFromInlineFrame (issue #50 Spike 2). Mirrors the SELF
-// path but does NOT add an implicit self to nargs — the mmap segment
-// already wrote the callee CI slot with the correct base (= caller
-// base + A + 1, no self shift) and passes the raw nargs = CALL.B - 1.
+// ExecutePlainCallInlineFrame makes the call of a plain CALL whose segment
+// passed the fast-path guard (issue #50 Spike 2). It takes nargs = CALL.B - 1
+// as it is: there is no implicit self, unlike ExecuteCalleeFromInlineFrame.
 //
-// Segment protocol (Spike 2 minimal form):
+// Segment protocol: the segment checked that R(callA) is a Lua closure with
+// the proto the call site's inline cache holds, then writes jitCtx.exitArg0 =
+// HelperExecutePlainCall packed with (callA, nargs, nresults, pc) and RETs with
+// ExitInlineHelper in the return register (RAX / X0). It writes no CallInfo
+// and does not touch ciDepth.
 //
-//  1. segment wrote CI[ciDepth-1] with 5 words:
-//     word0 = base|funcIdx (caller base + callA is funcIdx; callee's
-//     base = funcIdx + 1 for the non-vararg fixed-arity form)
-//     word1 = top | pc     (top will be set to caller.base + callArgCount
-//     + callee.MaxStack when we know callee's MaxStack — segment
-//     leaves top at 0; helper sets it below via th.setTop)
-//     word2 = protoID | (nresults & 0xFFFF)<<32
-//     word3 = closure GCRef (payload only)
-//     word4 = nVarargs = 0 (Spike 2 rejects vararg callees)
-//  2. segment incremented the ciDepth mirror word by 1.
-//  3. segment RETs with jitCtx.exitReason = ExitInlineHelper +
-//     exitArg0 = HelperExecutePlainCall packed with (callA, nargs, nresults).
+// Helper flow:
 //
-// Helper flow (mirror of ExecuteCalleeFromInlineFrame with the +1
-// difference removed):
-//
-//  1. Sync Go th.ciDepth from mirror (segment bumped it).
-//  2. Read CI[ciDepth-1].cl for callee validation.
-//  3. Decrement th.ciDepth to undo the segment bump (enterLuaFrame
-//     will re-bump).
-//  4. funcIdx = th.cur.base + callA.
-//  5. If callee is P4-promoted and on mainTh → enterGibbous
+//  1. funcIdx = caller base + callA; the callee is read from that slot.
+//  2. If the callee is P4-promoted and on mainTh → enterGibbous
 //     (zero-cross); else enterLuaFrame + executeFrom.
-//  6. Bump th.ciDepth back by 1 to leave the segment's PopFrame
-//     symmetric.
+//  3. The callee's frame is popped by its RETURN, so ciDepth ends where it
+//     was.
 //
 // Return: 0=OK / 1=ERR (raiseGibbous already set state.pendingErr).
 func (st *State) ExecutePlainCallInlineFrame(base, pc, callA, nargs, nresults int32) int32 {
@@ -1146,7 +1182,8 @@ func (st *State) CalleeSeg2SegRetCount(protoID uint32) int32 {
 // ObserveCallCallee snapshots the callee shape at R(A) for the issue
 // #50 Spike 1 per-CALL-site inline cache. Returns a packed uint64 the
 // PJ10 native dispatcher uses to populate the IC after
-// host.CallBaseline succeeds.
+// host.CallBaseline succeeds. The dispatcher drops the observation of a
+// math intrinsic when a host closure was freed during the call (issue #372).
 //
 // Packing (matches jit.P4HostState.ObserveCallCallee):
 //
@@ -1170,7 +1207,7 @@ func (st *State) ObserveCallCallee(base int32, a int32) uint64 {
 	ci := st.gibCI(th)
 	callee := reg(th, ci, int(a))
 	if value.Tag(callee) != value.TagFunction {
-		return 0 // non-function: leave IC untouched; CallBaseline will raise.
+		return 0 // not a function: CallBaseline raises or goes through __call, the IC is left alone.
 	}
 	cl := value.GCRefOf(callee)
 	if object.IsHostClosure(st.arena, cl) {
@@ -1231,9 +1268,10 @@ const (
 // SetGibbous(true) + reMirrorTop — field-for-field identical to the
 // crescent->gibbous entry's enterGibbous (gibbous_host.go), differing only in
 // "not doing code.Run here, running via the caller's call_indirect instead". The
-// callee RETURN pops this frame + writes the refreshed caller base to the
-// transfer word via DoReturn (symmetric to enterGibbous where the trampoline
-// pops the frame).
+// callee pops this frame when it returns and leaves the refreshed caller base
+// in the transfer word: its Wasm return fast path, DoReturn, or TailCall when it
+// ends in a Lua tail call (symmetric to enterGibbous where the trampoline pops
+// the frame).
 func (st *State) tryIndirectCallee(th *thread, ci *callInfo, a, b, c int32) (int64, bool) {
 	if !profileEnabled || th != st.mainTh {
 		return 0, false // coroutine threads do not tier up (§5); a non-profile build has no gibbous
@@ -1303,8 +1341,8 @@ func (st *State) tryIndirectCallee(th *thread, ci *callInfo, a, b, c int32) (int
 // **base refresh (PW6 core, fallback path)**: the callee frame may growStack,
 // relocating the value-stack segment in the arena, invalidating this frame's
 // $base. On return the fallback path recomputes the new base byte offset from
-// the current stackBaseW + ci.base (even); the R3 direct-call path's base
-// refresh is done by the callee RETURN via DoReturn writing the transfer word.
+// the current stackBaseW + ci.base (even); on the R3 direct-call path the
+// callee's return leaves it in the transfer word (see tryIndirectCallee).
 //
 // Returns (i64 tri-state, dispatched on the Wasm side; the negative check must
 // come before the odd/even check):
@@ -1416,11 +1454,14 @@ func (st *State) CallBaseline(base, pc, a, b, c int32) int32 {
 //   - plain Lua closure / __call: doTailCall closes upvalues, shifts args down,
 //     pops this frame (G), and pushes the callee frame (reusing G's funcIdx,
 //     nresults inherits G's nresults). This function then drives the callee
-//     chain to completion via executeFrom — **tail recursion iterates at O(1)
-//     stack/CallInfo depth inside the interpreter** (when the callee itself
+//     to completion and returns 0; the gibbous function then directly returns
+//     0 (this frame has been replaced, skipping the trailing RETURN). A callee
+//     with native code and a loop in its body runs that code on the new frame
+//     (nativeCodeForTailCallee);
+//     any other callee is interpreted via executeFrom, where **tail recursion
+//     iterates at O(1) stack/CallInfo depth** (when the callee itself
 //     TAILCALLs again, doTailCall pops+pushes at the same depth, continuing in
-//     the same execute loop), returning 0; the gibbous function then directly
-//     returns 0 (this frame has been replaced, skipping the trailing RETURN).
+//     the same execute loop).
 //   - host fn: doTailCall internally callHosts (result lands at base+a), and
 //     the G frame is not popped -> returns 2; the gibbous falls through to the
 //     trailing RETURN, with DoReturn doing the final return (mirroring the
@@ -1452,6 +1493,9 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 		st.raiseGibbous(e)
 		return 1
 	}
+	if code := st.nativeCodeForTailCallee(next); code != nil {
+		return st.runTailCalleeNative(th, next, code)
+	}
 	st.luaReentry++
 	entryDepth := th.ciDepth - 1
 	e2 := st.executeFrom(th, entryDepth)
@@ -1460,87 +1504,173 @@ func (st *State) TailCall(base, pc, a, b, c int32) int32 {
 		st.raiseGibbous(e2)
 		return 1
 	}
+	// The chain ended in the interpreter, whose return does not write the transfer
+	// word. A compiled Wasm caller that reached this frame through call_indirect
+	// reads its register base from that word next, and what is in it is the base
+	// this frame was entered with (issue #393).
+	if th.ciDepth > 0 {
+		st.publishRegBase(th)
+	}
 	return 0
 }
 
-// ExecuteCalleeFromInlineFrame is the Spike 1 Step C-1 helper (per
-// `docs/design/p4-method-jit/implementation-progress.md` §9.20.9 trampoline
-// exit-resume protocol commit-2 interface + commit-5d real implementation +
-// commit-5f real-integration strategy redirect: from the data written by the
-// mmap segment's BuildVoid0Arg, look up the closure GCRef -> callee Proto ->
-// call enterLuaFrame + executeFrom to fully redo the frame build).
+// nativeCodeForTailCallee returns the native code a Lua tail callee is to run on
+// the frame doTailCall just entered for it, or nil when the interpreter has to
+// run it. Native code is entered under the conditions the interpreter's TAILCALL
+// enters it under (executeLoop): a Go depth under the re-entry watermark, and
+// code that tears down a reused tail-call frame the way DoReturn expects
+// (isPJ10NativeCode). Past the watermark the callee is interpreted, and from
+// there a chain of tail calls costs no Go depth at all. The thread needs no
+// check: TailCall is called by compiled code, which runs on the main thread
+// only.
 //
-// **Design clarification** (per commit-5e integration verification + §9.20.5
-// P3 PW10 same-source reference implementation differences): the original P3
-// PW10 §14.8 (4)-i design expected the mmap segment to fully emit the frame
-// build (arena proto cache segment + 5-word real computation), with the helper
-// only running executeFrom; the P4 Spike 1 real integration takes a more
-// conservative "frame-build-data lookup + in-helper enterLuaFrame redo"
-// strategy, giving up zero-cross but guaranteeing correctness + engineering
-// feasibility.
+// One condition is TailCall's own: the callee's body has a loop
+// (hasBackEdge). Entering native code costs more than interpreting a function
+// that runs straight through a few instructions, and each level of a chain of
+// such functions would be one more Go call inside a Go call; a loop can make
+// up for the entry.
+func (st *State) nativeCodeForTailCallee(ci *callInfo) bridge.GibbousCode {
+	if !profileEnabled || st.goDepth() >= gibbousReentryCCallCap {
+		return nil
+	}
+	// Every tail call of compiled code comes through here, most of them for a
+	// callee the interpreter has to run, so the answer is kept per proto once the
+	// proto has code: the code is installed once and never replaced, and the
+	// body does not change. doTailCall has entered the callee's frame, so the
+	// bridge has the proto under its id and finds its code without a map lookup.
+	pid := ci.protoID
+	kind := tailCalleeUnknown
+	if int(pid) < len(st.tailCallee) {
+		kind = st.tailCallee[pid]
+	}
+	if kind == tailCalleeInterpreted {
+		return nil
+	}
+	proto := st.protoOf(ci)
+	code := st.bridge.GibbousCodeOfID(proto, pid)
+	if code == nil {
+		return nil
+	}
+	if kind == tailCalleeUnknown {
+		kind = tailCalleeInterpreted
+		if isPJ10NativeCode(code) && hasBackEdge(proto) {
+			kind = tailCalleeNative
+		}
+		if int(pid) >= len(st.tailCallee) {
+			grown := make([]tailCalleeKind, len(st.protos))
+			copy(grown, st.tailCallee)
+			st.tailCallee = grown
+		}
+		st.tailCallee[pid] = kind
+		if kind == tailCalleeInterpreted {
+			return nil
+		}
+	}
+	return code
+}
+
+// hasBackEdge reports whether proto has an instruction that jumps backwards: a
+// numeric or generic for loop, or the JMP that closes a while or repeat loop.
+func hasBackEdge(proto *bytecode.Proto) bool {
+	for _, ins := range proto.Code {
+		switch bytecode.Op(ins) {
+		case bytecode.FORLOOP, bytecode.TFORLOOP:
+			return true
+		case bytecode.JMP:
+			if bytecode.SBx(ins) < 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// runTailCalleeNative runs a tail callee's native code on its frame ci and
+// returns TailCall's status: 0 when the callee has returned (its RETURN popped
+// the frame and left the results where the replaced frame's were due), 1 on an
+// error. On an error the callee's frame stays: it stands where the replaced
+// frame stood, and whoever entered that frame's code pops it, as it would have
+// popped that frame.
+func (st *State) runTailCalleeNative(th *thread, ci *callInfo, code bridge.GibbousCode) int32 {
+	st.gibbousEntries++
+	ci.SetGibbous(true)
+	th.reMirrorTop()
+	baseByte := (th.stackBaseW + uint32(ci.base)) * 8
+	st.luaReentry++
+	status := code.Run(st.gibbousStack(), baseByte)
+	st.luaReentry--
+	th.syncCurFromSeg()
+	if status == 0 {
+		return 0
+	}
+	if st.gibbousPendingErr == nil {
+		if gerr := code.PendingErr(); gerr != nil {
+			st.raiseGibbous(&LuaError{Msg: "gibbous: " + gerr.Error()})
+		} else {
+			st.raiseGibbous(errf("gibbous: run failed (status=%d)", status))
+		}
+	}
+	return 1
+}
+
+// ExecuteCalleeFromInlineFrame runs the callee of a `t:m(...)` call for a
+// segment compiled with frame inlining (the PJ5 SELF + CALL spec template,
+// `docs/design/p4-method-jit/implementation-progress.md` §9.20.9).
 //
-// **Flow** (per §9.20.9 (1) protocol + commit-5f redirect + commit-5j
-// self-check fix):
-//  1. the mmap segment's BuildVoid0Arg has already ciDepth++'d + written
-//     CallInfo[ciDepth-1]'s 5 words (of which word3 = closure GCRef payload, the
-//     only trustworthy field in Spike 1)
-//  2. look up the callee Proto: read word3 -> closure GCRef ->
-//     object.ClosureProtoID -> st.protos[pid]
-//  3. ciDepth-- to cancel out the BuildVoid0Arg side effect (enterLuaFrame will
-//     ciDepth++ again)
-//  4. funcIdx = calleeCI.funcIdx (written by the mmap segment's BuildVoid0Arg
-//     word0; at the current commit-4b emit it is a 0 placeholder — Spike 1
-//     commit-5k engineering needs the P2 Bridge analyzer to pass the callee
-//     FuncExpr -> bytecode.Proto lookup + compile-time hardcode
-//     word0=base|funcIdx<<32)
-//  5. nargs = 0 (Spike 1 simplified 0-arg form; callee.NumParams=0 guards)
-//  6. nresults = 0 (Spike 1 0-return setter form; per L976 `const nresults=0`
-//     below)
-//  7. enterLuaFrame + executeFrom + popCallInfo (automatically by callee RETURN)
-//  8. **exit ciDepth++ balance**: lets the mmap segment's subsequent
-//     PopVoid0Arg dec to the correct caller depth
+// What the segment did before asking: it fetched the method into R(callA)
+// through the SELF inline cache, loaded the arguments, wrote a CallInfo at
+// CI[ciDepth] and incremented the ciDepth mirror word. That CallInfo is not
+// used: of its five words only word3 is filled, with the low 48 bits of
+// R(callA), and the segment does not look at what R(callA) holds. The method
+// is whatever the receiver's field contains at this call: a Lua function, a
+// host function, a value with a __call metamethod, or something that cannot be
+// called (issue #381).
 //
-// **Current Spike 1 real integration not yet complete** (commit-5j self-check):
-// analyzeSelfCallSpecForm revokes the useFrameInline guard -> info.useFrameInline
-// is not really set -> the Compile-side useFrameInline branch is dead code ->
-// this helper is not reached during Run. Remaining commit-5k engineering: callee
-// Proto metadata integration + word0/1/2/4 real computation + guard re-enable.
+// So the helper takes the segment's frame off again and makes the call itself,
+// from the value in R(callA):
+//
+//  1. ciDepth--, cancelling the segment's increment; th.cur is the caller's
+//     frame throughout, and gets the pc just past the CALL.
+//  2. A Lua function is entered here: enterGibbous when it is compiled and the
+//     re-entry depth allows, enterLuaFrame + executeFrom otherwise.
+//  3. Anything else goes through CallBaseline, which is the interpreter's
+//     doCall: it calls a host function, resolves __call, and raises the
+//     interpreter's error for a value that cannot be called.
+//  4. ciDepth++ on success: the segment resumes with its own decrement
+//     (PopVoid0Arg), which must land on the caller's depth.
+//
+// nargs is 1 + callArgCount (self and the arguments); nresults is the caller's
+// CALL.C - 1.
 //
 //   - 0=OK (callee complete + returns landed in R(callA..callA+nresults-1))
 //   - 1=ERR (state.pendingErr set, the Run-side dispatcher returns 1 and the
 //     error bubbles up)
 func (st *State) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nresults int32) int32 {
-	_ = base // the base arg is the R0 byte offset computed by jitContext.valueStackBase, unread by the Spike 1 helper
 	th := st.runningThread
-	// **commit-5m fixes the ciDepth Go-vs-mirror desync bug**
+	// The segment changed the mirror word, not th.ciDepth.
 	if th.ciDepthWordRef != 0 {
 		th.ciDepth = int(uint32(th.arena.WordAt(th.ciDepthWordRef)))
 	}
-	// 1. Look up the callee Proto: read CI[ciDepth-1].word3 -> closure GCRef
-	depth := th.ciDepth - 1
-	var calleeCI callInfo
-	th.readCISegInto(depth, &calleeCI)
-	cl := calleeCI.cl
-	if cl == 0 {
-		return st.raiseGibbous(errf("ExecuteCalleeFromInlineFrame: nil closure GCRef in CI[%d]", depth))
+	th.setCIDepth(th.ciDepth - 1)
+	// th.cur is the caller: record its pc as DoCall / CallBaseline do, so a traceback taken
+	// while the callee runs names the callee and gives the caller's line (CALL at ci.pc-1).
+	th.cur.pc = pc + 1
+	funcIdx := th.cur.base + int(callA)
+	callee := th.slot(funcIdx)
+	if value.Tag(callee) != value.TagFunction || object.IsHostClosure(st.arena, value.GCRefOf(callee)) {
+		// CALL A B C with B = self + arguments + 1 and C = nresults + 1.
+		if st.CallBaseline(base, pc, callA, callArgCount+2, nresults+1) != 0 {
+			return 1
+		}
+		th.setCIDepth(th.ciDepth + 1)
+		return 0
 	}
-	calleePID := object.ClosureProtoID(st.arena, cl)
+	calleePID := object.ClosureProtoID(st.arena, value.GCRefOf(callee))
 	if int(calleePID) >= len(st.protos) || st.protos[calleePID] == nil {
 		return st.raiseGibbous(errf("ExecuteCalleeFromInlineFrame: invalid callee protoID %d", calleePID))
 	}
-	// 2. ciDepth-- to cancel out the BuildVoid0Arg side effect
-	th.setCIDepth(th.ciDepth - 1)
-	// th.cur is the caller again: record its pc as DoCall / CallBaseline do, so a traceback taken
-	// while the callee runs names the callee and gives the caller's line (CALL at ci.pc-1).
-	th.cur.pc = pc + 1
-	// 3. funcIdx = th.cur.base + callA (under the SELF + CALL form the method is in R(callA))
-	funcIdx := th.cur.base + int(callA)
-	// 4. nargs = 1 + callArgCount (self + N user args, Spike 2); nresults is
-	//    computed from the caller's CALL.C (Spike 4 multi-return multi-form):
-	//    callC=1=0 returns / 2=1 return / 3..16=N=2..15 returns, dropping
-	//    multi-ret.
 	nargs := 1 + int(callArgCount)
-	// 5. Re-entry depth check + luaReentry++ (not nCcalls: see State.luaReentry)
+	// Re-entry depth check + luaReentry++ (not nCcalls: see State.luaReentry)
 	if e := st.reentryCheck(); e != nil {
 		return st.raiseGibbous(e)
 	}
@@ -1551,14 +1681,9 @@ func (st *State) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nre
 	// switch at the same depth (PR #86 review).
 	underWatermark := st.goDepth() < gibbousReentryCCallCap
 	st.luaReentry++
-	// 6. **commit-5u real zero-cross optimization** (per §9.20.12 remaining
-	//    zero-cross engineering): if the callee Proto is also P4-promoted
-	//    (GibbousCodeOf non-nil and main thread), call enterGibbous directly
-	//    (which internally does enterLuaFrame + code.Run + DoReturn frame pop),
-	//    skipping the executeFrom interpreter main loop + entering the P4 mmap
-	//    segment directly, achieving the zero-cross path. When the callee is not
-	//    P4-promoted, fall back to enterLuaFrame + executeFrom (the existing
-	//    Spike 1-4 path).
+	// A callee that is compiled too (§9.20.12) is entered through enterGibbous
+	// (enterLuaFrame + code.Run + DoReturn frame pop), without a pass through
+	// the interpreter loop. Otherwise enterLuaFrame + executeFrom below.
 	if profileEnabled && th == st.mainTh && underWatermark {
 		calleeCode := st.bridge.GibbousCodeOf(st.protos[calleePID])
 		if calleeCode != nil {
@@ -1568,31 +1693,27 @@ func (st *State) ExecuteCalleeFromInlineFrame(base, pc, callA, callArgCount, nre
 				return st.raiseGibbous(err)
 			}
 			st.frameInlineZeroCrossHits++ // zero-cross path hit (State-level, read by tests)
-			// exit ciDepth++ balances PopVoid0Arg (per Spike 1 commit-5d/5m)
+			// ciDepth++ balances the segment's PopVoid0Arg
 			th.setCIDepth(th.ciDepth + 1)
 			return 0
 		}
 	}
-	// 6.b enterLuaFrame + executeFrom (the existing Spike 1-4 non-zero-cross fallback path)
 	if e := st.enterLuaFrame(th, funcIdx, nargs, int(nresults), false); e != nil {
 		st.luaReentry--
 		return st.raiseGibbous(e)
 	}
-	// 7. Drive the callee Lua body to RETURN synchronously (with an embedded popCallInfo to pop the callee frame)
+	// Drive the callee to its RETURN, which pops the callee frame.
 	entryDepth := th.ciDepth - 1
 	err := st.executeFrom(th, entryDepth)
 	st.luaReentry--
 	if err != nil {
 		return st.raiseGibbous(err)
 	}
-	// 8. exit ciDepth++ balances the mmap segment's PopVoid0Arg: after
-	//    executeFrom pops the callee frame ciDepth = caller_depth; the mmap
-	//    segment's PopVoid0Arg (EmitFrameInlineCIDepthDec) will dec again -> the
-	//    exit manual ciDepth++ cancels it out, letting PopVoid0Arg dec to the
-	//    correct caller_depth. No writeCISeg(&th.cur) needed: PopVoid0Arg only
-	//    dec's the mirror word + rets, without readCISegInto reload, so the
-	//    transient ciDepth <-> th.cur inconsistency is restored by p4Code.Run's
-	//    exit + syncCurFromSeg at the next Go control-flow point.
+	// ciDepth++ balances the segment's PopVoid0Arg: ciDepth is the caller's
+	// depth again, and the segment decrements the mirror word once more when
+	// it resumes. No writeCISeg(&th.cur) is needed: PopVoid0Arg only
+	// decrements the word and returns, and p4Code.Run's exit + syncCurFromSeg
+	// bring ciDepth and th.cur back together at the next Go control-flow point.
 	th.setCIDepth(th.ciDepth + 1)
 	return 0
 }

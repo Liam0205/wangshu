@@ -17,10 +17,9 @@ import (
 // function symbol can be obtained from the Go side, ensuring the trampoline asm
 // links without error.
 //
-// **archSupportsFrameInline=false disables real triggering**; this test only
-// verifies the function symbol exists + the emit address is obtainable; the
-// production path does not reach this dispatcher (enabled after the commit-5
-// switch is flipped).
+// Nothing calls this function (dispatcher.go): the trampoline passes the
+// segment's return value through and Run routes the request. This test only
+// verifies the function symbol exists and its address is obtainable.
 
 func TestDispatchInlineHelper_AddressNonZero(t *testing.T) {
 	addr := reflect.ValueOf(dispatchInlineHelper).Pointer()

@@ -381,7 +381,7 @@ func archEmitSpecArgLoadReg(buf []byte, dstReg uint8, srcReg uint8) []byte {
 //
 // Status distribution:
 //   - amd64: goes through arch_amd64.go (not in this file)
-//   - linux/arm64: ✅ flips to true (following C7 + tmp/wangshu-p4-todo.md §two)
+//   - linux/arm64: ✅ flips to true (following C7)
 //   - darwin/arm64: ✅ flips to true (after the F3-#3b trampoline_arm64.s STP/LDP
 //     offset +8 fix for the LR-slot overwrite bug, physical M1 validation fully
 //     passes; see the trampoline_arm64.s header comment + commit message)
@@ -431,7 +431,6 @@ const archEncodedHelperCallLen = jitarm64.EncodedHelperCallArm64Len
 // **Dependency closure** (C5/C6 already delivered):
 //   - archEmitSelfNodeHitNoRet: C5 real implementation replacing the panic placeholder
 //   - archEmitFrameInlineExitHelperRequest: C6 real implementation replacing the 0-byte placeholder
-//   - archEncodedFrameInlineExitHelperRequestLen: C6 from 0 → 36
 func archSupportsFrameInline() bool {
 	return true
 }
@@ -475,31 +474,13 @@ func archEmitFrameInlinePopVoid0ArgSkeleton(buf []byte, ciDepthAddrOff int32) []
 //   - str x16, [x27 + exitArg0Off] (4B, 64-bit STR)
 //   - movz w16, #3 (4B, ExitInlineHelper)
 //   - str w16, [x27 + exitReasonOff] (4B, 32-bit STR)
-//   - movz w0, #3 (4B, set the return value; the trampoline checks X0)
+//   - movz w0, #3 (4B, set the return value; Run checks it)
 //   - ret (4B)
 //
-// **Enabled once archSupportsFrameInline flips to true** (C7); this commit
-// replaces the original 0-byte placeholder with the real implementation, with the
-// Compile/Run hookup + physical runner end-to-end validation left to C7 + the
-// subsequent PJ8 macos-latest CI run.
+// Emitted for the call sites compiled with useFrameInline
+// (archSupportsFrameInline below is true).
 func archEmitFrameInlineExitHelperRequest(buf []byte,
 	exitReasonOff, exitArg0Off int32, helperCode uint64) []byte {
 	return jitarm64.EmitFrameInlineExitHelperRequestArm64(buf,
 		exitReasonOff, exitArg0Off, helperCode)
 }
-
-// archEncodedFrameInlineBuildVoid0ArgSkeletonLen is the byte count of the arm64
-// Spike 1 enterLuaFrame skeleton (172 bytes for the Absolute version, = the
-// original 164 + 8 extra bytes for the Absolute load).
-const archEncodedFrameInlineBuildVoid0ArgSkeletonLen = jitarm64.EncodedFrameInlineBuildVoid0ArgSkeletonAbsoluteArm64Len
-
-// archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte count of the arm64
-// Spike 1 popCallInfo skeleton (24 = CIDepthDec 16 + movz w0 #0 4 + ret 4,
-// following the F3-#3b §9.20.9 commit-5l missing-ret bug fix).
-const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitarm64.EncodedFrameInlinePopVoid0ArgSkeletonArm64Len
-
-// archEncodedFrameInlineExitHelperRequestLen is the byte count of the arm64
-// Spike 1 exit-helper-request segment (36, mirroring amd64's 24 bytes; arm64 is
-// 12 bytes larger due to fixed-length encoding + no register reuse). Following the
-// C6 jitarm64.EmitFrameInlineExitHelperRequestArm64 real implementation.
-const archEncodedFrameInlineExitHelperRequestLen = jitarm64.EncodedFrameInlineExitHelperRequestArm64Len

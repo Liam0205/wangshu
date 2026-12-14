@@ -43,6 +43,9 @@ type LuaError struct {
 	Traceback string // built at the raise point when nothing will catch the error (09 §7.3; caught errors carry none)
 	Level     int    // the level of error(msg, level) (09); 0 = no position prefix
 	annotated bool   // chunkname:line: prefix already added (added only once)
+	// unnamedIndex: an "attempt to index" error about a handler of the chain rather than the
+	// instruction's operand; enhanceIndexErr leaves it without a variable name (indexTypeErr).
+	unnamedIndex bool
 	// hostRaised: the error came out of a host function that was itself the callee
 	// (pcall(error, ...)), so it occupies no Lua frame and error()'s level 1 means
 	// the host function's CALLER rather than the innermost Lua frame.
@@ -239,6 +242,10 @@ type State struct {
 	// mainTh is the main-thread cache (State.Call reuses it across Runs, avoiding a newThread each time).
 	mainTh *thread
 
+	// tailCallee[pid] is what TailCall has found out about proto pid as the callee
+	// of a compiled function's tail call (nativeCodeForTailCallee).
+	tailCallee []tailCalleeKind
+
 	// pinnedRefs is the table of GCRef handles held by public-facing Values
 	// (R8-class resident root: after the facade GetGlobal hands out a
 	// function/table the user holds it long-term; without a root, overwriting the
@@ -320,15 +327,17 @@ type State struct {
 	// non-p3 builds, so the offset logic is unified).
 	loopBudgetRef arena.GCRef
 
-	// ciTransferRef is the base transfer word for the gibbous→gibbous
-	// call_indirect direct call (PW10 R3). When DoCall finds the callee already
-	// lifted to gibbous, it writes the callee's frame base byte offset into this
-	// word + returns an indirect sentinel; the caller wasm reads it as the
-	// call_indirect argument. After call_indirect returns, DoReturn has already
-	// written the refreshed caller base back into this word, and the caller reads
-	// it to continue addressing. LIFO-safe (each write is immediately followed by
-	// the sole reader, no interleaving). 0 = not allocated (also allocated in
-	// non-p3 builds, so the offset logic is unified).
+	// ciTransferRef is the word through which Go hands a compiled Wasm frame a
+	// register base (PW10 R3). When DoCall finds the callee already lifted to
+	// gibbous, it writes the callee's frame base byte offset into this word +
+	// returns an indirect sentinel; the caller wasm reads it as the
+	// call_indirect argument. The base of the frame that goes on running is
+	// written for the caller to read after call_indirect returns, by the
+	// callee's return fast path in Wasm or by publishRegBase from DoReturn and
+	// TailCall; publishRegBase also writes it from TForLoop when the loop ends. Every
+	// reader reads the word before it calls anything else, so a value is never
+	// read after a later write. 0 = not allocated (also allocated in non-p3
+	// builds, so the offset logic is unified).
 	ciTransferRef arena.GCRef
 
 	// ciDepthRef is the linear-memory mirror word of the main thread's frame depth
@@ -356,9 +365,9 @@ type State struct {
 	openGuardRef arena.GCRef
 
 	// topRef is the linear-memory mirror word of the main thread's stack top
-	// th.top (PW10 zero-cross ①). The Wasm-side frame build/teardown (④ set the
-	// callee frame top when building / ③ the caller self-restores when tearing
-	// down) writes it without going back to Go to change th.top.
+	// th.top (PW10 zero-cross ①). Go writes it with every change of th.top; a
+	// compiled Wasm caller also writes it, restoring its own top after a call
+	// without going back to Go to change th.top.
 	// **Stores the slot index (not the byte address)**: th.top is a slot index
 	// relative to stackBaseW; growStack changes stackBaseW but the slot index is
 	// unchanged → storing the slot index makes grow safe with zero re-sync (the
@@ -523,9 +532,9 @@ func NewWithOptions(arenaOpts arena.Options) *State {
 	st.openGuardRef = a.AllocWords(1)
 	a.SetWordAt(st.openGuardRef, 0)
 	// top mirror word (PW10 zero-cross ①): the linear-memory mirror of the main
-	// thread's stack top th.top (slot index); the Wasm-side frame build/teardown
-	// writes it without going back to Go to change th.top (the GC stack-root scan
-	// upper bound). Stores the slot index → grow-safe.
+	// thread's stack top th.top (slot index). setTop writes it with every change
+	// of th.top; a compiled caller writes its own top back after a call returns.
+	// Stores the slot index → grow-safe.
 	st.topRef = a.AllocWords(1)
 	a.SetWordAt(st.topRef, 0)
 	// proto cache base mirror word (PW10 zero-cross infra-b): the byte base of the
@@ -632,10 +641,9 @@ func (st *State) visitThreadValues(th *thread, seen map[*thread]bool, visit func
 	if seen != nil {
 		seen[th] = true
 	}
-	// PW10 zero-cross ①: the GC stack-root scan upper bound reads liveTop() (after
-	// the Wasm frame build/teardown changes the top word, the segment is
-	// authoritative); when ① lands the Wasm has not yet written the word, so
-	// liveTop equals th.top and the flip is a zero behavior change.
+	// PW10 zero-cross ①: the GC stack-root scan upper bound reads liveTop(), the
+	// top word, which a compiled caller may have written since Go last set
+	// th.top (it writes its own top back after a call returns).
 	top := th.liveTop()
 	for i := 0; i < top; i++ {
 		visit(th.slot(i))
@@ -1338,7 +1346,7 @@ func (st *State) callOnStack(cl arena.GCRef, args []value.Value, nresults int) (
 		// only mainTh is wired, coroutine th is never mirrored (coroutines do not lift).
 		// setCIDepth decides whether to write the word based on this field.
 		th.ciDepthWordRef = st.ciDepthRef
-		th.topWordRef = st.topRef             // ①: stack top th.top mirror (Wasm frame build/teardown writes / GC reads)
+		th.topWordRef = st.topRef             // ①: stack top th.top mirror (a compiled caller restores its top in it / GC and the Go boundary read)
 		th.setTop(0)                          // initialize the top mirror word (newThread already top=0)
 		th.ciSegBaseWordRef = st.ciSegBaseRef // Stage 2: CI segment base mirror (Wasm computes frame address on the fly)
 		th.openGuardWordRef = st.openGuardRef // Stage 2: open-upvalue guard word
@@ -1504,8 +1512,9 @@ type thread struct {
 	// for the Wasm RETURN fast-path guard. Only mainTh.
 	openGuardWordRef arena.GCRef
 	// When topWordRef is non-zero, setTop mirrors th.top (slot index) to this arena
-	// word (PW10 zero-cross ①). The Wasm-side frame build/teardown writes it, the GC
-	// stack-root scan reads liveTop(). Only mainTh is wired; coroutine th is always 0.
+	// word (PW10 zero-cross ①). A compiled Wasm caller writes it after a call, the GC
+	// stack-root scan reads liveTop() and syncCurFromSeg takes th.top from it. Only
+	// mainTh is wired; coroutine th is always 0.
 	topWordRef arena.GCRef
 	// maxOpenIdx is the largest stackIdx in openUvs (the equivalent of the official
 	// descending-chain head): closeUpvals(level) returns in O(1) when level >
@@ -1542,7 +1551,9 @@ const initialStackSlots = 64
 const ciWords = 5
 
 // initialCISlots is the ci segment's initial frame count (a typical program's
-// call depth ≪ this value; deeper triggers growCISeg).
+// call depth ≪ this value; deeper triggers growCISeg). enterLuaFrame grows the
+// segment while one slot is still free, so ciDepth < ciCap holds for every
+// frame that runs.
 const initialCISlots = 64
 
 // newThread builds a thread whose value stack lives in an arena segment (VS0-c).
@@ -1675,9 +1686,23 @@ func (th *thread) readCISegInto(depth int, out *callInfo) {
 // writes this takes effect automatically. th.cur's pc/top live in a Wasm local
 // (not th.cur) during gibbous frame execution, so reloading th.cur does not lose
 // information "newer than the segment" — a gibbous frame never continues from th.cur.
+//
+// Under the Wasm tier the stack top is taken over from its word the same way,
+// whether or not the depth changed: after a callee tears its frame down in Wasm
+// (emitReturnFast) the caller writes its own top back to the word (emitCall) and
+// th.top is left at the callee's. The depth can be back in step by then (a callee
+// run through code.Run was synced when Run returned, before the caller's write),
+// so the top is read every time. Go code builds frames at th.top
+// (callLuaFromHostNamed) and growStack copies the slots below it; with the
+// callee's top the frame lands inside the caller's registers and the copy leaves
+// the caller's upper registers behind (issue #387). P4's native code does not
+// write the top word, so its build skips the read.
 func (th *thread) syncCurFromSeg() {
 	if th.ciDepthWordRef == 0 {
 		return // not mainTh (coroutines do not lift, no word mirror)
+	}
+	if wasmTier {
+		th.top = int(uint32(th.arena.WordAt(th.topWordRef)))
 	}
 	wd := int(uint32(th.arena.WordAt(th.ciDepthWordRef)))
 	if wd == th.ciDepth {
@@ -1790,10 +1815,9 @@ func (th *thread) setCIDepth(n int) {
 // setTop sets the stack top + mirrors it to the linear-memory word (PW10
 // zero-cross ①). All writes of th.top are closed off through here (call / return /
 // meta / host paths), keeping topWordRef (mainTh) in sync with Go th.top.
-// ① only writes the shadow (GC reads liveTop, Wasm does not yet write the word);
-// starting from ④ Wasm frame build / ③ caller self-restore of top, the Wasm side
-// writes this word and the Go boundary reads it back adjacently via
-// syncCurFromSeg. **Stores the slot index** (grow-safe).
+// A compiled caller also writes this word, restoring its own top after a call
+// (③a), and the Go boundary reads it back in syncCurFromSeg.
+// **Stores the slot index** (grow-safe).
 func (th *thread) setTop(n int) {
 	th.top = n
 	if th.topWordRef != 0 {
@@ -1807,15 +1831,13 @@ func (th *thread) setTop(n int) {
 }
 
 // liveTop returns the stack top (slot index) the GC stack-root scan should use.
-// Starting from Stage ④ the Wasm-side frame build/teardown writes the top word
-// during Wasm execution (setting the frame top when building a callee frame /
-// caller self-restore), all without going back to Go, so th.top (the Go field)
-// lags the real value; a safepoint in a gibbous frame body triggering GC must scan
-// the [0,top) stack roots by the **word** top + nil-clear [top,size), otherwise a
-// Wasm-newly-pushed active slot is missed / wrongly cleared = UAF.
+// A compiled caller writes the top word during Wasm execution (restoring its own
+// top after a call) without going back to Go, so th.top (the Go field) lags the
+// real value until the next syncCurFromSeg; a collection that scans the stack must
+// take the [0,top) stack roots by the **word** top + nil-clear [top,size), otherwise
+// a live slot is missed / wrongly cleared = UAF.
 // mainTh reads the word (topWordRef≠0); coroutine th has no word mirror (does not
-// lift), falling back to th.top. When ① lands, Wasm has not yet written the word,
-// so liveTop always equals th.top and the flip is a zero behavior change.
+// lift), falling back to th.top.
 func (th *thread) liveTop() int {
 	if th.topWordRef != 0 {
 		return int(uint32(th.arena.WordAt(th.topWordRef)))
@@ -1844,6 +1866,19 @@ func (th *thread) reMirrorTop() {
 		th.writeCISeg(th.ciDepth-1, &th.cur)
 	}
 }
+
+// tailCalleeKind is who runs a proto that a compiled function tail calls.
+type tailCalleeKind uint8
+
+const (
+	// tailCalleeUnknown: not decided. The proto has not been a tail callee
+	// while it had compiled code.
+	tailCalleeUnknown tailCalleeKind = iota
+	// tailCalleeInterpreted: the interpreter runs it.
+	tailCalleeInterpreted
+	// tailCalleeNative: its native code runs it.
+	tailCalleeNative
+)
 
 // growCISeg reallocates a larger segment when the ci segment lacks capacity for
 // need frames (mimicking growStack, PW10 R2b-2).

@@ -712,10 +712,10 @@ func (b *Bridge) considerPromotion(proto *bytecode.Proto, pd *ProfileData, onMai
 	}
 
 	// (P3) try-compile
-	// Lock: when multiple States share a Proto, let only one State actually
-	// compile (the 04 §4.5 (A) design). profileTable is State-private, but
-	// gibbousCodes is Bridge-shared — the lock guards the latter together
-	// with the trampoline-registration critical section.
+	// Lock: the 04 §4.5 (A) design, in which States share a Bridge and only
+	// one of them compiles a Proto: gibbousCodes belongs to the Bridge, and
+	// the lock guards it together with the trampoline registration. Every
+	// State makes its own Bridge, so nothing contends for the lock.
 	b.compileMu.Lock()
 	defer b.compileMu.Unlock()
 
@@ -723,7 +723,7 @@ func (b *Bridge) considerPromotion(proto *bytecode.Proto, pd *ProfileData, onMai
 	// installed first → reuse the existing GibbousCode, do not recompile
 	// (04 §4.5).
 	if existing, ok := b.gibbousCodes[proto]; ok {
-		_ = existing
+		pd.code = existing
 		pd.TierState = TierGibbous
 		pd.CompileTried = true
 		if b.logger != nil {
@@ -749,7 +749,7 @@ func (b *Bridge) considerPromotion(proto *bytecode.Proto, pd *ProfileData, onMai
 	}
 
 	// (P3-success) promotion succeeded: register the gibbous code + go to TierGibbous
-	b.installGibbous(proto, code)
+	b.installGibbous(proto, pd, code)
 	pd.TierState = TierGibbous
 	if b.logger != nil {
 		b.logger.LogPromoted(proto, pd)
@@ -795,8 +795,9 @@ func (b *Bridge) tryCompile(proto *bytecode.Proto, fb *TypeFeedback) (code Gibbo
 // source). The Proto's tierState transition to TierGibbous is written by
 // considerPromotion into ProfileData.TierState; crescent doCall queries this
 // table via GibbousCodeOf to decide whether to take the gibbous branch (VS0-d).
-func (b *Bridge) installGibbous(proto *bytecode.Proto, code GibbousCode) {
+func (b *Bridge) installGibbous(proto *bytecode.Proto, pd *ProfileData, code GibbousCode) {
 	b.gibbousCodes[proto] = code
+	pd.code = code
 }
 
 // PromotionCount returns the number of Protos already promoted on the current
@@ -809,9 +810,9 @@ func (b *Bridge) installGibbous(proto *bytecode.Proto, code GibbousCode) {
 // a p3 build measures are the interpreter-path numbers, nearly indistinguishable
 // from p1, and unreadable (see the prove-the-path-under-test guide).
 //
-// Form: non-decreasing (promotion only grows, never shrinks); when multiple
-// States share one Bridge it returns the total; under a single State it is
-// enough as a "promoted at least one" criterion. The return value is an upper
+// Form: non-decreasing (promotion only grows, never shrinks). A Bridge belongs
+// to one State, so this is that State's count, and it is enough as a
+// "promoted at least one" criterion. The return value is an upper
 // bound on the number of installGibbous calls (in fact just the gibbousCodes
 // map size, essentially equivalent but with clearer semantics).
 //
@@ -822,6 +823,18 @@ func (b *Bridge) PromotionCount() int {
 	return len(b.gibbousCodes)
 }
 
+// ForgetHostCallee tells every installed GibbousCode that the host closure
+// callee (its NaN-boxed value) is being collected (HostCalleeForgetter). It
+// reaches the code of a switched-off tier as well: that code stays installed
+// and runs again when the tier is switched back on.
+func (b *Bridge) ForgetHostCallee(callee uint64) {
+	for _, code := range b.gibbousCodes {
+		if f, ok := code.(HostCalleeForgetter); ok {
+			f.ForgetHostCallee(callee)
+		}
+	}
+}
+
 // GibbousCodeOf checks whether a Proto has been promoted and gets its
 // GibbousCode (the VS0-d trampoline entry).
 //
@@ -830,11 +843,33 @@ func (b *Bridge) PromotionCount() int {
 // wazero execution; nil ⇒ take the interpreter (not promoted / TierStuck).
 //
 // Reads the gibbousCodes map (only grows after installGibbous, stable at
-// runtime; multiple States share the same GibbousCode, 04 §6.4). Hot-path
-// query — a map hit is one hash; when profileEnabled is off, crescent does
-// not call this function at all (compile-time elimination).
+// runtime; every State makes its own Bridge, so a GibbousCode is run by one
+// State only). Hot-path query — a map hit is one hash; when profileEnabled
+// is off, crescent does not call this function at all (compile-time
+// elimination).
 func (b *Bridge) GibbousCodeOf(proto *bytecode.Proto) GibbousCode {
 	if b.tierOff || len(b.gibbousCodes) == 0 {
+		return nil
+	}
+	return b.gibbousCodes[proto]
+}
+
+// GibbousCodeOfID is GibbousCodeOf for a caller that has the proto's id at
+// hand. A proto that has been entered has its ProfileData in the id-indexed
+// slice (OnEnterID puts it there), and the answer is read from that: a bounds
+// check and two loads where the map costs a hash of the pointer, on a path
+// taken once per call. A proto the slice does not have yet is looked up in
+// the map.
+func (b *Bridge) GibbousCodeOfID(proto *bytecode.Proto, pid uint32) GibbousCode {
+	if b.tierOff {
+		return nil
+	}
+	if int(pid) < len(b.pdByID) {
+		if pd := b.pdByID[pid]; pd != nil {
+			return pd.code
+		}
+	}
+	if len(b.gibbousCodes) == 0 {
 		return nil
 	}
 	return b.gibbousCodes[proto]

@@ -46,15 +46,17 @@ var CallInlineFastHitCount atomic.Int64
 // populate path in the exit-reason CALL dispatcher (issue #50
 // Spike 1 probe).
 //
-// CallICPopulateCount: every populateCallIC invocation with a matching
-// pc → CallSitePCs slot.
+// CallICPopulateCount: every observation populateCallIC hands to the
+// slot of its CALL site. It leaves out the ones it drops first: a callee
+// the host could not describe, and a math intrinsic the slot is settled
+// for.
 // CallICWarmedCount: subset that transitioned an empty slot to
 // populated (first-time observation with a non-zero, non-host protoID).
 //
 // Both are read by prove-the-path tests to confirm the warmup path
-// fires under real workloads. They can't detect Spike 2's segment
-// guard (which lands later); they only defend the warmup half of the
-// EmitCallInline plumbing.
+// fires under real workloads. They say nothing about the segment's
+// guards, which have counters of their own (SegToSegHitCount,
+// IntrinsicHitCount).
 var (
 	CallICPopulateCount atomic.Int64
 	CallICWarmedCount   atomic.Int64
@@ -228,14 +230,25 @@ func (c *nativeCode) dispatchHelper(base int32) bool {
 		// host.CallBaseline: R(A) after CallBaseline is overwritten
 		// by the return-value moveResults, so any post-call read
 		// would see the first return value's tag, not the callee
-		// closure. Populate the IC once the call succeeds — a raise
-		// still gets to record the miss so shape-change tracking
-		// isn't blind to error paths.
+		// closure. Populate the IC once the call succeeds; a call
+		// that raises records nothing.
+		//
+		// A math-intrinsic observation carries the closure's address,
+		// and the call itself can be what frees the closure: R(A) may
+		// be the last reference, the result overwrites it, and the
+		// safepoint that ends a host call may collect. Recorded after
+		// that, the slot would cache the address of a freed closure
+		// (issue #372), so populateCallIC drops the observation when a
+		// host closure was freed since forgets was read. Nothing here
+		// may branch on the observation before the call: every call
+		// that comes through this arm would pay for it, the calls of
+		// plain host functions included.
 		observed := c.snapshotCallCallee(base, a)
+		forgets := c.hostCalleeForgets
 		if st := c.host.CallBaseline(base, pc, a, b, cc); st != 0 {
 			return false
 		}
-		c.populateCallIC(pc, observed)
+		c.populateCallIC(pc, observed, forgets)
 	case jit.HelperExecutePlainCall:
 		CallInlineFastHitCount.Add(1)
 		callA := a
@@ -354,22 +367,47 @@ func (c *nativeCode) snapshotCallCallee(base int32, a int32) uint64 {
 	return c.host.ObserveCallCallee(base, int32(a))
 }
 
+// observedIntrinsicKind returns the math intrinsic kind packed into a callee
+// observation (bits 56..63, present only together with the host flag), or 0
+// when the observed callee is not a recognized intrinsic.
+func observedIntrinsicKind(observed uint64) uint8 {
+	if uint8(observed>>48)&CallICFlagIsHost == 0 {
+		return 0
+	}
+	return uint8(observed >> 56)
+}
+
+// ForgetHostCallee implements bridge.HostCalleeForgetter: the host closure
+// callee is being collected, so the call sites that cached it as their math
+// intrinsic stop using it (issue #372). Runs on the State's goroutine, from
+// the collector's sweep, while no segment is executing a guard. The count
+// tells a call that is in progress that its observation of the callee may be
+// of this closure (see the HelperCall case of dispatchHelper).
+func (c *nativeCode) ForgetHostCallee(callee uint64) {
+	c.hostCalleeForgets++
+	for i := range c.callICs {
+		c.callICs[i].ForgetIntrinsicCallee(callee)
+	}
+}
+
 // populateCallIC updates the per-CALL-site inline cache with an
 // observation snapshotted via snapshotCallCallee. observed is the
 // packed uint64 from P4HostState.ObserveCallCallee — see the interface
-// doc for the layout.
+// doc for the layout. forgets is c.hostCalleeForgets as it was when the
+// observation was taken.
 //
-// The dispatcher never gates on IC state today (Spike 1); populate
-// still runs so the probes (CallICPopulateCount / CallICWarmedCount)
-// prove the warmup path fires before Spike 2 wires the segment guard.
-func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
+// The slot is read by the segment's guards (emitCallInlineFastPath,
+// emitCallIntrinsicFastPath and their arm64 counterparts). The
+// dispatcher reads it in one place, to skip the recording of a math
+// intrinsic that would leave the slot as it is (SettledForIntrinsic).
+func (c *nativeCode) populateCallIC(pc int32, observed uint64, forgets uint64) {
 	if len(c.callICs) == 0 {
 		return
 	}
 	// Find the slot: linear scan is fine for the small N (Lua
 	// functions typically have < 8 CALL sites; the hottest kernels
-	// have 2). Bail on any miss instead of erroring — populate is
-	// probe-only in Spike 1 and must not break correctness.
+	// have 2). Bail on any miss instead of erroring: a CALL without a
+	// slot has nothing to record.
 	idx := -1
 	for i, sitePC := range c.callSitePCs {
 		if sitePC == pc {
@@ -380,21 +418,46 @@ func (c *nativeCode) populateCallIC(pc int32, observed uint64) {
 	if idx < 0 {
 		return
 	}
-	CallICPopulateCount.Add(1)
+	// A zero observation is a callee the host could not describe: a value
+	// that is called through __call, or a closure of an unknown proto. It is
+	// not the Lua function of proto 0, whose observation carries a MaxStack
+	// of at least 2, and the slot stays as it is.
+	if observed == 0 {
+		return
+	}
 	// Math-intrinsic host closure (issue #77): kind rides bits 56..63 and
 	// the closure GCRef rides bits 0..47. Reconstruct the full callee
 	// value (MakeGC(TagFunction, gcref)) for the segment's identity guard
 	// and cache the intrinsic instead of going Stuck like a plain host
 	// closure. Takes precedence over the generic host handling below.
-	if kind := uint8(observed >> 56); kind != 0 && uint8(observed>>48)&CallICFlagIsHost != 0 {
+	if kind := observedIntrinsicKind(observed); kind != 0 {
 		gcref := observed & 0x0000_FFFF_FFFF_FFFF
 		calleeVal := uint64(value.TagFunction)<<48 | gcref
+		// A host closure was freed while the call ran, and it may be this
+		// one: its address must not be cached now that nothing clears the
+		// slot again (issue #372). The site records its callee at a later
+		// call.
+		if forgets != c.hostCalleeForgets {
+			return
+		}
+		// This branch runs on every call the segment does not complete
+		// inline: the site is not of an inlined shape (it does not ask
+		// for exactly one result, or passes an argument count the
+		// intrinsic's fast path does not take, such as three to
+		// math.max), an argument is not a number, the result is a NaN
+		// (math.sqrt of a negative number), or the slot is Stuck. Nothing
+		// is left to record for those once the first call has been seen.
+		if c.callICs[idx].SettledForIntrinsic(kind, calleeVal) {
+			return
+		}
+		CallICPopulateCount.Add(1)
 		c.callICs[idx].PopulateHostIntrinsic(kind, calleeVal)
 		if c.callICs[idx].Flags&CallICFlagStuck == 0 {
 			CallICIntrinsicCount.Add(1)
 		}
 		return
 	}
+	CallICPopulateCount.Add(1)
 	protoID := uint32(observed)
 	numParams := uint8(observed >> 32)
 	maxStack := uint8(observed >> 40)

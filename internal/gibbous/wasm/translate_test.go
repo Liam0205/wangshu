@@ -79,6 +79,7 @@ func (m *mockHost) GlobalsRaw() uint64                      { return m.globalsRa
 func (m *mockHost) GCPendingAddr() uint32                   { return m.gcPendingAddr }
 func (m *mockHost) LoopBudgetAddr() uint32                  { return m.loopBudgetAddr }
 func (m *mockHost) CITransferAddr() uint32                  { return m.ciTransferAddr }
+func (m *mockHost) RegBase() uint32                         { return 0 }
 func (m *mockHost) CIDepthAddr() uint32                     { return m.ciDepthAddr }
 func (m *mockHost) CISegBaseAddr() uint32                   { return m.ciSegBaseAddr }
 func (m *mockHost) OpenGuardAddr() uint32                   { return m.openGuardAddr }

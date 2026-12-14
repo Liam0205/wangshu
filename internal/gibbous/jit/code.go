@@ -263,19 +263,17 @@ type p4Code struct {
 	//   - reuses the useSpec + specDeoptCode fields (spec segment deopt code).
 	useSpecSelfCall bool
 
-	// PJ5 Option B Spike 1 frame-build inlining (per §9.20):
-	//   - useFrameInline = true: Run takes runSpecSelfCallInline instead of
-	//     host.CallBaseline; the mmap segment byte-level inlines enterLuaFrame +
-	//     helper call executeFrom + popCallInfo (per §9.20 Spike 1 route).
-	//   - Gating (per §9.20.4): callee.NumParams=0 + !IsVararg + !NeedsArg +
-	//     MaxStack≤32 + caller-callee Proto known at compile time + IC NodeHit + FBSelfMono.
-	//   - Failure (callee Proto fails gating / archSupportsFrameInline=false /
-	//     segment deopts) → falls back to useSpecSelfCall (SELF segment byte-level +
+	// PJ5 Option B frame-build inlining (per §9.20):
+	//   - useFrameInline = true: the segment's CALL part writes the callee frame
+	//     itself and asks the host for the callee through an exit-helper request
+	//     (runFrameInlineDispatcher → host.ExecuteCalleeFromInlineFrame) instead
+	//     of going through host.CallBaseline.
+	//   - Set by analyzeSelfCallSpecForm on top of useSpecSelfCall (IC NodeHit +
+	//     FBSelfMono) when the architecture supports it, the call is not a tail
+	//     call and it passes at most 7 arguments; the callee is whatever the
+	//     method turns out to be at run time.
+	//   - Not set → the segment stays on useSpecSelfCall (SELF inlined +
 	//     host.CallBaseline).
-	//   - **Spike 1 stage not yet wired in**: this field + Run's runSpecSelfCallInline +
-	//     Compile's compileSpecSelfCallInline are still skeletons (the emit template
-	//     is already byte-level implemented, amd64 120B / arm64 164B); the helper
-	//     call ABI + e2e prove-the-path remain as a batch of engineering work.
 	useFrameInline bool
 
 	// frameInlineResumeOff is the byte offset within the mmap segment of the PJ5
@@ -284,15 +282,14 @@ type p4Code struct {
 	//   - when useFrameInline=true, compileSpecSelfCall records = len(buf) after
 	//     emitting BuildVoid0Arg + ExitHelperRequest, used as the segment offset of
 	//     PopVoid0Arg
-	//   - after the dispatcher handles the callee, it uses codePageAddr +
-	//     frameInlineResumeOff to compute the absolute address of the resume entry,
-	//     and the trampoline re-CALLs into the mmap segment to continue
+	//   - after the host made the call, runFrameInlineDispatcher adds this offset
+	//     to the code page address and enters the mmap segment a second time
+	//     there
 	//   - when useFrameInline=false this field is always 0 (the useFrameInline
 	//     branch is not entered)
 	//
-	// Injected at Run entry via jitCtx.SetCodePageAddr + SetResumeOff (per §9.20.9
-	// commit-5 wired-in batch); fixed at compile time as a p4Code field, injected
-	// into jitCtx at Run time.
+	// Fixed at compile time as a p4Code field; runFrameInlineDispatcher reads it
+	// from there.
 	frameInlineResumeOff uint32
 }
 
@@ -630,8 +627,8 @@ func (c *p4Code) Run(stack []uint64, base uint32) int32 {
 				break
 			}
 			// Length operation: host.Len is byte-for-byte isomorphic to the
-			// interpreter's LEN (string byte length / table border / table __len /
-			// error on other types, can raise).
+			// interpreter's LEN (string byte length / table border / __len on
+			// anything else, or the error when there is none; can raise).
 			st := c.host.Len(int32(base), preludePC,
 				int32(c.preludeArg), int32(c.retA))
 			if st != 0 {
@@ -821,9 +818,9 @@ func (c *p4Code) Run(stack []uint64, base uint32) int32 {
 			switch st {
 			case 0:
 				// Lua tail complete: this frame has been replaced by the callee
-				// frame + executeFrom synchronously drove the callee chain to
-				// completion. Return 0 directly, skip the trailing DoReturn (this
-				// frame already popped).
+				// frame + the callee was driven to completion synchronously.
+				// Return 0 directly, skip the trailing DoReturn (this frame
+				// already popped).
 				_ = stack
 				return 0
 			case 1:
@@ -1098,8 +1095,10 @@ var ErrRunNotImplemented = errors.New("internal/gibbous/jit: p4Code Run failed: 
 //     status codes):
 //     - HelperRunCallee: call host.ExecuteCalleeFromInlineFrame(base, pc, callA,
 //     callArgCount, nresults) (callA/callArgCount/nresults: commit-5l/5p/5q signature
-//     extension; pc, the CALL's, was added later for the caller's traceback line)
-//     completes readCISegInto + luaReentry++ + executeFrom + popCallInfo
+//     extension; pc, the CALL's, was added later for the caller's traceback line),
+//     which takes the segment's frame off again and makes the call from the
+//     value in R(callA): a Lua function is entered, anything else goes through
+//     CallBaseline
 //     - HelperGrowStack: future extension (arena grow trigger)
 //     - HelperGCBarrier: future extension (GC write barrier)
 //  2. If the helper returns 1=ERR, set ERR return 1 (error propagation)
@@ -1114,16 +1113,16 @@ var ErrRunNotImplemented = errors.New("internal/gibbous/jit: p4Code Run failed: 
 //   - dispatchInlineHelper is kept as an engineering-foundation anchor, the
 //     interface for a future real trampoline asm CALL path (per §9.20.9 (5))
 //
-// **Currently archSupportsFrameInline=false blocks the real trigger**, so this
-// function is not reached; enabled after commit-5e opens the switch +
-// analyzeSelfCallSpecForm sets useFrameInline=true.
+// Reached on amd64 and arm64 (archSupportsFrameInline), for the call sites
+// analyzeSelfCallSpecForm compiled with useFrameInline.
 func (c *p4Code) runFrameInlineDispatcher(base int32) int32 {
 	incSpecFrameInlineRunHits() // per §9.20.9 commit-5i: Run-time reach probe
 	// 1. route the helper request: read jitCtx.exitArg0 to decide the helper type
 	helperCode := c.jitCtx.ExitArg0()
 	switch helperCode {
 	case HelperRunCallee:
-		// run the callee Lua body (host completes readCISegInto + executeFrom + popCallInfo)
+		// make the call (the host enters a Lua callee, or calls anything else as the
+		// interpreter would)
 		// pc is the CALL's pc, retPC-1 (the spec template is SELF + CALL + RETURN); the helper
 		// stores pc+1 as the caller's ci.pc, so a traceback taken inside the callee has the
 		// caller's line and the callee's name.

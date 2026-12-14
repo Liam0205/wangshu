@@ -1,20 +1,17 @@
 //go:build wangshu_p4
 
-// call_ic.go — per-CALL-site inline cache (issue #50 Spike 1
-// infrastructure).
+// call_ic.go — per-CALL-site inline cache (issue #50).
 //
-// Each CALL bytecode in a Proto gets one CallIC slot indexed by pc. On
-// first execution the exit-reason CALL dispatcher (translator_native_dispatch)
-// records the callee proto meta (protoID + NumParams + MaxStack + Flags);
-// subsequent executions can consult the slot from inside the mmap segment
-// to gate an EmitCallInline fast path (Spike 2+).
-//
-// Spike 1 mission: land the plumbing (types + population + probes) with
-// zero behavior change — emitCALL still lowers to the historical
-// HelperCall exit-reason regardless of IC state, and Run's dispatcher
-// simply fills the slot after invoking host.CallBaseline. Once the
-// probes prove the slot gets populated on the call-heavy kernels, Spike
-// 2 wires the segment-side guard + segment-side frame build.
+// Each CALL bytecode in a Proto gets one CallIC slot indexed by pc. The
+// first execution of the CALL leaves the segment through the HelperCall
+// exit reason, and the dispatcher (translator_native_dispatch) records
+// what it called: a Lua callee's proto meta (protoID + NumParams +
+// MaxStack + Flags) and the entry address of its native segment, or a
+// math intrinsic's kind and closure. Later executions read the slot from
+// inside the mmap segment: the guards of emitCallInlineFastPath and
+// emitCallIntrinsicFastPath (and their arm64 counterparts) compare R(A)
+// with it and, on a match, ask the host for the callee's frame, call the
+// callee's segment directly, or compute the intrinsic inline.
 package peroptranslator
 
 import (
@@ -28,14 +25,15 @@ import (
 // shape-monomorphic policy). All heavy Lua benchmarks in scope
 // (fib/binary-trees/fannkuch) issue each CALL against a stable callee.
 //
-// Fields are read/written with atomic ops so the mmap segment guard
-// (Spike 2+) can inspect the slot under race with the Go-side dispatcher
-// populate.
+// The dispatcher and the segment run on one goroutine, so the slot is
+// never read and written at once (see PopulateCallIC); the atomic
+// accessors on some fields keep `go test -race` quiet for white-box
+// probes.
 //
-//   - CalleeProtoID: the callee Proto ID at the last known hit.
-//     0 = unpopulated. Populated on first Hit; a subsequent miss with
-//     a differing protoID clears it back to 0 (megamorphic → slow path
-//     again forever, tracked via Flags).
+//   - CalleeProtoID: the callee's proto id plus one; 0 = no Lua callee
+//     recorded. Set at the first observation of a Lua callee; a later
+//     observation of another callee clears it back to 0 and sets
+//     CallICFlagStuck (slow path from then on).
 //   - CalleeNumParams: proto.NumParams (0..255).
 //   - CalleeMaxStack:  proto.MaxStack (0..255 in practice — Lua 5.1
 //     luac never generates a Proto with MaxStack > 250 in benchmark
@@ -55,9 +53,10 @@ type CallIC struct {
 	// SSE/NEON op to emit after the callee-identity guard passes.
 	IntrinsicID uint8
 
-	// Hits: increments on every EmitCallInline fast-path hit
-	// (Spike 2+). Currently unused (Spike 1 only populates the slot;
-	// no fast path yet).
+	// Hits has no writer: the fast paths count their hits in package-level
+	// probes (CallInlineFastHitCount and the like). The field keeps
+	// CalleeSegAddr at the offset the emitted code reads it from
+	// (callICSegAddrByteOffset).
 	Hits uint32
 	// Misses: exit-reason path increments on shape change (differing
 	// callee protoID) or host/vararg observation. Prove-the-path tests
@@ -86,11 +85,12 @@ type CallIC struct {
 	// `R(A) == IntrinsicCalleeVal` — one 64-bit compare that pins the
 	// exact host closure (tag + GCRef). A different callee (Lua fn, other
 	// host fn, shape change) misses and falls to the exit-reason CALL path.
-	// Stable for the State's lifetime: the stdlib math closure is rooted
-	// via the globals table and the arena is non-moving (same invariant as
-	// the EQ-K / NodeHit / LOADK baked-GCRef fast paths; #12 copy-compact
-	// GC would need to revisit all of them). Only meaningful when
-	// CallICFlagIsIntrinsic is set.
+	// The value names that closure only while the closure is alive: the
+	// arena does not move objects, but a script can drop every reference
+	// to a math function, and once it is collected its block may hold any
+	// new closure. The runtime calls ForgetIntrinsicCallee when it frees
+	// the closure, which takes the slot off the fast path (issue #372).
+	// Only meaningful when CallICFlagIsIntrinsic is set.
 	IntrinsicCalleeVal uint64
 }
 
@@ -111,6 +111,23 @@ const callICFlagsByteOffset = 6
 // (offset 7, immediately after Flags). The intrinsic fast path reads it
 // to dispatch on the math kind (issue #77).
 const callICIntrinsicIDByteOffset = 7
+
+// closureHostHeaderBit is the bit of a closure's header word (its low 32 bits)
+// that is set for a host closure: flag bit 0 of the header's flags field, which
+// starts at bit 12. A Lua closure keeps its proto id in the low half of word1
+// and a host closure keeps its host function id in the same place, and the two
+// are numbered independently, so the CALL guard that compares that field with
+// the cached proto id first requires this bit to be clear. Checked against
+// package object by TestClosureHostHeaderBit.
+const closureHostHeaderBit = 0x1000
+
+// objectHasMetaHeaderBit is the bit of a table's or a userdata's header word
+// (its low 32 bits) that is set while the object has a metatable: flag bit 0
+// of the header's flags field, the same position for both types. The inline
+// EQ uses it to tell whether two operands that are not the same object can
+// have an __eq to run. Checked against package object by
+// TestObjectHasMetaHeaderBit.
+const objectHasMetaHeaderBit = 0x1000
 
 // callICIntrinsicValByteOffset is the byte offset of IntrinsicCalleeVal
 // (offset 24, after CalleeSegAddr). The intrinsic fast path loads it for
@@ -492,6 +509,13 @@ func callSitePCsFor(proto *bytecode.Proto) []int32 {
 // The dispatcher passes the actual observed protoID (raw, unbiased);
 // when the callee is a host closure it passes any protoID + flagIsHost
 // and the slot enters Stuck.
+//
+// A slot that PopulateHostIntrinsic filled has CalleeProtoID 0 and is not
+// Stuck, so a Lua callee seen there takes the first-observation branch: the
+// slot becomes a Lua slot (the intrinsic flag is dropped with the rest of
+// the flags). From then on the rules above apply: another Lua callee or a
+// host closure makes it Stuck, and so does an intrinsic turning up again
+// (PopulateHostIntrinsic).
 func (ic *CallIC) Populate(protoID uint32, numParams, maxStack, flags uint8) {
 	// Host observation: mark Stuck and return.
 	if flags&CallICFlagIsHost != 0 {
@@ -524,7 +548,7 @@ func (ic *CallIC) Populate(protoID uint32, numParams, maxStack, flags uint8) {
 		atomic.StoreUint32(&ic.CalleeProtoID, 0)
 		return
 	}
-	// Same shape: no-op (Spike 2+ increments Hits from the segment side).
+	// Same shape: no-op.
 }
 
 // PopulateHostIntrinsic records a recognized math-intrinsic host closure
@@ -570,6 +594,42 @@ func (ic *CallIC) PopulateHostIntrinsic(kind uint8, calleeVal uint64) {
 	storeByte(&ic.Flags, CallICFlagIsIntrinsic|CallICFlagIsHost)
 }
 
+// SettledForIntrinsic reports whether PopulateHostIntrinsic(kind, calleeVal)
+// would leave the slot's callee as it is: the slot is Stuck, or it caches
+// this very closure as this intrinsic already. Misses does not count the
+// observations this turns away at a Stuck slot.
+func (ic *CallIC) SettledForIntrinsic(kind uint8, calleeVal uint64) bool {
+	flags := loadByte(&ic.Flags)
+	if flags&CallICFlagStuck != 0 {
+		return true
+	}
+	return flags&CallICFlagIsIntrinsic != 0 && ic.IntrinsicCalleeVal == calleeVal && ic.IntrinsicID == kind
+}
+
+// ForgetIntrinsicCallee takes the slot off the intrinsic fast path if it
+// caches callee: the closure is being collected, so its value no longer
+// identifies it. The slot goes back to empty, as if the site had seen no
+// callee yet, and the next callee it sees is recorded as a first observation:
+// a script that replaces a math function with a Lua function, and has the old
+// one collected, gets a site that records the new function as any site records
+// its first Lua callee (and calls it segment to segment when that function has
+// native code by then). A slot that was Stuck already stays Stuck. Reports
+// whether the slot held callee.
+func (ic *CallIC) ForgetIntrinsicCallee(callee uint64) bool {
+	flags := loadByte(&ic.Flags)
+	if flags&CallICFlagIsIntrinsic == 0 || ic.IntrinsicCalleeVal != callee {
+		return false
+	}
+	if flags&CallICFlagStuck == 0 {
+		// The flags go first: without CallICFlagIsIntrinsic nothing reads
+		// the two fields below.
+		storeByte(&ic.Flags, 0)
+		ic.IntrinsicID = 0
+	}
+	ic.IntrinsicCalleeVal = 0
+	return true
+}
+
 // CalleeProtoIDValue returns the raw protoID (0-based), or (0, false)
 // if the slot is unpopulated / stuck. Consumers inspecting the IC (test
 // probes, segment guard emit) should go through this accessor to avoid
@@ -596,13 +656,9 @@ func FlagsFromProto(isVararg, needsArg bool) uint8 {
 	return f
 }
 
-// storeByte / loadByte: aligned single-byte reads/writes are atomic on
-// amd64/arm64 (the platforms this project targets); sync/atomic doesn't
-// expose byte-sized primitives, so the go race detector treats these
-// as races if we ever ran with -race across concurrent write and read.
-// Segments (Spike 2+ readers) do a whole-uint32 load of the second
-// 4-byte word (NumParams/MaxStack/Flags/pad) — the Flags byte is only
-// read in Go, so a plain byte write is race-safe under the sequentially
-// consistent Go memory model on those architectures.
+// storeByte / loadByte read and write the Flags byte. sync/atomic has no
+// byte-sized primitives and none are needed: the segment's guards read the
+// byte too, but the segment and the dispatcher that writes it run on one
+// goroutine (see PopulateCallIC), so the two never overlap.
 func storeByte(p *uint8, v uint8) { *p = v }
 func loadByte(p *uint8) uint8     { return *p }

@@ -345,8 +345,7 @@ func (c *Compiler) Compile(proto *bytecode.Proto, fb *bridge.TypeFeedback) (gc b
 	// Allocate a shared env.table slot (PW10 Arch-2): this module's run is registered into
 	// table[slot] via the element segment, and gibbous→gibbous reaches across modules directly via
 	// call_indirect on this slot (R3).
-	// Idempotent: recompiling the same Proto (multiple States share the same Proto; each Compiler is
-	// independent in theory) reuses the existing slot.
+	// Idempotent: compiling the same Proto again reuses its slot. A Compiler belongs to one State.
 	slot, ok := c.slotOf[proto]
 	if !ok {
 		if c.nextSlot >= maxTableSlots {

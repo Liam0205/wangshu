@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/Liam0205/wangshu/internal/arena"
 	"github.com/Liam0205/wangshu/internal/bytecode"
 	"github.com/Liam0205/wangshu/internal/object"
 	"github.com/Liam0205/wangshu/internal/value"
@@ -206,7 +207,13 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 				border := st.rawBorder(value.GCRefOf(b))
 				setReg(th, ci, bytecode.A(i), value.NumberValue(float64(border)))
 			default:
-				return st.errWithName(ci, "get length of", bytecode.B(i), b)
+				if e := st.lenByHandler(th, ci, i, b); e != nil {
+					return e
+				}
+				// the handler may re-enter execute → refresh
+				ci = currentCI(th)
+				proto = st.protoOf(ci)
+				code = proto.Code
 			}
 
 		case bytecode.CONCAT:
@@ -251,17 +258,38 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 				if profileEnabled && bytecode.Op(i) != bytecode.EQ {
 					recordArithNumHit(&proto.IC[ci.pc-1])
 				}
+			} else if bytecode.Op(i) == bytecode.EQ {
+				// Not two numbers, so raw equality is equality of the bits: a
+				// number never has the bits of another type, and strings are
+				// interned. Only two tables or two userdata that are not the
+				// same object can have a handler (eqHandler); every other pair,
+				// a string against a string constant or a value against nil,
+				// is settled here without a call.
+				if tb := value.Tag(b); b == c || tb != value.Tag(c) || (tb != value.TagTable && tb != value.TagUserdata) {
+					res = b == c
+				} else {
+					var e *LuaError
+					res, e = st.eqByHandler(th, b, c)
+					if e != nil {
+						return e
+					}
+					// the handler may re-enter execute → refresh ci
+					ci = currentCI(th)
+					proto = st.protoOf(ci)
+					code = proto.Code
+				}
 			} else {
 				var e *LuaError
 				res, e = st.doCompare(th, ci, i)
 				if e != nil {
 					return e
 				}
-				// __eq/__lt/__le handler may re-enter execute → refresh ci
+				// LT or LE (EQ was settled above); a __lt/__le handler may
+				// re-enter execute → refresh ci
 				ci = currentCI(th)
 				proto = st.protoOf(ci)
 				code = proto.Code
-				if profileEnabled && bytecode.Op(i) != bytecode.EQ {
+				if profileEnabled {
 					recordArithMetaHit(&proto.IC[ci.pc-1])
 				}
 			}
@@ -325,10 +353,12 @@ func (st *State) executeLoop(th *thread, entryDepth int) *LuaError {
 			//
 			// Re-entry watermark (gibbousReentryCCallCap, taken against
 			// goDepth): a gibbous tail callee that itself TAILCALLs re-enters
-			// Go per level (Run → host.TailCall → executeFrom → here → Run
-			// ...), so unbounded proper tail recursion — legal in PUC 5.1 —
-			// would exhaust the Go-stack budget. Past the watermark, keep interpreting: the
-			// interp TAILCALL is O(1) depth with zero Go re-entry.
+			// Go per level (Run → host.TailCall → Run ...; TailCall counts
+			// each level in luaReentry), so unbounded proper tail recursion —
+			// legal in PUC 5.1 — would exhaust the Go-stack budget. Past the
+			// watermark TailCall hands the callee to the interpreter, and
+			// this dispatch keeps interpreting: the interp TAILCALL is O(1)
+			// depth with zero Go re-entry.
 			//
 			// Only after a LUA tail call (next != nil), which entered a fresh frame at pc 0.
 			// A host tail call leaves ci on the caller's own half-executed frame, and if
@@ -614,8 +644,29 @@ func arithMetaName(op bytecode.OpCode) string {
 	return "__add"
 }
 
+// lenByHandler is LEN for an operand that is neither a string nor a table: __len
+// decides, called with the operand and nil (lvm.c passes luaO_nilobject as the
+// second argument), and without one the operand has no length.
+//
+// Kept out of executeLoop: with this written inline there, a loop that calls a
+// metamethod handler on every iteration, which re-enters executeLoop each time,
+// measured about 1% slower.
+func (st *State) lenByHandler(th *thread, ci *callInfo, i bytecode.Instruction, b value.Value) *LuaError {
+	h := st.metaFieldOfValue(b, "__len")
+	if h == value.Nil {
+		return st.errWithName(ci, "get length of", bytecode.B(i), b)
+	}
+	res, e := st.callMetaHandler(th, h, []value.Value{b, value.Nil}, 1)
+	if e != nil {
+		return e
+	}
+	setReg(th, currentCI(th), bytecode.A(i), res)
+	return nil
+}
+
 // Comparison helper. Fast path for two numbers / two strings; slow path for the
-// __eq/__lt/__le metamethods (07).
+// __eq/__lt/__le metamethods (07). The interpreter loop comes here for LT and LE
+// only and settles EQ itself; the EQ branch serves the host helpers Compare and Eq.
 func (st *State) doCompare(th *thread, ci *callInfo, i bytecode.Instruction) (bool, *LuaError) {
 	proto := st.protoOf(ci)
 	b := rk(th, ci, proto, bytecode.B(i))
@@ -625,27 +676,70 @@ func (st *State) doCompare(th *thread, ci *callInfo, i bytecode.Instruction) (bo
 		if st.rawEqual(b, c) {
 			return true, nil
 		}
-		// __eq: only triggers when both operands are tables (or both userdata)
-		// AND [both sides' metamethods are the same function] (5.1 get_compTM:
-		// different handlers → false directly)
-		if value.Tag(b) == value.TagTable && value.Tag(c) == value.TagTable {
-			h := st.metaFieldOfValue(b, "__eq")
-			h2 := st.metaFieldOfValue(c, "__eq")
-			if value.Tag(h) == value.TagFunction && h == h2 {
-				res, e := st.callMetaHandler(th, h, []value.Value{b, c}, 1)
-				if e != nil {
-					return false, e
-				}
-				return value.Truthy(res), nil
-			}
+		// Only two tables or two userdata can have a handler (eqHandler). Every
+		// other pair that is not raw-equal, two different strings or a value
+		// against nil, is settled here without the call.
+		if tb := value.Tag(b); tb != value.Tag(c) || (tb != value.TagTable && tb != value.TagUserdata) {
+			return false, nil
 		}
-		return false, nil
+		return st.eqByHandler(th, b, c)
 	case bytecode.LT:
 		return st.lessThan(th, b, c)
 	case bytecode.LE:
 		return st.lessEqual(th, b, c)
 	}
 	return false, errf("interpreter: bad compare op")
+}
+
+// eqByHandler is == for two tables or two userdata that are not the same object:
+// the result of their __eq handler, or false when they have none.
+func (st *State) eqByHandler(th *thread, b, c value.Value) (bool, *LuaError) {
+	h := st.eqHandler(b, c)
+	if h == value.Nil {
+		return false, nil
+	}
+	res, e := st.callMetaHandler(th, h, []value.Value{b, c}, 1)
+	if e != nil {
+		return false, e
+	}
+	return value.Truthy(res), nil
+}
+
+// eqHandler is lvm.c's get_compTM for __eq: the handler to call for two operands that
+// are not raw-equal, or Nil when == is plainly false.
+//
+// Only two tables or two userdata get one. The first operand's metatable must carry
+// __eq; with one shared metatable that is the handler, otherwise the second operand's
+// __eq must be raw-equal to it. The handler need not be a function: whatever it is gets
+// called, so a table with __call works and a number raises "attempt to call".
+func (st *State) eqHandler(b, c value.Value) value.Value {
+	var mt1, mt2 arena.GCRef
+	switch {
+	case value.Tag(b) == value.TagTable && value.Tag(c) == value.TagTable:
+		mt1 = object.TableMetaRef(st.arena, value.GCRefOf(b))
+		mt2 = object.TableMetaRef(st.arena, value.GCRefOf(c))
+	case value.Tag(b) == value.TagUserdata && value.Tag(c) == value.TagUserdata:
+		mt1 = object.UserdataMetaRef(st.arena, value.GCRefOf(b))
+		mt2 = object.UserdataMetaRef(st.arena, value.GCRefOf(c))
+	default:
+		return value.Nil
+	}
+	if mt1 == 0 {
+		return value.Nil
+	}
+	key := value.MakeGC(value.TagString, st.gc.Intern([]byte("__eq")))
+	h1, _ := st.tableGet(mt1, key)
+	if h1 == value.Nil || mt1 == mt2 {
+		return h1
+	}
+	if mt2 == 0 {
+		return value.Nil
+	}
+	h2, _ := st.tableGet(mt2, key)
+	if h2 == value.Nil || !st.rawEqual(h1, h2) {
+		return value.Nil
+	}
+	return h1
 }
 
 // lessThan is lvm.c's luaV_lessthan, shared by OP_LT and table.sort's default comparator.

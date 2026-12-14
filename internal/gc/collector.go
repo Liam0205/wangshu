@@ -102,8 +102,9 @@ type Collector struct {
 
 	// host closure reclamation callback (injected by State): when sweep reclaims a
 	// host closure, notify the registry to release the slot reference (hostFn slot
-	// reuse, prevents unbounded growth of the long-lived State registry).
-	releaseHostFn func(hostFnID uint32)
+	// reuse, prevents unbounded growth of the long-lived State registry). cl is the
+	// closure being freed, for whatever remembers it by address.
+	releaseHostFn func(cl arena.GCRef, hostFnID uint32)
 
 	// string intern table (06 §9.1).
 	strBuckets [][]arena.GCRef
@@ -253,7 +254,9 @@ func (c *Collector) SetRoots(r Roots) { c.roots = r }
 func (c *Collector) SetFinalizerRunner(fn func(arena.GCRef)) { c.runFinalizer = fn }
 
 // SetHostFnReleaser injects the host closure slot release callback (State injects it at init).
-func (c *Collector) SetHostFnReleaser(fn func(uint32)) { c.releaseHostFn = fn }
+func (c *Collector) SetHostFnReleaser(fn func(cl arena.GCRef, hostFnID uint32)) {
+	c.releaseHostFn = fn
+}
 
 // RegisterFinalizer registers a userdata with a __gc (called when setmetatable includes __gc).
 func (c *Collector) RegisterFinalizer(ud arena.GCRef) {

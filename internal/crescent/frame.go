@@ -202,9 +202,13 @@ func (st *State) enterLuaFrame(th *thread, funcIdx, nargs, nresults int, entry b
 	if th.ciDepth > 0 {
 		th.writeCISeg(th.ciDepth-1, &th.cur)
 	}
+	// The segment always has room for one frame above the top one: compiled code
+	// writes CI[ciDepth] without a capacity check of its own (the P4 SELF spec
+	// template with frame inlining, issue #384), so that slot must exist at
+	// whatever depth a frame runs.
 	depth := th.ciDepth
-	if depth >= th.ciCap {
-		th.growCISeg(depth + 1)
+	if depth >= th.ciCap-1 {
+		th.growCISeg(depth + 2)
 	}
 	th.cur = ci
 	th.setCIDepth(depth + 1)

@@ -1682,8 +1682,9 @@ return sum`
 //
 // **prove-the-path hard assertion**:
 //   - program output correct (byte-equal P1): count=50
-//   - amd64: SpecFrameInlineHits >= 1 (Compile) + SpecFrameInlineRunHits >= 1 (Run)
-//   - arm64: archSupportsFrameInline=false gate closed, program correctness assertion still runs
+//   - where the architecture supports frame inlining (amd64, arm64):
+//     SpecFrameInlineHits >= 1 (Compile) and SpecFrameInlineRunHits >= 1 (Run)
+//   - elsewhere only the program output is checked
 func TestPJ5_FrameInline_E2E_GatingOpen_HitsOne(t *testing.T) {
 	jit.ResetSpecHits()
 	src := `
@@ -1705,7 +1706,7 @@ return count`
 		t.Errorf("rets = %v, want 50(byte-equal P1:Run 期 dispatcher + helper 真接入)", got)
 	}
 
-	// **arm64 blocker fix** (continuing PR comment d8fc8ba): only amd64 hard-asserts Hits/RunHits
+	// The two counts are asserted only where the architecture supports frame inlining.
 	if archSupportsFrameInlineForTest() {
 		if h := jit.SpecFrameInlineHits(); h == 0 {
 			t.Errorf("SpecFrameInlineHits = 0, want >= 1(amd64 闸门 open)")
@@ -1785,14 +1786,15 @@ return s`
 }
 
 // **Copied arch matrix** (continuing PR comment c5ef665 review): this function
-// hardcodes a copy of the jit/arch_*.go::archSupportsFrameInline() matrix; when the
-// arch support surface expands in the future, this needs manual updating. The jit
+// hardcodes a copy of the jit/arch_*.go::archSupportsFrameInline() matrix (amd64 and
+// arm64 return true there); when the arch support surface expands in the future, this
+// needs manual updating. The jit
 // package does not export the real source function (unexported within the package),
 // so the test package cannot call it directly, hence the compromise copy. **When a
 // new arch enables archSupportsFrameInline, remember to update this function's
 // return matrix accordingly** (grep `archSupportsFrameInlineForTest` to find all uses).
 func archSupportsFrameInlineForTest() bool {
-	return runtime.GOARCH == "amd64"
+	return runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64"
 }
 
 // TestPJ5_FrameInline_E2E_SelfUsage checks PJ5 Option B Spike 1 frame setup inlining
@@ -1830,8 +1832,10 @@ return t.val`
 }
 
 // TestPJ5_FrameInline_E2E_RunHit checks that Run really reaches runFrameInlineDispatcher
-// (prove-the-path after the commit-5m ciDepth Go vs mirror sync bug fix): 200 iters
-// all on the useFrameInline path, SpecFrameInlineRunHits should = 200 (amd64) or 0 (arm64).
+// (prove-the-path after the commit-5m ciDepth Go vs mirror sync bug fix): of the 200 calls,
+// 199 take the useFrameInline path where the architecture supports frame inlining (amd64,
+// arm64); the first one compiles the caller on entry and does not go through the template.
+// The test requires the count not to be 0 there.
 func TestPJ5_FrameInline_E2E_RunHit(t *testing.T) {
 	jit.ResetSpecHits()
 	src := `

@@ -77,9 +77,9 @@ const (
 	JITContextResumeOffOffset = unsafe.Offsetof(JITContext{}.resumeOff)
 
 	// **§9.20.9 trampoline exit-resume protocol codePageAddr field** (Spike 1
-	// wired up in commit-3b): the dispatcher computes the resume entry via
-	// codePageAddr + resumeOff; the Run side records the codePage start when
-	// emitting. Per design draft (5).
+	// wired up in commit-3b). Per design draft (5) a trampoline-side dispatcher
+	// would compute the resume entry via codePageAddr + resumeOff; no emitted
+	// code or Run path reads the field (see the field's comment).
 	JITContextCodePageAddrOffset = unsafe.Offsetof(JITContext{}.codePageAddr)
 
 	// **PJ10-native addition**: savedGoG is used by mmap-segment helper
@@ -151,6 +151,13 @@ const (
 	// the mmap segment (issue #102: a 277M-iteration loop with an
 	// inline math-intrinsic body ran to completion under a 1M budget).
 	JITContextLoopFuelOffset = unsafe.Offsetof(JITContext{}.loopFuel)
+
+	// JITContextFrameTailDepthAddrOffset / JITContextFrameTailcallAddrOffset
+	// are the byte offsets of frameTailDepthAddr and frameTailcallAddr: the
+	// in-segment self-tail-call loop loads the two addresses and counts its
+	// tail call in the bytes they point at.
+	JITContextFrameTailDepthAddrOffset = unsafe.Offsetof(JITContext{}.frameTailDepthAddr)
+	JITContextFrameTailcallAddrOffset  = unsafe.Offsetof(JITContext{}.frameTailcallAddr)
 
 	// JITContextLoopSpill0/1/2Offset are the byte offsets of the three
 	// PJ3 spec-FORLOOP register-spill slots (issue #143). The
@@ -431,8 +438,7 @@ type JITContext struct {
 	// **Reuses the P3 PW10 Stage 1a mirror word** (crescent.State.topRef):
 	// thread.top is a stack-slot index (a grow-safe coordinate); enterLuaFrame
 	// writes this word when setting the callee frame top (top = base +
-	// MaxStack). The mmap segment emits `mov rax, [r15+topAddr]; mov qword
-	// ptr [rax], topVal` for a byte-level top set.
+	// MaxStack). No emitted code reads or writes through this address today.
 	topAddr uintptr
 
 	// exitArg0 is the helper request code the mmap segment carries when
@@ -441,37 +447,36 @@ type JITContext struct {
 	// §9.20.6 helper call ABI protocol).
 	//
 	// **Protocol flow**: the mmap segment emits `mov rax, HELPER_RUN_CALLEE;
-	// mov [r15+exitArg0Off], rax`, then `ret` out of the segment. The
-	// trampoline dispatcher reads jitCtx.exitArg0 to decide helper routing:
-	// HELPER_RUN_CALLEE → executeFrom callee / HELPER_GROW_STACK → arena grow
-	// / HELPER_GC_BARRIER → write barrier (future).
+	// mov [r15+exitArg0Off], rax`, then `ret` out of the segment. Run reads
+	// jitCtx.exitArg0 to decide helper routing (p4Code.runFrameInlineDispatcher,
+	// the native translator's dispatchHelper):
+	// HELPER_RUN_CALLEE → the host makes the call / HELPER_GROW_STACK → arena grow
+	// / HELPER_GC_BARRIER → write barrier (both future).
 	//
 	// ACTIVE on amd64/arm64 (archSupportsFrameInline() returns true); only
 	// the arch_other fallback leaves it dormant. Wired up by the issue #50
 	// frame-inline path (commit chain §9.20.9).
 	exitArg0 uint64
 
-	// resumeOff is the byte offset of the resume entry within the mmap
-	// segment (per §9.20.9 (2)): after BuildVoid0Arg the exit-helper-request
-	// segment returns to the trampoline → the Go dispatcher runs the callee
-	// to completion → the trampoline computes the resume entry address via
-	// `codePageAddr + resumeOff` → it CALLs back into the mmap segment again
-	// to resume running PopVoid0Arg (popCallInfo) + ret.
-	//
-	// **codePage does not relocate** (the mmap PROT_RX segment is allocated
-	// once), so resumeOff can be determined at compile time. The
-	// compileSpecSelfCall useFrameInline branch records this field when it
-	// emits.
+	// resumeOff is the byte offset within the mmap segment at which a
+	// segment that left with a helper request is entered again (per
+	// §9.20.9 (2)). A segment of the native translator stores the offset of
+	// its next op here before it leaves (the exit-reason helpers, HelperGetTable
+	// and the rest), and the translator's Run reads it once the host has done
+	// the work. The frame-inline template of compileSpecSelfCall has a single
+	// resume entry, known when the segment is emitted, and keeps it in
+	// p4Code.frameInlineResumeOff instead of here.
 	resumeOff uint32
 
 	_ [4]byte // 8-byte alignment padding (after uint32 resumeOff)
 
 	// codePageAddr is the host byte address of the PROT_RX mmap segment start
-	// (per §9.20.9 (5) resume entry computation): dispatchInlineHelper uses
-	// `codePageAddr + resumeOff` to compute the absolute resume entry address,
-	// then re-enters the mmap segment via a second CALL from the Go wrapper.
+	// (per §9.20.9 (5) resume entry computation): a trampoline-side dispatcher
+	// (dispatchInlineHelper, which nothing calls) would compute the absolute
+	// resume entry address as `codePageAddr + resumeOff`.
 	//
-	// ACTIVE on amd64/arm64. Injected at wireP4 / installGibbous time.
+	// Only tests set or read it: Run takes the address from the code page it
+	// holds (p4Code.runFrameInlineDispatcher, the native translator's Run).
 	codePageAddr uintptr
 
 	// segCallDepth is the native segment-to-segment call nesting depth
@@ -687,7 +692,31 @@ type JITContext struct {
 	// trampoline-hardcoded offsets (spillBase 24 / savedGoSP 176) do not
 	// shift (see TestSpillStackLayout).
 	budgetGen uint32
+
+	// frameTailDepthAddr and frameTailcallAddr are the host addresses of two
+	// bytes the host keeps about the running frame: how many frames a chain
+	// of tail calls replaced before this one (at most FrameTailDepthMax), and
+	// whether the frame was entered by a tail call (0 or 1). error's level
+	// walk, debug.getinfo and tracebacks report those levels. A tail call
+	// that goes through the host is counted there. The self-tail-call loop
+	// of the native translator stays in the segment (move the arguments,
+	// jump back to the entry), so it counts in these bytes itself.
+	//
+	// The host sets both on every Run entry and resume (SetFrameTailAddrs,
+	// from RefreshJitCtxAddrs). Until then they point at tailScratch, so a
+	// segment run for a host that keeps no such bytes writes somewhere
+	// harmless. A proto with a TAILCALL never runs as a segment-to-segment
+	// callee, so the frame is always the one Run was entered for. At the
+	// struct tail for the same reason as budgetGen.
+	frameTailDepthAddr uintptr
+	frameTailcallAddr  uintptr
+	tailScratch        [2]byte
 }
+
+// FrameTailDepthMax is the largest count the byte at frameTailDepthAddr
+// takes: the host packs it into five bits of the frame's record, and a longer
+// chain of tail calls stays at this count.
+const FrameTailDepthMax = 0x1F
 
 // NewJITContext constructs a P4 JIT execution context.
 //
@@ -710,6 +739,8 @@ func NewJITContext() *JITContext {
 	// note, same rule as segCallFuel).
 	c.loopFuel = SegCallFuelBudgeted
 	c.loopFuelRefill = SegCallFuelUnlimited
+	c.frameTailDepthAddr = uintptr(unsafe.Pointer(&c.tailScratch[0]))
+	c.frameTailcallAddr = uintptr(unsafe.Pointer(&c.tailScratch[1]))
 	return c
 }
 
@@ -851,8 +882,7 @@ func (c *JITContext) SetExitArg0(arg uint64) {
 func (c *JITContext) ExitArg0() uint64 { return c.exitArg0 }
 
 // SetResumeOff sets the byte offset of the resume entry within the mmap
-// segment (per §9.20.9 (2)). Recorded when the compileSpecSelfCall
-// useFrameInline branch emits.
+// segment (test hook; running code writes the field from the segment itself).
 func (c *JITContext) SetResumeOff(off uint32) {
 	c.resumeOff = off
 }
@@ -861,8 +891,7 @@ func (c *JITContext) SetResumeOff(off uint32) {
 func (c *JITContext) ResumeOff() uint32 { return c.resumeOff }
 
 // SetCodePageAddr sets the mmap segment start (per §9.20.9 (5) resume entry
-// computation). The PROT_RX segment start byte address is injected at
-// installGibbous time.
+// computation). Test hook: nothing else sets the field.
 func (c *JITContext) SetCodePageAddr(addr uintptr) {
 	c.codePageAddr = addr
 }
@@ -974,6 +1003,14 @@ func (c *JITContext) LoopFuelSpent() uint32 {
 		return 0
 	}
 	return c.loopFuelRefill - c.loopFuel
+}
+
+// SetFrameTailAddrs sets the addresses of the running frame's tail-call
+// count and tail-call flag (see the frameTailDepthAddr field doc). Both bytes
+// have to stay where they are for as long as the segment may run.
+func (c *JITContext) SetFrameTailAddrs(depth, tailcall uintptr) {
+	c.frameTailDepthAddr = depth
+	c.frameTailcallAddr = tailcall
 }
 
 // SyncBudgetGen compares the cached budget/ctx configuration generation

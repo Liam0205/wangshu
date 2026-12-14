@@ -98,8 +98,8 @@ type P4HostState interface {
 
 	// Len is the length-operation LEN slow-path helper (same signature as
 	// gibbous_host.go::Len, byte-for-byte isomorphic to the interpreter's
-	// LEN case: string byte length / table border / table __len / error on
-	// other types).
+	// LEN case: string byte length / table border / __len on anything else,
+	// or the error when there is none).
 	//
 	// Params: base/pc as in Arith; b = source register number; a = target
 	// register number (R(A)).
@@ -206,7 +206,8 @@ type P4HostState interface {
 
 	// Compare handles the EQ/LT/LE comparison helper (same signature as
 	// gibbous_host.go::Compare, replicates the interpreter's EQ/LT/LE
-	// cases via doCompare: string comparison / __lt/__le metamethods).
+	// cases via doCompare: string comparison, __lt / __le, and the __eq
+	// lookup and call for two tables or two userdata).
 	//
 	// Params: base/pc as in Arith; op = bytecode.OpCode (EQ=23/LT=24/LE=25);
 	// b/c = RK register / constant index (B/C fields passed through).
@@ -215,9 +216,11 @@ type P4HostState interface {
 	// bit1=error flag (2=ERR pending, picked up and bubbled by
 	// enterGibbous).
 	//
-	// Use case: the P4 EQ/LT/LE + JMP + LOADBOOL×2 + RETURN folded form
+	// Use cases: the P4 EQ/LT/LE + JMP + LOADBOOL×2 + RETURN folded form
 	// (`function(x) return x == 1 end` kind — folded into a BoolValue
-	// written directly to R(A) via packed bit0 vs cmpA).
+	// written directly to R(A) via packed bit0 vs cmpA), and the
+	// HelperCompareSlow exit of the native translator: LT/LE on operands
+	// that are not numbers, EQ on two objects that may have an __eq.
 	Compare(base int32, pc int32, op int32, b int32, c int32) int32
 
 	// ForPrep handles the FORPREP A sBx helper (same signature as
@@ -304,7 +307,8 @@ type P4HostState interface {
 	// TailCall handles the baseline synchronous path of TAILCALL A B C
 	// (per docs/design/p4-method-jit/05-system-pipeline.md §4.3 +
 	// p1-interpreter/05-interpreter-loop.md §8.4 — tail call reuses the
-	// frame + executeFrom synchronously drives the callee chain).
+	// frame, and the callee is driven to completion synchronously: by its
+	// native code when it has some, by the interpreter otherwise).
 	//
 	// Params base/pc as in CallBaseline; a/b/c are the three TAILCALL A B C
 	// fields (luac emits C=0):
@@ -318,8 +322,8 @@ type P4HostState interface {
 	//
 	// Returns (tri-state branch, same as crescent.State.TailCall):
 	//   - 0 = Lua tail call completed. The caller frame has been replaced
-	//     by the callee frame + executeFrom synchronously drove the callee
-	//     chain to completion + nresults written back to the parent funcIdx.
+	//     by the callee frame + the callee was driven to completion
+	//     synchronously + nresults written back to the parent funcIdx.
 	//     The Run side **skips DoReturn** (this frame is already popped) and
 	//     returns 0 directly.
 	//   - 1 = ERR (raise pending → ERR bubbles up to the caller).
@@ -468,90 +472,65 @@ type P4HostState interface {
 	// word (per §9.20).
 	//
 	// **Reuses the P3 PW10 Stage 1a mirror word** (crescent.State.topRef):
-	// top is a stack-slot index, written by the mmap segment when
-	// enterLuaFrame sets the callee frame top (top = base + MaxStack).
+	// top is a stack-slot index. No native code reads or writes the word
+	// today; Go keeps it equal to thread.top.
 	TopHostAddr() uintptr
 
-	// ExecuteCalleeFromInlineFrame is the Spike 1 Step C-1 helper API (per
-	// §9.20.7 real-wiring breakdown + §9.20.9 trampoline exit-resume
-	// protocol commit-2 interface + commit-5l signature fix: callA
-	// replaces retA, in the SELF + CALL form the method is at R(callA), and
-	// callA is the correct field for identifying the callee slot).
+	// ExecuteCalleeFromInlineFrame makes the call of a `t:m(...)` whose segment
+	// was compiled with frame inlining (the PJ5 SELF + CALL spec template,
+	// §9.20.9 exit-resume protocol).
 	//
-	// **Preconditions** (the caller mmap segment must guarantee):
-	//   - the mmap segment's BuildVoid0ArgSkeleton has finished writing the
-	//     CallInfo[depth] 5-word fields (word0 is a compile-time placeholder
-	//     0, ignored inside the helper which instead reads calleeCI.cl word3
-	//     to reverse-look-up the callee Proto; funcIdx is computed from
-	//     caller.base + callA)
-	//   - the mmap segment's EmitFrameInlineCIDepthInc has done ciDepth++
-	//   - the thread.cur field has not been updated by the mmap segment (a
-	//     Go-side cold field)
+	// **What the segment has done** when it asks:
+	//   - fetched the method into R(callA) and the receiver into R(callA+1),
+	//     and loaded the arguments after it;
+	//   - written a CallInfo at CI[depth] of which only word3 is filled (the
+	//     low 48 bits of R(callA)), and incremented the ciDepth mirror word;
+	//   - left thread.cur alone (a Go-side cold field).
 	//
-	// **Flow** (corresponding to the crescent.State implementation):
-	//   1. read CI[ciDepth-1].cl (the callee closure GCRef loaded by
-	//      BuildVoid0Arg LoadClosureGCRef)
-	//   2. reverse-look-up the callee Proto: object.ClosureProtoID(cl) →
-	//      st.protos[pid]
-	//   3. ciDepth-- to cancel the BuildVoid0Arg side effect
-	//   4. funcIdx = th.cur.base + callA (caller frame R(callA) = method slot)
-	//   5. nargs=1 + nresults=0 (the Spike 1 SELF + CALL 0-user-arg setter
-	//      form: SELF already wrote R(callA+1)=self, caller CALL.B=2 = 1
-	//      nargs (self only), enterLuaFrame expects nargs=1)
-	//   6. luaReentry++/enterLuaFrame/executeFrom/popCallInfo
-	//   7. on exit ciDepth++ to balance PopVoid0Arg (commit-5m syncs the Go
-	//      field ciDepth from the mirror at entry first, to avoid the mmap
-	//      CIDepthInc being out of sync with the Go field)
+	// The segment does not look at what the method is. R(callA) can hold a Lua
+	// function, a host function, a value with a __call metamethod, or
+	// something that cannot be called, and the helper must do what a CALL
+	// does for each of them.
+	//
+	// **Flow** (the crescent.State implementation):
+	//   1. take the segment's frame off again: ciDepth--, synced from the
+	//      mirror word first;
+	//   2. call R(callA) with nargs = 1 + callArgCount (self and the
+	//      arguments) and nresults results: a Lua function is entered here,
+	//      anything else goes the way of CallBaseline;
+	//   3. ciDepth++ on success, to balance the decrement the segment does
+	//      when it resumes (PopVoid0Arg).
 	//
 	// **Returns**: 0=OK (callee completed + return values landed in
 	// R(callA..callA+nresults-1)) / 1=ERR (state.pendingErr set, the Run
 	// dispatcher takes the error path).
 	//
-	// **commit-5l signature fix** (per PR review + self-check): the
-	// original retA was RETURN.A (always 0 in the setter form), which
-	// cannot correctly compute funcIdx; changed to callA which is CALL.A
-	// (the method slot position in the SELF + CALL form), aligned with the
-	// same semantics as host.CallBaseline.
-	//
-	// **commit-5p Spike 2 signature extension**: adds the callArgCount
-	// param, allowing the N-arg SELF + CALL form (callArgCount=0..7; inside
-	// the helper enterLuaFrame nargs = 1+callArgCount = self + N user args).
-	//
-	// **commit-5q Spike 4 signature extension**: adds the nresults param,
-	// allowing the multi-return form (callC=1 → 0-return setter / callC=2 →
-	// 1-return getter / callC=3..16 → N=2..15 return, dropping multi-ret;
-	// inside the helper enterLuaFrame sets nresults + the callee RETURN
-	// doReturn automatically lands R(callA..callA+nresults-1)).
+	// callA is CALL.A, the method's slot, as in host.CallBaseline. nresults is
+	// CALL.C - 1 (0 for a call statement).
 	//
 	// pc is the CALL's pc; the helper stores pc+1 as the caller's ci.pc before running the callee,
 	// as CallBaseline does, so a traceback taken inside the callee gives the caller's line and
 	// names the callee from that CALL.
 	ExecuteCalleeFromInlineFrame(base int32, pc int32, callA int32, callArgCount int32, nresults int32) int32
 
-	// ExecutePlainCallInlineFrame is the PJ10 native CALL variant of
-	// ExecuteCalleeFromInlineFrame — same shape (mmap segment builds
-	// the callee CI slot + increments ciDepth, then exits via
-	// HelperExecutePlainCall; helper drives executeFrom + rebalances
-	// ciDepth for the segment-side PopFrame), differing only in the
-	// caller-side arg convention:
+	// ExecutePlainCallInlineFrame makes the call of a plain CALL whose
+	// segment passed the fast-path guard (R(callA) is a Lua closure with
+	// the proto the call site's inline cache holds) and exited via
+	// HelperExecutePlainCall. The segment writes no CallInfo and leaves
+	// ciDepth alone: the helper reads the callee from R(callA), enters
+	// it (its compiled code when it has some, the interpreter otherwise)
+	// and returns with ciDepth where the caller expects it.
 	//
-	//   - SELF variant assumes callArgCount = user-arg count and the
-	//     helper computes nargs = 1 + callArgCount (self is implicit).
-	//   - plain-CALL variant takes nargs directly (matches CALL.B - 1;
-	//     B=1 → 0 args, B=N → N-1 args). No implicit self.
-	//
-	// The helper interprets the segment-written CI slot as-is: word3
-	// carries the callee closure GCRef, word0 carries base|funcIdx,
-	// word2 carries protoID|nresults. Zero raises are propagated back
-	// to Run's Go-side error path via jitCtx.exitReason.
+	// Unlike ExecuteCalleeFromInlineFrame, whose callArgCount excludes
+	// the implicit self, nargs is taken directly (CALL.B - 1; B=1 → 0
+	// args, B=N → N-1 args).
 	//
 	// Params:
 	//
 	//   - base:  jitCtx.valueStackBase (caller frame R(0) byte offset).
 	//   - pc:    the CALL's pc; stored as the caller's ci.pc = pc+1 before the callee runs, as
 	//     CallBaseline does, so a traceback inside the callee has the caller's line and callee name.
-	//   - callA: CALL.A field — R(callA) held the closure that the
-	//     segment reflected into CI[depth].cl.
+	//   - callA: CALL.A field — R(callA) holds the callee closure.
 	//   - nargs: CALL.B - 1 (0..255).
 	//   - nresults: CALL.C - 1 (-1 for multret, but the segment guard
 	//     rejects multret in the Spike 2 minimal form).
@@ -592,8 +571,11 @@ type P4HostState interface {
 	// reason dispatcher just before host.CallBaseline to populate the
 	// per-CALL-site inline cache (issue #50 Spike 1). The observation
 	// snapshots the callee before CallBaseline overwrites R(A) with
-	// return values, so callers can populate the IC after the call
-	// succeeds without a second reg read.
+	// return values, so the dispatcher can populate the IC after the
+	// call succeeds without a second reg read. A math-intrinsic
+	// observation carries the closure's address, and the call can free
+	// that closure: the dispatcher drops the observation when a host
+	// closure was freed while the call ran (issue #372).
 	//
 	// The returned uint64 packs:
 	//
@@ -605,10 +587,13 @@ type P4HostState interface {
 	//	bits 56..63 : math intrinsic kind (Intrinsic*, 0 = none), set only
 	//	              alongside IsHost for a recognized intrinsic (issue #77)
 	//
-	// When R(A) is not a function value the observation returns zero
-	// packed (protoID=0 + flags=0); the dispatcher path will hit the
-	// host.CallBaseline raise anyway, and the IC populate short-circuits
-	// on the same signal. Never raises.
+	// When R(A) is not a function value the observation is zero. Such
+	// a call either raises in host.CallBaseline or goes through __call;
+	// the dispatcher records nothing for it in either case. So is the
+	// observation of a Lua closure whose proto id the host does not know.
+	// No function the host can describe has a zero observation: a Lua
+	// function's maxStack is at least 2, and a host function has the
+	// IsHost flag. Never raises.
 	ObserveCallCallee(base int32, a int32) uint64
 }
 

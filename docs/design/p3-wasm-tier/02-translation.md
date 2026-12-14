@@ -330,6 +330,14 @@ A/B/C 是编译期常量,编码为静态 offset 立即数——这正是 [../p1-
 - IsNumber 的 NaN-box 实现:[../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §3.2 定 `IsNumber(v) ⇔ v < 0xFFF8_0000_0000_0000`(因为 NaN-box 把非 number 编入 0xFFF8 起的 NaN 高 bits),Wasm 侧用 `i64.lt_u` 直接对应。
 - `<load_RK_B>` 占位的处理:RK 在编译期已知是寄存器还是常量(02 §2.1 RK 标志位)——若是寄存器(B<256),发 `i64.load offset=8*B`;若是常量(B≥256),发 `i64.const <K[B-256].rawU64>`。这是「编译期消化 RK 解码」的优势。
 - `$h_arith` 助手签名:`func(base int32, pc int32, op int32, rkb int32, rkc int32, dst int32) int32`,返回 0=OK / 1=ERR。Go 侧实现就是 execute.go 的 `doArithSlow` 复用——参数包含 op 让一个助手覆盖 ADD/SUB/MUL/DIV/MOD/POW 六个 opcode,代码量小且一致性强。
+- 助手交给 Wasm 的返回值（实现里有，上面的示意代码没有画）：能调用元方法的助手（算术、取负、取长度、连接、表读写、全局变量读写、方法查找）和循环跳回处的检查点助手，Go 一侧的函数仍然返回 0 或 1，
+  但 Wasm 从导入函数拿到的不是这个状态，而是这一帧寄存器现在的字节地址，出错时是 -1。`$base` 是线性内存里的字节地址，助手执行期间值栈可能搬到新的栈段，旧的 `$base` 指向的是旧的栈段；
+  所以 Wasm 一侧每次都把返回值存进 `$base`，是 -1 就返回 1（`emitBaseOrRaise`）。换算在 wasm 包的回调包装层里做（`helperSet.baseOrRaise`，成功时调用 `HostState.RegBase`）。
+  `$h_compare` 和 `$h_eq` 的返回值同样是地址，比较的结果放在 bit0（地址是 8 的倍数），出错时是 -1（`baseAndResult`、`emitUnpackCompare`）。会回收的三个助手（NEWTABLE、SETLIST、CLOSURE）也返回地址：回收执行的终结器同样能让值栈搬位置。
+  每个调用点因此只有「出错就返回」一个分支；值栈搬没搬位置不用另外判断，升层时每个调用点也不多出基本块（编译耗时见 [implementation-progress §19.4](./implementation-progress.md)）。
+  CALL 的助手自己执行完被调函数时（宿主函数、没有升层或者没有槽位的函数、带 `__call` 的值）把新的基址放在返回值里，TFORLOOP 的助手在继续循环时也是；
+  CALL 的助手让调用方经 `call_indirect` 进入被调函数时返回的是槽位，调用方的基址由被调函数返回时写进中转字，调用方在 `call_indirect` 返回之后从那里读。
+  TFORLOOP 结束循环的返回值放不下地址，助手把基址写进中转字，退出分支从那里读。来历见 [implementation-progress §19.2、§19.3](./implementation-progress.md)。
 - 与解释器同构验证(execute.go 141-148 行 + doArith 410-438 行):
   - `value.IsNumber(b) && value.IsNumber(c)` 与 Wasm `i64.lt_u && i64.lt_u` 判定相同。
   - `setReg(... value.NumberValue(r))` ≡ Wasm 的 store + 显式 canonicalize。
@@ -402,33 +410,18 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 #### 3.2.5 LEN A B —— `R(A) := #R(B)`
 
 ```wat
-;; LEN A B —— string len / table border / 异类报错
-(local.set $vb (i64.load offset=8*B (local.get $base)))
-;; tag = (vb >> 47) & 0xF —— NaN-box tag 提取(01 §3.1)
-(local.set $vt (i32.and
-                 (i32.wrap_i64 (i64.shr_u (local.get $vb) (i64.const 47)))
-                 (i32.const 0xF)))
-(block $done
-  ;; case TagString
-  (if (i32.eq (local.get $vt) (i32.const TagStringID))
-    (then
-      (local.set $r (f64.convert_i32_u (call $h_string_len (local.get $vb))))
-      (i64.store offset=8*A (local.get $base) (i64.reinterpret_f64 (local.get $r)))
-      (br $done)))
-  ;; case TagTable
-  (if (i32.eq (local.get $vt) (i32.const TagTableID))
-    (then
-      (local.set $r (f64.convert_i32_u (call $h_table_border (local.get $vb))))
-      (i64.store offset=8*A (local.get $base) (i64.reinterpret_f64 (local.get $r)))
-      (br $done)))
-  ;; default:报错
-  (local.set $st (call $h_err_len (local.get $base) (i32.const PC) (i32.const B)))
-  (br $err))
+;; LEN A B —— 整条指令交给 h_len:string len / table border / 其他类型查 __len,没有才报错
+(local.set $st (call $h_len
+                      (local.get $base)
+                      (i32.const PC)
+                      (i32.const B)
+                      (i32.const A)))
+(br_if $err (i32.eq (local.get $st) (i32.const 1)))
 ```
 
-- LEN 不带 IC(02 §1.2 注 2),三分支按 NaN-box tag 直接拣选。
-- 与解释器同构(execute.go 182-193 行):TagString → `object.StringLen`、TagTable → `st.rawBorder`、default → 报错。Wasm 侧三个 case 通过助手回 Go 完成具体计算,helper 实现直接复用 execute.go 中同样的代码。
-- **为什么 string_len / table_border 走助手而不内联**:string 长度需要读 arena 内的 string header(`StringLen` 实现细节),table border 需要在 array 段做二分查找——这两个的 Wasm 内联翻译过于复杂(且边角较多),走助手更稳。spike 验证 helper 跨层 < 50ns 后基本无收益空间。
+- LEN 不带 IC(02 §1.2 注 2);按类型分的三种情况都在助手里,Wasm 侧不分支。
+- 与解释器同构(execute.go 的 LEN 一段):TagString → `object.StringLen`、TagTable → `st.rawBorder`、default → 查 `__len`,有就以 `(操作数, nil)` 调用,没有才报错([P1 07 §7](../p1-interpreter/07-metatables-metamethods.md))。助手是 gibbous_host.go 的 `Len`,三支的写法与解释器相同,结果由助手写进 R(A)。
+- **为什么不内联**:string 长度需要读 arena 内的 string header(`StringLen` 实现细节),table border 需要在 array 段做二分查找——这两个的 Wasm 内联翻译过于复杂(且边角较多),走助手更稳。spike 验证 helper 跨层 < 50ns 后基本无收益空间。
 
 #### 3.2.6 CONCAT A B C —— `R(A) := R(B) .. ... .. R(C)`(右结合)
 
@@ -523,7 +516,7 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
     (if (i64.eq (local.get $vb) (local.get $vc))
       (then (local.set $vt (i32.const 1)))
       (else
-        ;; raw 不等 → 可能 __eq(仅两 table 且元方法同一函数,5.1 语义)
+        ;; raw 不等 → 可能 __eq(两张表或两个 userdata 才查,处理器按 5.1 的规则取)
         (local.set $st (call $h_eq
                               (local.get $base) (i32.const PC)
                               (i32.const B) (i32.const C)))
@@ -536,9 +529,9 @@ POW:  没有 wasm 直发指令,需经助手 $h_pow:
 ```
 
 - EQ 的双 number 必须用 `f64.eq` 而非 `i64.eq`:NaN-box 把 canonical NaN 编成固定 bit pattern,`i64.eq` 会判 `NaN == NaN` 为 true(bit 相等),但 IEEE 语义 `NaN ≠ NaN`;且 `+0` 与 `-0` 的 bit pattern 不同但 `+0 == -0`。`f64.eq` 正确处理两者。这是 execute.go 592-598 行 `rawEqual` 的「数字先走浮点比较」注释的 Wasm 对应。
-- 非双 number 时,`i64.eq`(raw bit 相等)处理同 GCRef / 同 bool / 同 nil(因为这些 NaN-box u64 相等当且仅当语义相等),raw 不等再走 `__eq` 助手(仅两 table 且元方法同一函数,execute.go 517-527 行)。
+- 非双 number 时,`i64.eq`(raw bit 相等)处理同 GCRef / 同 bool / 同 nil(因为这些 NaN-box u64 相等当且仅当语义相等),raw 不等再走 `__eq` 助手(两张表或两个 userdata 才查;处理器怎么取、不要求是函数,见 [P1 07 §9.1](../p1-interpreter/07-metatables-metamethods.md))。
 - EQ 不带 IC(02 §1.2 注 1),所以无 numHits 记录。
-- 与解释器同构(execute.go 212-249 行 EQ 分支 + doCompare 511-528 行):双 number → f64.eq;否则 rawEqual + __eq 助手。**注意**:execute.go 的 EQ 也走 doCompare(212 行的 case 含 EQ),但快路径只对 LT/LE 内联;P3 把 EQ 的双 number 也内联(因为 f64.eq 是单指令),这不改变语义只是更紧凑——同构仍成立(双 number 的 f64.eq 结果与 doCompare 的 rawEqual 对双 number 走 `AsNumber(a)==AsNumber(b)` 完全一致)。
+- 与解释器同构:双 number → f64.eq;否则 bits 相等即相等,不等再走 `__eq` 助手。解释器主循环(execute.go 的 `case bytecode.EQ, bytecode.LT, bytecode.LE`)对 EQ 也是这个次序:双 number 按浮点比较,其余先比 bits,只有两张表或两个 userdata 且不是同一个对象时才调 `eqByHandler`;P3 的 `Eq` 助手经 `doCompare` 的 EQ 一支走到同一个 `eqByHandler`。双 number 的 f64.eq 结果与 `rawEqual` 对双 number 走 `AsNumber(a)==AsNumber(b)` 完全一致。
 
 #### 3.3.4 TEST A C —— `if Truthy(R(A)) ≠ bool(C) then pc++`
 
@@ -782,7 +775,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 ```
 
 - NEWTABLE 带「预分配」语义但不带 IC——它创建新表无 IC 价值。
-- 关键设计:**gibbous 代码自身从不分配**(承 [00-overview](./00-overview.md) §8 + [05-safepoint-gc](./05-safepoint-gc.md) §3)。所有分配(NEWTABLE/CONCAT/CLOSURE/rehash)经 imported 助手回 Go,分配与 GC 都在助手内同步完成(助手末尾的 `safepoint` 按阈值 collect,同 P1 分配 opcode 结束时的检查点,[../p1-interpreter/06](../p1-interpreter/06-memory-gc.md) §7.1),助手返回时 GC 已完成,Wasm 侧无感(memory-resident 寄存器使根天然可见)。
+- 关键设计:**gibbous 代码自身从不分配**(承 [00-overview](./00-overview.md) §8 + [05-safepoint-gc](./05-safepoint-gc.md) §3)。所有分配(NEWTABLE/CONCAT/CLOSURE/rehash)经 imported 助手回 Go,分配与 GC 都在助手内同步完成(助手末尾的 `safepoint` 按阈值 collect,同 P1 分配 opcode 结束时的检查点,[../p1-interpreter/06](../p1-interpreter/06-memory-gc.md) §7.1),助手返回时 GC 已完成,Wasm 侧不参与找根(memory-resident 寄存器使根天然可见);回收执行的终结器能让值栈搬位置,所以这几个助手与能调用元方法的助手一样,把这一帧寄存器现在的字节地址交给 Wasm(§3.2.1 的「助手交给 Wasm 的返回值」)。
 - `$h_newtable` 助手:`func(base int32, b int32, c int32) uint64`,内部 `asz := Fb2Int(b); hsz := Fb2Int(c); t := st.allocTable(asz, roundUpPow2(hsz)); return MakeGC(TagTable, t)`——复用 execute.go 121-127 行。
 - 与解释器同构(execute.go 121-127 行):助手内完全复用,同构天然。
 
@@ -882,6 +875,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 - TFORLOOP 经 imported 助手:它调用迭代器函数(execute.go 343-370 行 `callLuaFromHost(iter, [state, ctrl])`),涉及跨层调用(迭代器可能是 Lua closure / host 函数),全经助手回 Go 处理。跨层调用的具体形式归 [04-trampoline](./04-trampoline.md)(迭代器若是 gibbous 编译过的,助手内再 trampoline 进 Wasm)。
 - 助手返回三态:0=继续 / 1=ERR / 3=退出(首值 nil)。对应 execute.go 365-370 行:首值非 nil → `setReg(A+2, results[0])` 落到 back edge JMP;首值 nil → `ci.pc++` 跳过 back edge 退出循环。Wasm 侧用 status 区分两种控制流。
+- 实现里助手返回的是 i64：不小于 0 是继续循环，值就是这一帧新的寄存器基址（迭代器可能让值栈搬了位置）；-1 是出错；-2 是退出循环，这时新的基址在中转字里，退出分支从那里读 `$base`（[implementation-progress §19.2](./implementation-progress.md)）。
 - TFORLOOP 不带 IC(02 §1.2 注 3),是控制流指令。
 - 与解释器同构(execute.go 343-370 行):助手内完全复用,同构天然;控制流(继续/退出)经 status 映射到 Wasm 分支。
 
@@ -1028,7 +1022,7 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 | 12-17 | ADD/SUB/MUL/DIV/MOD/POW | 双 number 快路径 + NaN 规范化 | f64 算术 | `$h_arith`(op 分流) | §3.2.1/§3.2.2 |
 | 18 | UNM | f64.neg 快路径 | f64.neg | `$h_unm` | §3.2.3 |
 | 19 | NOT | 直线真值取反 | Truthy 双比较 | — | §3.2.4 |
-| 20 | LEN | tag 分支 + 助手计算 | tag 拣选 | `$h_string_len`/`$h_table_border`/`$h_err_len` | §3.2.5 |
+| 20 | LEN | 经助手 | — | `$h_len` | §3.2.5 |
 | 21 | CONCAT | 经助手 | — | `$h_concat` | §3.2.6 |
 | 22 | JMP | 静态 br(back edge safepoint) | — | `$h_safepoint`(back edge) | §3.1.7 |
 | 23 | EQ | 双 number f64.eq + raw eq | f64.eq / i64.eq | `$h_eq`(__eq) | §3.3.3 |
@@ -1049,8 +1043,8 @@ GETGLOBAL/SETGLOBAL 是「目标表恒为 globals」的表访问特例(02 §4):
 
 **翻译形式分三类**:
 - **直线内联**(MOVE/LOADK/LOADBOOL/LOADNIL/NOT/TEST/TESTSET/JMP):无慢路径,纯 Wasm 指令展开,最大常数因子优势。
-- **快慢分叉**(ADD 系列/UNM/EQ/LT/LE/GETTABLE/SETTABLE/GETGLOBAL/SETGLOBAL/SELF/LEN):快路径内联(语义分发非投机),慢路径经助手回 Go。
-- **全经助手**(GETUPVAL/SETUPVAL/NEWTABLE/CONCAT/CALL/TAILCALL/RETURN/FORPREP/TFORLOOP/SETLIST/CLOSE/CLOSURE):涉及分配/跨层调用/复杂状态,内联收益低或复杂度过高,全交助手。
+- **快慢分叉**(ADD 系列/UNM/EQ/LT/LE/GETTABLE/SETTABLE/GETGLOBAL/SETGLOBAL/SELF):快路径内联(语义分发非投机),慢路径经助手回 Go。
+- **全经助手**(GETUPVAL/SETUPVAL/NEWTABLE/LEN/CONCAT/CALL/TAILCALL/RETURN/FORPREP/TFORLOOP/SETLIST/CLOSE/CLOSURE):涉及分配/跨层调用/复杂状态,内联收益低或复杂度过高,全交助手。
 
 > **设计一致性**:所有「快慢分叉」的快路径判定都是**语义分发非投机 guard**(承 ../p3-wasm-tier §3.1)——与解释器快路径的判定相同,失败走慢路径助手得到正确结果,零 deopt。这是 §8 不变式 1 的统一执行原则,跨所有 opcode 一致。
 
@@ -1478,7 +1472,7 @@ wazero 默认已开若干优化(闭包逃逸分析、内联等),**待 spike 验�
 承 ../p3-wasm-tier §10 不变式 1/2/3 在翻译器层的展开,本文新增 4/5/6:
 
 1. **翻译输出与解释器 byte-equal**:每个 opcode 的翻译形式(§3)与 execute.go 对应段逐句同构;快路径是语义分发非投机 guard(失败走慢路径助手,零 deopt);慢路径助手复用 execute.go 中同样的 Go 代码(§7.3)。NaN 规范化(§3.2.1)、EQ 的 f64.eq(§3.3.3)等是 byte-equal 的精确执行点。
-2. **NaN-box 编码两层逐位同一**:Wasm 侧不引入任何私有值表示([../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §7「值表示一次定死」)——`IsNumber` 用 NaN-box 单比较(§3.2.1)、tag 提取用位移(§3.2.5)、常量烧 raw u64 立即数(§3.1.2),全是 P1 NaN-box 编码的逐位直译。
+2. **NaN-box 编码两层逐位同一**:Wasm 侧不引入任何私有值表示([../p1-interpreter/01](../p1-interpreter/01-value-object-model.md) §7「值表示一次定死」)——`IsNumber` 用 NaN-box 单比较(§3.2.1)、tag 提取用位移(§3.4.2 的 `$is_table`:`vt >> 48` 与 `TagTable` 比较)、常量烧 raw u64 立即数(§3.1.2),全是 P1 NaN-box 编码的逐位直译。
 3. **pc 物化让 traceback 一致**:直线代码无运行期 pc,编译期已知 pc 作为立即数传给助手,助手写回 CallInfo.savedPC(§4)——gibbous 帧的错误位置、traceback 与解释执行逐字节一致,差分不开豁免。
 4. **SupportsAllOpcodes 保守缺省**:不在白名单的 opcode 一律返 false(§5.2);未识别编号(38..63 预留区)返 false;VARARG 永不加入白名单(§3.7.3)。渐进白名单按 PW 扩充(§1.3)。
 5. **编译失败 panic 不穿越本接口**:P3 后端实现 bug 经 §5.5 defer recover 转 `*CompileError(Kind=BackendPanic)`,不让 panic 穿越 Compile 接口让 P1 主循环崩溃。

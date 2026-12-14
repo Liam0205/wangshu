@@ -458,15 +458,16 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 	// Fast path: inline numeric compare via UCOMISd. Supports LT/LE
 	// with reg-reg, reg-K, K-reg, K-K where the K operand is numeric.
 	// Reg operands get IsNumber guards that fall back to the exit tail.
-	// EQ inline uses raw 64-bit bit comparison (Lua rawequal for
-	// primitives; skips __eq metamethod, safe for numeric-only Protos).
+	// EQ inline uses raw 64-bit bit comparison (Lua rawequal); two
+	// registers whose bits differ and that may have an __eq to run take
+	// the exit tail (see inlineRawEq).
 	if op == bytecode.LT || op == bytecode.LE {
 		if inlineNumericCompare(cb, op, pc, a, b, c, succExec, succSkip) {
 			return
 		}
 	}
 	if op == bytecode.EQ {
-		if inlineRawEq(cb, a, b, c, succExec, succSkip) {
+		if inlineRawEq(cb, pc, a, b, c, succExec, succSkip) {
 			return
 		}
 	}
@@ -478,9 +479,17 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 // (number/nil/bool), bit-equal is correct. For GCRef types (table,
 // userdata, string, function, thread) bit-equal reflects pointer
 // identity; Lua 5.1 == on strings uses interning so ptr-equal ↔
-// string-equal; other GCRefs are always ptr-equal by design. __eq
-// metamethod is skipped — safe for numeric-only Protos (the current
-// gate's use case).
+// string-equal; other GCRefs are always ptr-equal by design.
+//
+// Differing bits are not the last word for two tables or two userdata:
+// lua5.1 then looks for __eq (luaV_equalval). A constant operand is
+// never one of those, so only the register-register form carries the
+// extra check: when both operands are tables, or both userdata, and
+// each has a metatable, the compare leaves through emitCompareExitTail
+// and host.Compare decides. Either operand having no metatable settles
+// it inline (get_compTM gives up on the first one's, and on a second
+// one that is not the same metatable and is missing), so identity tests
+// against plain tables stay in the segment.
 //
 // Two IEEE exceptions break the raw-bit rule for numbers (issue #103):
 //
@@ -503,7 +512,7 @@ func emitCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, s
 //
 // For K operands the 64-bit imm is baked; for reg it's from [rbx+X*8].
 // Returns false if any K operand is out of range (caller falls back).
-func inlineRawEq(cb *codeBuf, a uint8, b, c int, succExec, succSkip int) bool {
+func inlineRawEq(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip int) bool {
 	needNaN := true  // equal bits could be canonNaN
 	needZero := true // differing bits could be a +/-0 pair
 	for _, rk := range [2]int{b, c} {
@@ -601,9 +610,91 @@ func inlineRawEq(cb *codeBuf, a uint8, b, c int, succExec, succSkip int) bool {
 		cb.emit([]byte{0x0F, 0x84, 0x00, 0x00, 0x00, 0x00}) // je condTrue
 		cb.addFixup(cb.pos()-4, cb.pos(), condTrue)
 	}
+	if b < 256 && c < 256 {
+		emitEqMetamethodCheck(cb, pc, a, b, c, succExec, succSkip, condFalse)
+		return true
+	}
 	cb.emit([]byte{0xE9, 0x00, 0x00, 0x00, 0x00}) // jmp condFalse
 	cb.addFixup(cb.pos()-4, cb.pos(), condFalse)
 	return true
+}
+
+// emitEqMetamethodCheck finishes the differing-bits path of a
+// register-register EQ. RAX holds R(B); the operands are known not to
+// be raw-equal. It jumps to condFalse unless both operands are tables,
+// or both userdata, and each has a metatable; in that case it emits the
+// HelperCompareSlow exit tail, whose host.Compare looks __eq up and
+// calls it.
+//
+//	mov rdx, TagTable<<48
+//	cmp rax, rdx
+//	jb  condFalse                  ; number, nil, boolean, light userdata, string
+//	mov rcx, [rbx + C*8]
+//	xor rcx, rax
+//	shr rcx, 48
+//	jnz condFalse                  ; the two tags differ
+//	bt  rax, 48
+//	jc  condFalse                  ; function or thread (odd tags)
+//	mov rdx, payloadMask
+//	and rax, rdx
+//	add rax, [r15 + arenaBaseOff]  ; rax = address of R(B)'s object
+//	test dword [rax], objectHasMetaHeaderBit
+//	jz  condFalse                  ; no metatable, so no __eq
+//	mov rcx, [rbx + C*8]
+//	and rcx, rdx
+//	add rcx, [r15 + arenaBaseOff]  ; rcx = address of R(C)'s object
+//	test dword [rcx], objectHasMetaHeaderBit
+//	jz  condFalse                  ; no second metatable to hold the same __eq
+//	<exit tail>
+func emitEqMetamethodCheck(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip, condFalse int) {
+	jccToCondFalse := func(cc byte) {
+		cb.emit([]byte{0x0F, cc, 0x00, 0x00, 0x00, 0x00})
+		cb.addFixup(cb.pos()-4, cb.pos(), condFalse)
+	}
+	cb.emit(jitamd64.EmitMovRdxImm64(nil, uint64(value.TagTable)<<48))
+	cb.emit([]byte{0x48, 0x39, 0xD0}) // cmp rax, rdx
+	jccToCondFalse(0x82)              // jb
+	{
+		// mov rcx, [rbx + C*8]  (48 8B 8B disp32)
+		disp := int32(c) * 8
+		cb.emit([]byte{0x48, 0x8B, 0x8B,
+			byte(disp), byte(disp >> 8), byte(disp >> 16), byte(disp >> 24)})
+	}
+	cb.emit([]byte{0x48, 0x31, 0xC1})             // xor rcx, rax
+	cb.emit([]byte{0x48, 0xC1, 0xE9, 0x30})       // shr rcx, 48
+	jccToCondFalse(0x85)                          // jnz
+	cb.emit([]byte{0x48, 0x0F, 0xBA, 0xE0, 0x30}) // bt rax, 48
+	jccToCondFalse(0x82)                          // jc
+	cb.emit(jitamd64.EmitMovRdxImm64(nil, 0x0000_FFFF_FFFF_FFFF))
+	cb.emit([]byte{0x48, 0x21, 0xD0}) // and rax, rdx
+	{
+		// add rax, [r15 + arenaBaseOff]  (49 03 87 disp32)
+		off := int32(jit.JITContextArenaBaseOffset)
+		cb.emit([]byte{0x49, 0x03, 0x87,
+			byte(uint32(off)), byte(uint32(off) >> 8), byte(uint32(off) >> 16), byte(uint32(off) >> 24)})
+	}
+	// test dword [rax], objectHasMetaHeaderBit  (F7 00 imm32)
+	cb.emit([]byte{0xF7, 0x00,
+		byte(objectHasMetaHeaderBit & 0xFF), byte(objectHasMetaHeaderBit >> 8 & 0xFF),
+		byte(objectHasMetaHeaderBit >> 16 & 0xFF), byte(objectHasMetaHeaderBit >> 24 & 0xFF)})
+	jccToCondFalse(0x84) // jz
+	{
+		// mov rcx, [rbx + C*8]  (48 8B 8B disp32)
+		disp := int32(c) * 8
+		cb.emit([]byte{0x48, 0x8B, 0x8B,
+			byte(disp), byte(disp >> 8), byte(disp >> 16), byte(disp >> 24)})
+		cb.emit([]byte{0x48, 0x21, 0xD1}) // and rcx, rdx
+		// add rcx, [r15 + arenaBaseOff]  (49 03 8F disp32)
+		off := int32(jit.JITContextArenaBaseOffset)
+		cb.emit([]byte{0x49, 0x03, 0x8F,
+			byte(uint32(off)), byte(uint32(off) >> 8), byte(uint32(off) >> 16), byte(uint32(off) >> 24)})
+	}
+	// test dword [rcx], objectHasMetaHeaderBit  (F7 01 imm32)
+	cb.emit([]byte{0xF7, 0x01,
+		byte(objectHasMetaHeaderBit & 0xFF), byte(objectHasMetaHeaderBit >> 8 & 0xFF),
+		byte(objectHasMetaHeaderBit >> 16 & 0xFF), byte(objectHasMetaHeaderBit >> 24 & 0xFF)})
+	jccToCondFalse(0x84) // jz
+	emitCompareExitTail(cb, bytecode.EQ, pc, a, b, c, succExec, succSkip)
 }
 
 // shim path.
@@ -738,7 +829,8 @@ func inlineNumericCompare(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b,
 
 // emitCompareExitTail emits the HelperCompareSlow exit-reason + packed-
 // result branch to succExec/succSkip. Shared by emitCompare's non-inline
-// path and inlineNumericCompare's guard-miss slow block.
+// path, inlineNumericCompare's guard-miss slow block and
+// emitEqMetamethodCheck.
 //
 // The dispatcher runs host.Compare (op re-derived from proto.Code[pc] —
 // EQ rides the same helper; host.Compare's doCompare handles all three)
@@ -2448,9 +2540,9 @@ func emitCALL(cb *codeBuf, pc int32, a, b, c uint8) {
 
 // emitCallIntrinsicFastPath emits the issue #77 math intrinsic guard +
 // inline body, called from emitCallInlineFastPath's guard-miss slow path
-// (a math intrinsic callee is a host closure, so it always fails the
-// normal protoID guard and lands here — meaning the hot Lua-callee
-// seg2seg path pays ZERO intrinsic overhead). It appends "jmp done"
+// (a math intrinsic callee is a host closure, which that guard turns
+// away, so it lands here — meaning the hot Lua-callee seg2seg path pays
+// ZERO intrinsic overhead). It appends "jmp done"
 // rel32 fixup offsets to *doneFixups (the caller patches them to land
 // past the whole CALL emit, alongside the seg2seg done jump). All guard
 // misses fall through to the next byte, which the caller fills with the
@@ -2638,6 +2730,8 @@ func emitCallIntrinsicFastPath(cb *codeBuf, a, b uint8, callSiteIdx int, doneFix
 //	and rcx, rdx                   ; rcx = closure GCRef offset
 //	mov rdx, [r15 + arenaBaseOff]  ; rdx = arena base
 //	add rcx, rdx                   ; rcx = closure abs addr
+//	test dword [rcx], 0x1000       ; host closure? its word1 holds a host fn id
+//	jnz fallthrough
 //	mov eax, [rcx + 8]             ; low 32 bits of word1 = protoID
 //	inc eax                        ; unbias against IC.CalleeProtoID+1
 //	mov rdx, icSlotAddr            ; bake IC slot's abs addr
@@ -2682,6 +2776,15 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	}
 	// 9. add rcx, rdx                (3B: 48 01 D1)
 	cb.emit([]byte{0x48, 0x01, 0xD1})
+	// 9a. test dword [rcx], closureHostHeaderBit   (6B: F7 01 imm32)
+	//     jnz fallthrough                          (6B: 0F 85 rel32)
+	//     A host closure is never this site's Lua callee, whatever its
+	//     word1 says: that field is its host function id there.
+	cb.emit([]byte{0xF7, 0x01,
+		byte(closureHostHeaderBit & 0xFF), byte(closureHostHeaderBit >> 8 & 0xFF),
+		byte(closureHostHeaderBit >> 16 & 0xFF), byte(closureHostHeaderBit >> 24 & 0xFF)})
+	jnzHostOff := len(cb.bytes) + 2
+	cb.emit([]byte{0x0F, 0x85, 0, 0, 0, 0})
 	// 10. mov eax, [rcx + 8]                (3B: 8B 41 08 — no REX for 32-bit load)
 	cb.emit([]byte{0x8B, 0x41, 0x08})
 	// 11. inc eax                           (2B: FF C0)
@@ -2959,7 +3062,7 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	// HelperExecutePlainCall (issue #50 Spike 2 step 4b).
 	//
 	// Spike 2 keeps frame management fully Go-side: the segment only
-	// guards (R(A) tag + IC protoID + Flags/NumParams) then exits via
+	// guards (R(A) tag + not a host closure + IC protoID + Flags/NumParams) then exits via
 	// HelperExecutePlainCall. The Go helper reads R(callA) directly
 	// (th.cur is still the caller frame — the segment did NOT push a
 	// CI slot or bump ciDepth) and runs enterLuaFrame + executeFrom,
@@ -2986,18 +3089,19 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 	emitExitReason(cb, jit.HelperExecutePlainCall, pc, int32(a), nargs, nresults)
 
 	// After the fast-body exit-reason RET, emit the slow-path
-	// HelperCall exit-reason. Guard failures (jne1..jne4) branch here;
+	// HelperCall exit-reason. Guard failures (jne1..jne4 and jnzHost) branch here;
 	// the fast body ends with a RET so control never falls through
 	// into this block except via a guard-fail jne.
 	slowPathPos := len(cb.bytes)
 	writeRel32(cb, jne1Off, int32(slowPathPos)-int32(jne1Off+4))
+	writeRel32(cb, jnzHostOff, int32(slowPathPos)-int32(jnzHostOff+4))
 	writeRel32(cb, jne2Off, int32(slowPathPos)-int32(jne2Off+4))
 	writeRel32(cb, jne3Off, int32(slowPathPos)-int32(jne3Off+4))
 	writeRel32(cb, jne4Off, int32(slowPathPos)-int32(jne4Off+4))
 	// Math intrinsic fast path (issue #77): a math.* host closure callee
-	// always fails guard 2 (its protoID field is the hostFnID, never the
-	// recorded Lua protoID), so it lands here — meaning the hot Lua-callee
-	// seg2seg path above never runs any intrinsic guard. Only the hostable
+	// always fails the host-closure test of the guard above, so it lands
+	// here — meaning the hot Lua-callee seg2seg path above never runs any
+	// intrinsic guard. Only the hostable
 	// shapes are eligible (c == 2 single result; b == 2 unary / b == 3
 	// max/min). On a hit the body computes inline + jmp's done; on a miss
 	// (not an intrinsic slot / different callee / non-number arg) it falls
@@ -3066,6 +3170,7 @@ func emitTAILCALL(cb *codeBuf, pc int32, a, b, c uint8) {
 //	jne slow                        ; not a self call
 //	<move args>                     ; R(k) = R(A+1+k), k = 0..nargs-1
 //	<nil-fill>                      ; R(nargs..MaxStack-1) = Nil
+//	<count the tail call>           ; the frame's tail-call count and flag
 //	sub dword [r15 + loopFuelOff], 1
 //	jnz entry                       ; back edge to BB 0 (post-prologue)
 //	<HelperLoopFuel exit tail>      ; bill + refill + preempt, resume -> entry
@@ -3081,7 +3186,13 @@ func emitTAILCALL(cb *codeBuf, pc int32, a, b, c uint8) {
 // issue #112) collapses to a register shuffle + jmp. The nil-fill
 // mirrors enterLuaFrame's clear of [numFixed, MaxStack): stale locals
 // from the previous iteration must not leak into the next (the
-// interpreter path never shows them either).
+// interpreter path never shows them either). What the round trip also
+// did was count: doTailCall gives the new frame one more tail-call level
+// than the frame it replaces and marks it as entered by a tail call, and
+// error, debug.getinfo and tracebacks report those levels. The loop does
+// both in the two bytes the host keeps for the running frame
+// (jitCtx.frameTailDepthAddr / frameTailcallAddr), stopping at the count
+// the host stops at (jit.FrameTailDepthMax).
 //
 // Identity guard: R(A)'s FULL 64 bits must equal the TagFunction
 // boxing of jitCtx.currentClosureRef — the running frame's closure
@@ -3170,6 +3281,20 @@ func emitSelfTailCallLoop(cb *codeBuf, proto *bytecode.Proto, pc int32, a, b uin
 	// Prove-the-path: inc qword [SelfTailCallHitCountAddr].
 	cb.emit(jitamd64.EmitMovRaxImm64(nil, SelfTailCallHitCountAddr()))
 	cb.emit([]byte{0x48, 0xFF, 0x00})
+	// One more tail-call level for the frame, up to the host's limit:
+	//	mov  rax, [r15 + frameTailDepthAddrOff]
+	//	cmp  byte [rax], FrameTailDepthMax
+	//	jae  counted
+	//	inc  byte [rax]
+	//	mov  rax, [r15 + frameTailcallAddrOff]
+	//	mov  byte [rax], 1
+	//	counted:
+	emitMovRegFromR15Disp(cb, 0x87, int32(jit.JITContextFrameTailDepthAddrOffset))
+	cb.emit([]byte{0x80, 0x38, jit.FrameTailDepthMax}) // cmp byte [rax], imm8
+	cb.emit([]byte{0x73, 12})                          // jae +12 (the three instructions below)
+	cb.emit([]byte{0xFE, 0x00})                        // inc byte [rax]
+	emitMovRegFromR15Disp(cb, 0x87, int32(jit.JITContextFrameTailcallAddrOffset))
+	cb.emit([]byte{0xC6, 0x00, 0x01}) // mov byte [rax], 1
 	// Loop back-edge fuel (issue #102): dec; jnz entry (BB 0).
 	{
 		off := int32(jit.JITContextLoopFuelOffset)

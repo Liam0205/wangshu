@@ -1075,6 +1075,7 @@ func emitTAILCALLArm64(cb *codeBuf, pc int32, a, b, c uint8) {
 //	<move args>                    ; R(k) = R(A+1+k)
 //	<nil-fill>                     ; R(nargs..MaxStack-1) = Nil
 //	<hit counter inc>
+//	<count the tail call>          ; the frame's tail-call count and flag
 //	ldr-sub-str loopFuel; cbnz entry
 //	<HelperLoopFuel exit tail>     ; resume -> b entry
 //	slow:
@@ -1120,6 +1121,31 @@ func emitSelfTailCallLoopArm64(cb *codeBuf, proto *bytecode.Proto, pc int32, a, 
 	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 10, 9, 0))
 	cb.emit(jitarm64.EmitAddXdImm12(nil, 10, 10, 1))
 	cb.emit(jitarm64.EmitStrXtToXnDisp(nil, 10, 9, 0))
+	// One more tail-call level for the frame, up to the host's limit
+	// (mirror of amd64):
+	//	ldr  x9, [x27 + frameTailDepthAddrOff]
+	//	ldrb w10, [x9]
+	//	cmp  x10, #FrameTailDepthMax
+	//	b.hs counted
+	//	add  x10, x10, #1
+	//	strb w10, [x9]
+	//	ldr  x9, [x27 + frameTailcallAddrOff]
+	//	movz w10, #1
+	//	strb w10, [x9]
+	//	counted:
+	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 9, regX27,
+		uint16(jit.JITContextFrameTailDepthAddrOffset)))
+	cb.emit(jitarm64.EmitLdrbWtFromXnDisp(nil, 10, 9, 0))
+	cb.emit(jitarm64.EmitCmpXnImm12(nil, 10, jit.FrameTailDepthMax))
+	bhsCountedOff := cb.pos()
+	cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondHS, 0)) // -> counted
+	cb.emit(jitarm64.EmitAddXdImm12(nil, 10, 10, 1))
+	cb.emit(jitarm64.EmitStrbWtToXnDisp(nil, 10, 9, 0))
+	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 9, regX27,
+		uint16(jit.JITContextFrameTailcallAddrOffset)))
+	cb.emit(jitarm64.EmitMovzWdImm16(nil, 10, 1))
+	cb.emit(jitarm64.EmitStrbWtToXnDisp(nil, 10, 9, 0))
+	patchBCondArm64(cb, bhsCountedOff, cb.pos())
 	// Loop back-edge fuel (issue #102): ldr-sub-str + cbnz entry (BB 0).
 	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 16, regX27,
 		uint16(jit.JITContextLoopFuelOffset)))

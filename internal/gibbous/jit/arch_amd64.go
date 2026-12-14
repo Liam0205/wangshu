@@ -287,11 +287,10 @@ func archEmitHelperCall(buf []byte, helperAddr uint64) []byte {
 const archEncodedHelperCallLen = jitamd64.EncodedHelperCallLen
 
 // archEmitFrameInlineBuildVoid0ArgSkeleton splices the amd64 Spike 1
-// enterLuaFrame byte-level inline skeleton (120 bytes, Absolute variant,
+// enterLuaFrame byte-level inline skeleton (130 bytes, Absolute variant,
 // per section 9.20.9 commit-5l bug fix + jitamd64.EmitFrameInlineBuild
-// Void0ArgSkeletonAbsolute; authoritative length constant is
-// jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonLen exposed below as
-// archEncodedFrameInlineBuildVoid0ArgSkeletonLen). Used by the Compile-side
+// Void0ArgSkeletonAbsolute; its length constant is
+// jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonAbsoluteLen). Used by the Compile-side
 // useFrameInline branch. The Absolute variant appends r14=arenaBase +
 // add rax, r14 inside LoadCISlotAddr so rax becomes an absolute address,
 // avoiding the "word offset cannot be dereferenced" bug.
@@ -319,37 +318,21 @@ func archEmitFrameInlineExitHelperRequest(buf []byte,
 		exitReasonOff, exitArg0Off, helperCode)
 }
 
-// archEncodedFrameInlineBuildVoid0ArgSkeletonLen is the byte length of the amd64
-// Spike 1 enterLuaFrame skeleton (120).
-const archEncodedFrameInlineBuildVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlineBuildVoid0ArgSkeletonLen
-
-// archEncodedFrameInlinePopVoid0ArgSkeletonLen is the byte length of the amd64
-// Spike 1 popCallInfo skeleton (10).
-const archEncodedFrameInlinePopVoid0ArgSkeletonLen = jitamd64.EncodedFrameInlinePopVoid0ArgSkeletonLen
-
-// archEncodedFrameInlineExitHelperRequestLen is the byte length of the amd64
-// Spike 1 exit-helper-request segment (24, per §9.20.9 (4) optimized form).
-const archEncodedFrameInlineExitHelperRequestLen = jitamd64.EncodedFrameInlineExitHelperRequestLen
-
 // archSupportsFrameInline returns true when this arch supports the live PJ5
-// Option B frame-build inlining path (per §9.20 Spike 1).
+// Option B frame-build inlining path (per §9.20 Spike 1). It does on amd64 and
+// on arm64 (arch_arm64.go).
 //
-// **2026-06-28 amd64 flipped to true for the live path** (per §9.20.9
-// commit-5h): the byte-level emit templates (BuildVoid0ArgSkeleton 120B +
-// ExitHelperRequest 24B + PopVoid0ArgSkeleton 10B + LoadClosureGCRef 20B +
-// WriteCIWord 14B + CIDepth++/-- 10B) are fully byte-level implemented with all
-// byte-level unit tests passing + the Compile-side useFrameInline branch emit is
-// wired up + the Run-side runFrameInlineDispatcher path is wired up +
-// crescent.ExecuteCalleeFromInlineFrame is implemented (it looks up the closure
-// GCRef → callee Proto → enterLuaFrame + executeFrom to fully rebuild the frame;
-// the Spike 1 simplification gives up zero-crossing but guarantees correctness).
+// The byte-level templates (BuildVoid0ArgSkeleton 130B + ExitHelperRequest 24B +
+// PopVoid0ArgSkeleton 13B + LoadClosureGCRef 20B + WriteCIWord 14B +
+// CIDepth++/-- 10B) are emitted by Compile's useFrameInline branch; at run time
+// the segment leaves with an ExitInlineHelper request, runFrameInlineDispatcher
+// hands it to crescent.ExecuteCalleeFromInlineFrame, which takes the segment's
+// frame off again and makes the call from the value in R(callA), and the
+// segment is entered a second time at its resume entry.
 //
-// **Enablement conditions** (per §9.20.4 + the analyzeSelfCallSpecForm guard):
+// **Enablement conditions** (analyzeSelfCallSpecForm):
 //  1. the ordinary spec form passes (IC NodeHit + FBSelfMono + stableKey)
-//  2. callArgCount=0 (0-arg form)
-//  3. isCallVoid=true (setter form)
+//  2. callArgCount <= 7
+//  3. isCallVoid=true
 //  4. !isTailCall (not a TAILCALL)
-//
-// **arm64 is still false** (end-to-end physical runner validation is deferred to
-// PJ8+, per arch_arm64.go below).
 func archSupportsFrameInline() bool { return true }

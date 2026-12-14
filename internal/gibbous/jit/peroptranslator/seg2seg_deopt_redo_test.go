@@ -135,3 +135,90 @@ return acc, coerced
 			"reach the top-level deopt-redo branch")
 	}
 }
+
+// TestSeg2SegDeoptRedo_EqNeedsTheMetamethod: a recursive seg2seg callee
+// whose EQ, several native frames deep, meets two tables that share a
+// metatable with __eq (issue #388). The inline EQ cannot answer that
+// inside the segment, and as a seg2seg callee it cannot exit to the host
+// either: it deopts, and the call is redone from the top. The handler
+// must run exactly once, and its answer must be the result. Two tables
+// of which one has no metatable are settled inside the segment: no deopt.
+func TestSeg2SegDeoptRedo_EqNeedsTheMetamethod(t *testing.T) {
+	// Sequential-only: see the note in TestSeg2SegDeoptRedo_ArithGuardMiss.
+	run := func(st *wangshu.State, src string) (results []string, seg, deopt int64) {
+		t.Helper()
+		prog, err := wangshu.Compile([]byte(src), "seg2segeq")
+		if err != nil {
+			t.Fatalf("compile: %v", err)
+		}
+		beforeHit := peroptranslator.SegToSegHitCount.Load()
+		beforeDeopt := peroptranslator.SegToSegDeoptCount.Load()
+		res, err := prog.Run(st)
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		for _, r := range res {
+			results = append(results, r.Display())
+		}
+		return results, peroptranslator.SegToSegHitCount.Load() - beforeHit,
+			peroptranslator.SegToSegDeoptCount.Load() - beforeDeopt
+	}
+	check := func(what string, got, want []string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: got %v, want %v", what, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: result %d = %s, want %s", what, i+1, got[i], want[i])
+			}
+		}
+	}
+	st := wangshu.NewState(wangshu.Options{})
+	st.SetForceAllPromote(true)
+
+	// deep(4, 1, 2) = 40; acc = 30 * 40 = 1200; two plain tables give 40 too.
+	res, seg, deopt := run(st, `
+do
+  local function deep(n, a, b)
+    if n <= 0 then
+      if a == b then return 1 else return 0 end
+    else
+      return 10 + deep(n - 1, a, b)
+    end
+  end
+  DEEP = deep
+end
+local acc = 0
+for i = 1, 30 do acc = acc + DEEP(4, 1, 2) end  -- warm + promote
+return acc, DEEP(4, {}, {})`)
+	check("numbers and plain tables", res, []string{"1200", "40"})
+	if seg == 0 {
+		t.Errorf("SegToSegHitCount stalled: the recursion never ran segment to segment")
+	}
+	if deopt != 0 {
+		t.Errorf("numbers and plain tables: %d deopt-redos, want 0", deopt)
+	}
+
+	// One metatable between the two operands, on either side: no handler
+	// can be chosen, and the segment knows without leaving.
+	res, _, deopt = run(st, `
+local calls = 0
+local mt = {__eq = function(x, y) calls = calls + 1 return true end}
+return DEEP(4, setmetatable({}, mt), {}), DEEP(4, {}, setmetatable({}, mt)), calls`)
+	check("one table with __eq and a plain one", res, []string{"40", "40", "0"})
+	if deopt != 0 {
+		t.Errorf("one table with __eq and a plain one: %d deopt-redos, want 0", deopt)
+	}
+
+	// With __eq answering true the innermost level returns 1.
+	res, seg, deopt = run(st, `
+local calls = 0
+local mt = {__eq = function(x, y) calls = calls + 1 return true end}
+return DEEP(4, setmetatable({}, mt), setmetatable({}, mt)), calls`)
+	check("two tables with __eq", res, []string{"41", "1"})
+	t.Logf("two tables with __eq: seg2seg hits = %d, deopt-redo = %d", seg, deopt)
+	if deopt == 0 {
+		t.Errorf("two tables with __eq: no deopt-redo, so the comparison was not reached inside a seg2seg callee")
+	}
+}

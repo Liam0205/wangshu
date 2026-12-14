@@ -15,6 +15,9 @@ import (
 	_ "github.com/Liam0205/wangshu/internal/gibbous/jit/peroptranslator"
 )
 
+// wasmTier is true only in the P3 build; see arena_p3.go.
+const wasmTier = false
+
 // newStateArena builds the State's main arena -- under the wangshu_p4 build
 // it uses a pure Go heap backing
 // (`docs/design/p4-method-jit/05-system-pipeline.md` §3.5 "under the P4 build

@@ -48,9 +48,10 @@ type hostFnRegistry struct {
 	// 0 = none) for the P4 native segment fast path (issue #77). Grown
 	// lazily by RegisterIntrinsic; indexed by HostFnID in lockstep with
 	// fns. A recycled slot (see RegisterHostFn's free-list branch) clears
-	// its entry so a reused id can't masquerade as a stale intrinsic —
-	// though in practice only globals-rooted stdlib math closures are ever
-	// tagged, and those are never collected, so their id never recycles.
+	// its entry so a reused id can't masquerade as a stale intrinsic. The
+	// tagged closures are the stdlib math functions; a script can drop
+	// every reference to one (math.sqrt = nil), after which it is collected
+	// and its id recycled like any other (releaseHostFn).
 	intrinsics []uint8
 }
 
@@ -134,8 +135,16 @@ func (st *State) MakeHostClosureKeeping(id uint32, vals ...value.Value) arena.GC
 
 // releaseHostFn releases a host closure's slot reference when the host closure
 // is collected by GC (a callback from the gc package).
-func (st *State) releaseHostFn(id uint32) {
+//
+// A closure of an intrinsic-tagged host function may be cached by address in
+// compiled call sites (the P4 CALL IC, issue #77). Its block is about to be
+// freed and can be handed to any new closure, so those sites forget it here,
+// before anything can be allocated at that address (issue #372).
+func (st *State) releaseHostFn(cl arena.GCRef, id uint32) {
 	r := &st.hostFns
+	if int(id) < len(r.intrinsics) && r.intrinsics[id] != 0 {
+		st.bridge.ForgetHostCallee(uint64(value.MakeGC(value.TagFunction, cl)))
+	}
 	if int(id) >= len(r.refs) || r.refs[id] <= 0 {
 		return
 	}

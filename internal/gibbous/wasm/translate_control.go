@@ -202,7 +202,7 @@ func (c *Compiler) emitNumCompareOrHelper(em *emitter, proto *bytecode.Proto, in
 
 // emitEqSlow EQ slow path for non-two-number operands: raw-bit equality (same
 // GCRef/bool/nil) is directly true; otherwise go through h_eq (__eq metamethod,
-// only for two tables). Result → localI32.
+// for two tables or two userdata). Result → localI32.
 func (c *Compiler) emitEqSlow(em *emitter, b, cc int, pc int32) {
 	// if vb == vc (raw) then localI32 := 1 else h_eq
 	em.localGet(localI64a)
@@ -221,16 +221,23 @@ func (c *Compiler) emitEqSlow(em *emitter, b, cc int, pc int32) {
 	em.end()
 }
 
-// emitUnpackCompare unpacks the packed return of h_compare/h_eq (i32 on top of
-// stack): bit1=error → return 1; bit0 → localI32.
+// emitUnpackCompare unpacks what h_compare/h_eq left on the Wasm stack: -1 for
+// an error → return 1; otherwise the byte address of the frame's registers as
+// they are now, with the comparison's result in bit0 (an address is a multiple
+// of 8, so neither form is -1). The address becomes $base, as in
+// emitBaseOrRaise (issue #394); bit0 → localI32.
 func (c *Compiler) emitUnpackCompare(em *emitter) {
 	em.localTee(localI32)
-	em.i32Const(2)
-	em.i32And()
+	em.i32Const(-1)
+	em.i32Eq()
 	em.ifVoid()
 	em.i32Const(1)
 	em.ret()
 	em.end()
+	em.localGet(localI32)
+	em.i32Const(-8)
+	em.i32And()
+	em.localSet(localBase)
 	em.localGet(localI32)
 	em.i32Const(1)
 	em.i32And()
@@ -369,12 +376,13 @@ func boolToI32(v int) int32 {
 // the loop's back edge is the one from the end of the body to this block.
 //
 // h_tforloop returns i64: ≥0 = refreshed base (continue; the iterator call may
-// growStack and relocate the segment) / -1 = ERR / -2 = exit. Structure:
+// growStack and relocate the segment) / -1 = ERR / -2 = exit, with the
+// refreshed base in the transfer word. Structure:
 //
 //	(local.set $i64c (call h_tforloop(base,pc,a,c)))
 //	(if (i64.eq $i64c -1) (then (return 1)))            ;; ERR bubbles
 //	(if (i64.eq $i64c -2)
-//	  (then <emitEdge succSkip exit>)
+//	  (then (local.set $base (i32.load xfer)) <emitEdge succSkip exit>)
 //	  (else (local.set $base (i32.wrap $i64c)) <emitEdge succExec continue>))
 //
 // succExec = lastPC+1 (the block of the bytecode's backward JMP), succSkip =
@@ -408,6 +416,11 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 	em.i64Eq()
 	em.ifVoid()
 	*stack = append(*stack, scope{kind: scIf, target: -1})
+	// The iterator's last call may have moved the value stack as well; the helper
+	// left the base in the transfer word.
+	em.i32Const(0)
+	em.i32Load(c.host.CITransferAddr())
+	em.localSet(localBase)
 	if e := c.emitEdge(em, cfg, plan, *stack, bb, succSkip); e != nil {
 		return e
 	}
@@ -432,8 +445,8 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 //	i32.store loopBudget
 //	(if (i32.or (i32.le_s loopBudget 0) (i32.load gcPending))
 //	  (then
-//	    (if (i32.eq (call h_safepoint base pc) 1)
-//	      (then (return 1)))))                          ;; budget exceeded → bubble
+//	    (call h_safepoint base pc)
+//	    <emitBaseOrRaise>))                             ;; budget exceeded → bubble
 //
 // In a hot loop, loopBudget counts down from a refill amount (about 1 billion
 // when no budget is set) and almost never reaches zero ⟹ each iteration pays
@@ -441,8 +454,8 @@ func (c *Compiler) emitTForLoopTerm(em *emitter, cfg *cfg, plan *structPlan, sta
 // cross-layer calls (mirroring the P4 loopFuel dec+jz). Only when budget/ctx is
 // armed (fuzz/script quota) does it periodically (every quantum) make a
 // cross-layer h_safepoint accounting call; or when GC is due (gcPending set) it
-// crosses over to collect GC. Safepoint returns status, 1 = raise (budget
-// exceeded / ctx cancelled), the segment returns 1 to bubble, byte-for-byte
+// crosses over to collect GC. When Safepoint raises (budget exceeded / ctx
+// cancelled), the segment returns 1 to bubble, byte-for-byte
 // consistent with the interpreter preempt raising "instruction budget exceeded"
 // at the back edge.
 //
@@ -469,15 +482,11 @@ func (c *Compiler) emitBackEdgeSafepoint(em *emitter, pc int32) {
 	em.i32Load(c.host.GCPendingAddr())
 	em.raw(0x72) // i32.or
 	em.ifVoid()
-	// status = h_safepoint(base, pc); status==1 → return 1 (bubble).
+	// h_safepoint(base, pc): an error → return 1 (bubble); otherwise $base anew
+	// (a finalizer's frames can move the value stack).
 	em.localGet(localBase)
 	em.i32Const(pc)
 	em.call(helperSafepoint)
-	em.i32Const(1)
-	em.i32Eq()
-	em.ifVoid()
-	em.i32Const(1)
-	em.ret()
-	em.end()
+	c.emitBaseOrRaise(em)
 	em.end()
 }

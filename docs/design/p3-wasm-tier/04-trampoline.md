@@ -988,7 +988,7 @@ trampoline.go 的三大职责:
 type Trampoline struct {
     // codes: 已注册的 GibbousCode(Proto → p3Code),installGibbous 时注册(§6.4)。
     //   每 State 一份 Trampoline(§6.3),但 codes 表的内容(GibbousCode)是
-    //   多 State 共享的只读对象([../p2-bridge/05] §6.4)。
+    //   多 State 共享的只读对象([../p2-bridge/05] §6.4;共享没有实现,见 §6.4 的实现现状)。
     codes map[*bytecode.Proto]*p3Code
 
     rt wazero.Runtime  // 本 State 的 wazero Runtime(§6.3 每 State 一份)
@@ -1052,6 +1052,9 @@ func (c *p3Code) Run(st *State, base int32) int32 {
 - **与 P1 多 State 隔离一致**:P1 已是「每 State 私有 arena/thread/globals」(`internal/crescent/state.go` 的 State struct),`-race` 强制检查通过([00-overview](../p2-bridge/00-overview.md) P2 验收第四档「多 State `-race`」)。P3 的 per-State Runtime/Trampoline 延续这个隔离模型——多 State 并发跑各自的 gibbous 代码,不引入新的共享可变状态。
 
 ### 6.4 multi-State 共享 Proto:同一 GibbousCode 多 State 共享
+
+> **实现现状**：每个 State 有自己的 Bridge（`crescent` 建 State 时调用 `bridge.NewBridge()`）和自己的 Compiler，升层代码不在 State 之间共享，同一个 Proto 在每个 State 上各编译一次；本节说的共享没有实现。
+> `p3Code.Run` 也不是无状态的：它记着这份升层代码正在进行的调用层数和嵌套调用用的入口函数（[implementation-progress](./implementation-progress.md) §20），这两个字段没有同步。要让多个 State 共享同一个 `p3Code`，先要处理它们。
 
 **纪律(承 [../p2-bridge/04](../p2-bridge/04-try-compile-fallback.md) §4.5 + [../p2-bridge/05](../p2-bridge/05-p3-p4-interface.md) §6.4)**:同一 GibbousCode 多 State 共享(installGibbous 已 CAS 安装),trampoline 各 State 独立调用。
 
@@ -1176,8 +1179,8 @@ gibbous 帧入口的诊断**复用 P2 升层日志格式**——本节链 [../p2
 1. **CallInfo 是唯一真相,跨层只传 base**:gibbous 帧压 CallInfo(标 bit50),跨层只传 `base i32`,其余从共见栈槽 + 编译期立即数自取(§0.1 + §2.1)。映射 [00-overview](./00-overview.md) §9 不变式 3。
 2. **bit50 在新帧入口写,不改现存帧**:gibbous 帧入口 trampoline 在压新 CallInfo 时写 bit50=1;installGibbous 不改任何现存 CallInfo 的 bit50(现存帧仍跑 crescent 直到自然消亡)(§1.2 + §1.4)。
 3. **status 链可穿,yield 链不可穿**:错误经 status 链单向冒泡可任意穿越 gibbous 帧(单向放弃,无需复原);yield 不可穿越 gibbous 帧(物理限制 + 线程级 tier 规则使该情形不会发生)(§4.4 + §5)。映射 [00-overview](./00-overview.md) §9 不变式 4。
-4. **helper 接受 base + pc 立即数,自取一切**:所有 imported 助手从共见栈槽读操作数、从 pc 立即数物化错误位置(savedPC),返回 status i32,不依赖任何 Go/Wasm 栈上的额外上下文(§3.3 + §4.5)。
-5. **helper 可重入 wazero**:`h_call` 的 gibbous 分支再 `fn.Call`,形成 gibbous→helper→gibbous 调用链;helper 内可起新 execute(gibbous→helper→crescent)(§3.2)。
+4. **helper 接受 base + pc 立即数,自取一切**:所有 imported 助手从共见栈槽读操作数、从 pc 立即数物化错误位置(savedPC),不依赖任何 Go/Wasm 栈上的额外上下文(§3.3 + §4.5)。返回值是一个 i32 或 i64:不会让值栈搬位置的助手(`h_forprep`、`h_close`、`h_return` 等)返回 status;能调用元方法、迭代器或者会回收的助手通常返回这一帧寄存器现在的字节地址,出错时是 -1。`TForLoop` 退出循环时返回 -2,新的基址另写入中转字。`TailCall` 返回的是状态:0 表示 Lua 尾调用已经完成,1 表示出错,2 表示宿主函数调用完成、继续执行后面的 `RETURN`。详见 [02-translation §3.2.1](./02-translation.md)「助手交给 Wasm 的返回值」。
+5. **helper 可重入 wazero**:`h_call` 的 gibbous 分支再 `fn.Call`,形成 gibbous→helper→gibbous 调用链;helper 内可起新 execute(gibbous→helper→crescent)(§3.2)。链上同一个函数出现第二次时不能再用它的同一个 wazero `Function`(上一次调用返回之前不允许再调用):`p3Code.Run` 给每一层嵌套各用一个([implementation-progress §20](./implementation-progress.md))。
 6. **错误冒泡是单向放弃——无需复原 Wasm 帧**:错误发生时这一帧及其上所有帧被丢弃,Wasm 函数只需 return status≠0,栈帧由 wazero 自动销毁,无需恢复到一致状态;清理责任在 pcall 边界一次性统一处理(§4.3 + §4.4 + §4.6)。映射 [00-overview](./00-overview.md) §9 不变式 4(下半)。
 
 ---

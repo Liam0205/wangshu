@@ -108,6 +108,18 @@ type GibbousCode interface {
 	Slot() (uint32, bool)
 }
 
+// HostCalleeForgetter is an optional interface a GibbousCode may implement
+// when its call sites cache a host closure by its value (tag + arena
+// address), as the P4 native CALL IC does for math intrinsics (issue #77).
+// An address identifies a closure only while that closure is alive: once it
+// is collected, a new closure can be allocated in the same block. The
+// runtime therefore calls ForgetHostCallee when it frees such a closure, and
+// the code must stop treating callee as a cached identity from then on
+// (issue #372).
+type HostCalleeForgetter interface {
+	ForgetHostCallee(callee uint64)
+}
+
 // NativeSegAddrer is an optional interface a GibbousCode may implement
 // (issue #50 Spike 5): it exposes the absolute entry address of the
 // PJ10 native mmap segment so a caller segment can `call qword ptr [addr]`

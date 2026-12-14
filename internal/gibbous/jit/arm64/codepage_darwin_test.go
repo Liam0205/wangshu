@@ -31,8 +31,7 @@ import (
 // **this test does not actually call into the mmap segment**: real darwin/arm64 execution
 // needs trampoline_arm64.s wired in + a Hardened Runtime JIT entitlement; this test only
 // verifies the byte-level round-trip path of codepage. Real-execution verification is left
-// to the full V18 -race suite on macos-latest CI after the C5/C6/C7 switches are opened
-// (see tmp/wangshu-p4-todo.md §2.4).
+// to the full V18 -race suite on macos-latest CI after the C5/C6/C7 switches are opened.
 func TestDarwinMmapCode_RoundTrip(t *testing.T) {
 	// arm64 NOP = 0xd503201f (LE: 1f 20 03 d5), RET = 0xd65f03c0 (LE: c0 03 5f d6).
 	// Byte-level write, independent of emitter pkg state.

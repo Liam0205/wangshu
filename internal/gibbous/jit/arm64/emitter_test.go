@@ -455,6 +455,32 @@ func TestPJ8_EmitLsrXdImm6(t *testing.T) {
 	}
 }
 
+// TestEmitStrbWtToXnDisp verifies "strb Wt, [Xn, #pimm12]" at the byte level
+// (store of the low byte, byte-scaled offset).
+func TestEmitStrbWtToXnDisp(t *testing.T) {
+	cases := []struct {
+		name    string
+		rt, rn  uint8
+		byteOff uint16
+		want    uint32
+	}{
+		{"strb w10, [x9]", 10, 9, 0, 0x3900012A},
+		{"strb w0, [x27, #16]", 0, 27, 16, 0x39004360},
+		{"strb w1, [x14, #4095]", 1, 14, 4095, 0x393FFDC1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := EmitStrbWtToXnDisp(nil, tc.rt, tc.rn, tc.byteOff)
+			if len(buf) != EncodedStrbWtToXnDispLen {
+				t.Fatalf("len = %d, want %d", len(buf), EncodedStrbWtToXnDispLen)
+			}
+			if insn := binary.LittleEndian.Uint32(buf[0:4]); insn != tc.want {
+				t.Errorf("%s = 0x%08x, want 0x%08x", tc.name, insn, tc.want)
+			}
+		})
+	}
+}
+
 // TestPJ8_EmitLdrbWtFromXnDisp verifies "ldrb Wt, [Xn, #pimm12]" at the byte level
 // (32-bit zero-extended byte load, byte-scaled offset).
 func TestPJ8_EmitLdrbWtFromXnDisp(t *testing.T) {

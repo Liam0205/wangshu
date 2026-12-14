@@ -324,7 +324,7 @@ type shapeInfo struct {
 	//     enterLuaFrame inline (BuildVoid0ArgSkeleton + ExitHelperRequest +
 	//     PopVoid0ArgSkeleton), replacing the host.CallBaseline round-trip.
 	//   - **guards** (per §9.20.4 + commit-5p Spike 2 expansion):
-	//     - archSupportsFrameInline()=true (amd64)
+	//     - archSupportsFrameInline()=true (amd64, arm64)
 	//     - callArgCount <= 7 (Spike 2 N-arg fixed-args expansion, original Spike 1 limited to 0)
 	//     - isCallVoid (preludeOp=CALL covers the setter/getter/multi-ret shapes)
 	//     - !isTailCall (avoids complicating the frame-stack semantics)
@@ -4023,7 +4023,8 @@ func analyzeShape(proto *bytecode.Proto) shapeInfo {
 		//     slow path, including string coercion + __unm metamethod, may
 		//     raise);
 		//   - LEN: Run calls host.Len (string byte length / table border /
-		//     table __len / type-mismatch error, may raise).
+		//     __len on anything else, or the error when there is none; may
+		//     raise).
 		//
 		// **NOT is handled in its own case** (`function(x) return not x end`
 		// shape): see the `case bytecode.NOT` branch below — it goes through
@@ -5347,15 +5348,18 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 	// compileSpecSelfCall emit rework): when useFrameInline=true:
 	//   1. the SELF NodeHit segment uses the NoRet variant (success
 	//      falls through; the deopt path rets)
-	//   2. BuildVoid0ArgSkeleton (amd64 120B / arm64 164B): enterLuaFrame
-	//      byte-level inline, writing CallInfo[depth] 5 words + ciDepth++
-	//   3. the ExitHelperRequest segment (amd64 24B / arm64 ~28B, 0 placeholder):
+	//   2. BuildVoid0ArgSkeleton (amd64 130B / arm64 172B): enterLuaFrame
+	//      byte-level inline, writing CallInfo[depth] 5 words + ciDepth++.
+	//      The segment has no capacity check: CallInfo[depth] exists because
+	//      crescent's enterLuaFrame keeps one free frame above the running
+	//      one (issue #384)
+	//   3. the ExitHelperRequest segment (amd64 24B / arm64 36B):
 	//      writes jitCtx.exitReasonCode=ExitInlineHelper +
 	//      jitCtx.exitArg0=HelperRunCallee + mov rax,ExitInlineHelper + ret —
-	//      exits the mmap segment back to the trampoline, which checks RAX==3
-	//      and routes to the Go dispatcher to run the callee's Lua body
+	//      exits the mmap segment back through the trampoline to Run, which
+	//      sees the request and has runFrameInlineDispatcher make the call
 	//   4. frameInlineResumeOff = len(buf) records the resume entry byte offset
-	//   5. PopVoid0ArgSkeleton (amd64 10B / arm64 16B): popCallInfo byte-level
+	//   5. PopVoid0ArgSkeleton (amd64 13B / arm64 24B): popCallInfo byte-level
 	//      inline, ciDepth-- + return to the trampoline to complete Run
 	//
 	// **per the commit-5i self-check**: when useFrameInline=false, it still uses
@@ -5372,22 +5376,11 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		ciSegBaseAddrOff := int32(JITContextCISegBaseAddrOffset)
 		exitReasonOff := int32(JITContextExitReasonOffset)
 		exitArg0Off := int32(JITContextExitArg0Offset)
-		// **CI frame 5 words burned at compile time** (per §9.20.5 P3 PW10 same
-		// source + 9.20.4 gating callee.NumParams=0 + !IsVararg + MaxStack≤32):
-		//   word0 = base (callA + caller.base)
-		//   word1 = top (base + callee.MaxStack)
-		//   word2 = protoID (callee.protoID) | nresults<<32 | flags<<48
-		//   word3 = closure GCRef (loaded at runtime by LoadClosureGCRef,
-		//           computed inline within the Build segment)
-		//   word4 = nVarargs (0, the callee is not vararg)
-		//
-		// **Spike 1 simplified shape**: word0/1/2/4 imm are computed at compile
-		// time from quantities known to the caller proto; the real values need
-		// callee.Proto metadata (MaxStack + protoID). Currently
-		// archSupportsFrameInline=false blocks it and info.useFrameInline is not
-		// actually set, so this batch lands 0 placeholders, awaiting the
-		// commit-5 real integration where analyzeSelfCallSpecForm computes and
-		// fills them.
+		// The five words the segment writes at CallInfo[depth]: words 0, 1, 2
+		// and 4 are the immediates below, all 0, and word 3 is the payload of
+		// R(callA), read at run time. The callee is not known at compile time,
+		// and the host does not read this frame: ExecuteCalleeFromInlineFrame
+		// takes it off again and builds its own.
 		var word0, word1, word2, word4 uint64
 		buf = archEmitFrameInlineBuildVoid0ArgSkeleton(buf,
 			ciDepthAddrOff, ciSegBaseAddrOff, info.callA,
@@ -5395,9 +5388,9 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		// ExitHelperRequest segment (exits the segment back to the trampoline)
 		buf = archEmitFrameInlineExitHelperRequest(buf,
 			exitReasonOff, exitArg0Off, HelperRunCallee)
-		// resume entry offset: the dispatcher returns codePage +
-		// frameInlineResumeOff, and the trampoline re-CALLs into the mmap
-		// segment to continue running PopVoid0Arg + ret
+		// resume entry offset: runFrameInlineDispatcher enters the mmap
+		// segment again at codePage + frameInlineResumeOff to run
+		// PopVoid0Arg + ret
 		frameInlineResumeOff = uint32(len(buf))
 		buf = archEmitFrameInlinePopVoid0ArgSkeleton(buf, ciDepthAddrOff)
 		// the segment-tail ret is emitted automatically at the end of
@@ -5457,18 +5450,17 @@ func (c *Compiler) compileSpecSelfCall(proto *bytecode.Proto, info shapeInfo) (b
 		callArg7IsK:     info.callArg7IsK,
 		callArg7K:       info.callArg7K,
 		callArg7RegSrc:  info.callArg7RegSrc,
+		isTailCall:      info.isTailCall,
 		isSelfCall:      info.isSelfCall,
 		selfCallA:       info.selfCallA,
 		selfMethodRK:    info.selfMethodRK,
 		selfRecvSrcReg:  info.selfRecvSrcReg,
 		selfRecvIsUpval: info.selfRecvIsUpval,
 		useSpecSelfCall: true,
-		// PJ5 Option B Spike 1 frame-setup inlining (per §9.20): passes through
-		// info.useFrameInline. Currently analyzeSelfCallSpecForm does not set this
-		// field (archSupportsFrameInline=false blocks it), so useFrameInline=false.
-		// At Step C-2 real integration, analyzeSelfCallSpecForm adds extra gating
-		// (callee Proto metadata known + NumParams=0 + !IsVararg + !NeedsArg +
-		// MaxStack≤32) and sets info.useFrameInline=true.
+		// PJ5 Option B frame-setup inlining (per §9.20): passes through
+		// info.useFrameInline, which analyzeSelfCallSpecForm sets for a method
+		// call that is not a tail call and passes at most 7 arguments, whatever
+		// number of results it asks for, on an architecture that supports it.
 		useFrameInline:       info.useFrameInline,
 		frameInlineResumeOff: frameInlineResumeOff,
 	}, nil

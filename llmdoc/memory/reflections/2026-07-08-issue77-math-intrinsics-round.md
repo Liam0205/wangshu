@@ -17,7 +17,8 @@ description: >
   callCount 排除(intrinsic CALL 是内联指令不是往返);修好后直接写法也升层 + intrinsic 命中,与别名写法、
   与解释器逐字节一致。教训 1:把新快路径的 guard 挂在既有快路径的 guard-miss 慢路径上,换来热路径零开销 ——
   math intrinsic 被调方是 host closure,protoID 字段是 hostFnID 而非 Lua protoID,必然过不了普通快路径的
-  protoID guard,直接落到 guard-miss 慢路径。教训 2:数值 intrinsic 的 byte-equal 依据在值表示层的 NaN
+  protoID guard,直接落到 guard-miss 慢路径。(2026-11-29 更正:「必然过不了」不成立,两种编号各自从 0 开始、会相等,#380;
+  现在由快路径上闭包头的宿主标志位挡住,见正文同一处的更正。)教训 2:数值 intrinsic 的 byte-equal 依据在值表示层的 NaN
   规范化(value.NumberValue 把 NaN 规范成 canonNaN),不在指令语义;承 arith inline 先例(fuzz bug f7f0bb1a)。
   教训 3(更正):机制只在 proto 升 native 后生效,测试脚本必须真升层(PromotionCount>0 兜底);原稿归因
   「直接写法过不了 F2-b unknown-call」是错的 —— F2-b 其实接受 math.sqrt(x),真正的 block 是 CALL 密度门
@@ -67,6 +68,10 @@ metadata:
 最初我把 intrinsic guard 写成独立函数,在 `emitCALL` 里所有 `b==2/c==2` 的 CALL(包括 fib 的热自递归调用)前面都先跑一遍。这会给每个非 intrinsic 调用加约 7 条指令 + 一个 imm64 load 的开销,回归 fib。
 
 写完后立刻意识到这点并重构。关键事实:一个 math intrinsic 的被调方是 host closure,它的 `protoID` 字段是 `hostFnID` 而非 Lua `protoID`,**必然过不了普通快路径的 protoID guard**,直接落到 guard-miss 慢路径。所以把 intrinsic 检查挂在那条慢路径上——热的 Lua 调用过 protoID guard 走 seg2seg,完全不碰 intrinsic guard,零开销;只有本来就要 exit-reason 往返的 host 调用才付 intrinsic guard 成本。fib / spectral / fannkuch 无回归实测证实。
+
+> **2026-11-29 更正（#380）**：上面「必然过不了普通快路径的 protoID guard」这个前提不成立。宿主函数编号和 Lua 原型编号各自从 0 开始分配，会相等；相等时宿主闭包通过了比较，
+> 被当成 Lua 函数进入（内部错误或者进程崩溃）。现在快路径在比较编号之前先看闭包头的宿主标志位，宿主闭包在那里落到 guard-miss 慢路径，「把 intrinsic 检查挂在慢路径上」的做法不变。
+> 经过和实测见 [P4 implementation-progress §31](../../../docs/design/p4-method-jit/implementation-progress.md) 和 [[2026-11-29-issue372-380-381-384-p4-call-site-identity-and-ci-segment]]。
 
 **通用洞察**:给某个 tier / 快路径加一个新的特化分支时,先问「新分支要处理的输入,在既有 guard 序列里天然落到哪个 miss 分支?」把新检查放到那个已经要走慢路径的点,而不是放在所有输入都要过的入口——这样特化对不适用它的热路径零成本。这不是「加个 fast-path 检查」的直觉写法(那会把成本平摊到所有输入),而是「把特化放在既有的分流点上」。
 

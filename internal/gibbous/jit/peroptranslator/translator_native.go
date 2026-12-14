@@ -51,9 +51,10 @@ type nativeCode struct {
 	retPC int32
 
 	// callICs / callSitePCs are the per-CALL-site inline cache (issue
-	// #50 Spike 1). The Go-side dispatcher for HelperCall populates
-	// them after a successful host.CallBaseline; the mmap segment
-	// consults them (Spike 2+) to gate an in-segment frame build.
+	// #50). The Go-side dispatcher for HelperCall populates them after
+	// a successful host.CallBaseline (see the HelperCall case of
+	// dispatchHelper). The mmap segment consults them to gate the
+	// in-segment frame build and the intrinsic fast path.
 	//
 	// Nil when the Proto has zero CALL sites (kernel without calls).
 	// A copy of buf.proto.CallICs / .CallSitePCs is stashed here so the
@@ -62,6 +63,11 @@ type nativeCode struct {
 	// as read-only after translate keeps concurrent Run safe).
 	callICs     []CallIC
 	callSitePCs []int32
+
+	// hostCalleeForgets counts the ForgetHostCallee calls this code has
+	// received: the host closures of math intrinsics the collector has
+	// freed while the code was installed.
+	hostCalleeForgets uint64
 }
 
 func (c *nativeCode) Proto() *bytecode.Proto { return c.proto }
@@ -591,7 +597,9 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 //	MOD/POW (plain HelperArithSlow exit-reason; no inline emit),
 //	NOT, UNM (inline sign-flip with IsNumber guard),
 //	LEN (HelperLen exit-reason),
-//	EQ (raw 64-bit cmp + canonNaN/±0 IEEE arms #103, any-K #56),
+//	EQ (raw 64-bit cmp + canonNaN/±0 IEEE arms #103, any-K #56;
+//	  two tables or two userdata that both have a metatable leave
+//	  through the HelperCompareSlow exit-reason),
 //	LT/LE (inline UCOMISd + IsNumber guards + jp unordered pre-branch #103),
 //	TEST, TESTSET (inline Nil/False bit-compare),
 //	JMP, FORPREP, FORLOOP,

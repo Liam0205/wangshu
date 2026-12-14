@@ -21,6 +21,13 @@ type p3Env struct {
 	holder *memadapter.MemoryHolder
 }
 
+// wasmTier says whether compiled code in this build is P3's Wasm. Wasm code
+// keeps a frame's register base in a local and writes the top word itself, so
+// the Go boundary has things to do for it that the other builds skip: take
+// th.top from the top word (syncCurFromSeg), and leave a frame's register
+// base in the transfer word when a generic for ends (TForLoop).
+const wasmTier = true
+
 // newStateArena builds the main State arena —— under the wangshu_p3 build it
 // adopts the wazero linear memory as its backing
 // (docs/design/p3-wasm-tier/03-memory-model.md §1).

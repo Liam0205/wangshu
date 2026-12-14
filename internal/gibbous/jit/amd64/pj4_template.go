@@ -1157,9 +1157,8 @@ func EmitSpecArgLoadReg(buf []byte, dstReg uint8, srcReg uint8) []byte {
 // compile-time constant; this function does not depend on the jit package
 // directly (to avoid a circular dependency).
 //
-// **§9.20 Spike 1 gating**: this template is only emitted in the callee.NumParams=0
-// + !IsVararg + !NeedsArg shape; the callee frame build tears down the other 4
-// word writes + popCallInfo the same way (EmitFrameInlineCIDepthDec is coming).
+// It is the last step of the frame-inline build sequence;
+// EmitFrameInlineCIDepthDec is its reverse.
 //
 // **arena grow risk**: ciDepthAddr is computed fresh and injected at each Run
 // entry by jitContext.SetCIDepthAddr (wired in at code.go::Run lines 268-271);
@@ -1340,18 +1339,9 @@ type FrameInlineCISlotWords struct {
 // break callers; v2 uses runtime cl loading, word3 is computed fresh by
 // unpacking callA's NaN-box for the GCRef payload).
 //
-// **Gating** (the Spike 1 stage caller must guarantee):
-//   - callee.NumParams=0 + !IsVararg + !NeedsArg + MaxStack≤32
-//   - words.Word0/1/2/4 are burned in by the caller at compile time (base /
-//     funcIdx / top / pc / protoID / nresults=0 / nVarargs=0; the word3 cl field
-//     is ignored)
-//   - at the template exit rax is the CallInfo[depth] frame address (for the
-//     subsequent helper call / popCallInfo)
-//
-// **Still-remaining Spike 1 follow-up work** (not implemented in this batch):
-//   - jump to the helper to enter callee execution (executeFrom or callee P4 segment)
-//   - popCallInfo reverse (LoadCISlotAddr + CIDepthDec) + multi-return handling
-//   - Compile/Run side wiring + e2e prove-the-path
+// words.Word0/1/2/4 are written as immediates. This variant addresses the frame
+// by its offset inside the arena; the compiler emits
+// EmitFrameInlineBuildVoid0ArgSkeletonAbsolute, which adds the arena base.
 func EmitFrameInlineBuildVoid0ArgSkeleton(buf []byte,
 	ciDepthAddrOffset, ciSegBaseAddrOffset int32,
 	callARecv uint8, // the SELF-segment callee is placed in the R(callARecv) slot
@@ -1394,6 +1384,10 @@ const EncodedFrameInlineBuildVoid0ArgSkeletonLen = 120
 //  6. CIDepthInc (10B)
 //
 // **Total**: 40 + 42 + 20 + 4 + 14 + 10 = 130 bytes (original 120 + 10 because the absolute load adds 10).
+//
+// The sequence does not compare depth with the segment's capacity. The slot
+// CI[depth] exists because crescent's enterLuaFrame keeps one free frame above
+// the running one (issue #384).
 func EmitFrameInlineBuildVoid0ArgSkeletonAbsolute(buf []byte,
 	ciDepthAddrOffset, ciSegBaseAddrOffset, arenaBaseOffset int32,
 	callARecv uint8,
@@ -1478,17 +1472,14 @@ const EncodedFrameInlineWriteCIWordFromRcxLen = 4
 // be byte-level inline, because th.cur is a Go-side cold field that the mmap
 // segment does not read).
 //
-// Byte sequence (11 bytes): CIDepthDec 10 bytes (`mov rax, [r15+ciDepthOff]; dec
-// qword ptr [rax]`) + ret 1 byte (c3).
+// Byte sequence (13 bytes): CIDepthDec 10 bytes (`mov rax, [r15+ciDepthOff]; dec
+// qword ptr [rax]`) + xor eax, eax 2 bytes (31 c0) + ret 1 byte (c3).
 //
-// **rax segment return value**: CIDepthDec does not set rax explicitly; it
-// inherits the value of the last mov (the ciDepthAddr field value, i.e. the host
-// addr of the ciDepth mirror word, a nonzero large integer). But the trampoline
-// checks raxResume==ExitInlineHelper(3) — rax will not collide with 3 (because
-// ciDepthAddr is a large address), so the trampoline takes the regular
-// stack-unwind exit and its behavior is unchanged. runFrameInlineDispatcher
-// fails when raxResume!=0, so since commit-5l the PopVoid0Arg segment tail emits
-// `xor eax, eax` to explicitly clear rax = 0 (ExitNormal).
+// **rax segment return value**: CIDepthDec leaves in rax what its mov loaded
+// (the address of the ciDepth mirror word, a nonzero value). The trampoline
+// hands rax back to Go as it is, and runFrameInlineDispatcher takes anything
+// but 0 from the resume entry for a failure, so the tail clears it with
+// `xor eax, eax`: rax = 0 (ExitNormal).
 func EmitFrameInlinePopVoid0ArgSkeleton(buf []byte, ciDepthAddrOffset int32) []byte {
 	buf = EmitFrameInlineCIDepthDec(buf, ciDepthAddrOffset)
 	// segment tail emit xor eax, eax (2 bytes: 31 c0) = rax = 0 = ExitNormal,
@@ -1510,33 +1501,19 @@ const EncodedFrameInlinePopVoid0ArgSkeletonLen = EncodedFrameInlineCIDepthIncDec
 // trampoline rework + (6) compileSpecSelfCall emit rework).
 //
 // **Protocol position**: after BuildVoid0Arg, before PopVoid0Arg, exit the mmap
-// segment and return to the trampoline. The trampoline asm checks
-// RAX = ExitInlineHelper and routes to the Go dispatcher, which via
-// jitCtx.exitArg0 = HelperRunCallee routes to the callee to run the frame
-// logic; on completion it returns resumeAddr = codePageAddr + resumeOff, and the
-// trampoline re-CALLs back into PopVoid0Arg.
+// segment and return to the trampoline, which hands RAX back to Go. Run sees
+// RAX = ExitInlineHelper and calls runFrameInlineDispatcher, which has the host
+// make the call (jitCtx.exitArg0 = HelperRunCallee) and then enters the segment
+// again at the code page's start + p4Code.frameInlineResumeOff, on PopVoid0Arg.
 //
-// **Byte sequence** (amd64, total 27 bytes):
-//
-//	; write jitCtx.exitReasonCode = ExitInlineHelper (3)
-//	mov rax, imm32        ; 5 bytes (B8 imm32): rax = ExitInlineHelper
-//	mov [r15+exitReason], eax ; 4 bytes (41 89 47 disp8): write the 32-bit field
-//	; write jitCtx.exitArg0 = HelperRunCallee (1)
-//	mov rax, imm64        ; 10 bytes (48 B8 imm64): rax = helperCode
-//	mov [r15+exitArg0], rax ; 4 bytes (49 89 47 disp8): write the 64-bit field
-//	; finally mov rax, ExitInlineHelper to set the return value (trampoline checks RAX)
-//	mov rax, imm32        ; 5 bytes (B8 imm32): rax = ExitInlineHelper
-//	ret                    ; 1 byte (c3)
-//	; total: 5 + 4 + 10 + 4 + 5 + 1 = 29 (but the duplicate mov rax can be optimized to 27, see below)
-//
-// **Optimization** (this implementation): exitReasonCode and the final rax
-// return value are the same imm32 = ExitInlineHelper, so reorder to:
+// **Byte sequence** (amd64, 24 bytes). exitReasonCode and the return value
+// are the same imm32 = ExitInlineHelper, so one load of it serves both:
 //
 //	mov rax, helperCode  ; 10 bytes (48 B8 imm64)
 //	mov [r15+exitArg0], rax ; 4 bytes
 //	mov eax, ExitInlineHelper ; 5 bytes (B8 imm32)
 //	mov [r15+exitReason], eax ; 4 bytes
-//	; rax is now ExitInlineHelper (3), used as the return value
+//	; rax is now ExitInlineHelper (3), used as the return value (Run checks it)
 //	ret                  ; 1 byte
 //	; total: 10 + 4 + 5 + 4 + 1 = 24 bytes
 //
@@ -1545,10 +1522,9 @@ const EncodedFrameInlinePopVoid0ArgSkeletonLen = EncodedFrameInlineCIDepthIncDec
 //   - exitArg0Off: offset of the jitContext.exitArg0 field (uint64, 8 bytes)
 //   - helperCode: the helper request code (HelperRunCallee=1 etc.)
 //
-// **In the current Spike 1 stage archSupportsFrameInline=false blocks the real
-// emission**, so the mmap segment does not actually emit this template; the
-// trampoline asm checks RAX != 3 and always jumps to skipDispatch. This template
-// is the engineering base anchor, enabled when commit-5 opens the switch.
+// compileSpecSelfCall emits this template between the frame build and the frame
+// pop when useFrameInline is set. The segment returns with RAX = ExitInlineHelper
+// and Run hands the request to runFrameInlineDispatcher.
 func EmitFrameInlineExitHelperRequest(buf []byte, exitReasonOff, exitArg0Off int32, helperCode uint64) []byte {
 	// 1. mov rax, helperCode (10 bytes: 48 B8 imm64)
 	buf = append(buf, 0x48, 0xB8,

@@ -42,6 +42,9 @@ type nativeCode struct {
 	// #50 Spike 1; mirror of amd64 nativeCode).
 	callICs     []CallIC
 	callSitePCs []int32
+
+	// hostCalleeForgets: see the amd64 nativeCode.
+	hostCalleeForgets uint64
 }
 
 func (c *nativeCode) Proto() *bytecode.Proto { return c.proto }
@@ -767,7 +770,7 @@ func emitTerminatorArm64(buf *codeBuf, c *cfg, bb *basicBlock, bbID int, ins byt
 		if len(bb.succs) != 2 {
 			return fmt.Errorf("EQ with %d succs at pc %d", len(bb.succs), pc)
 		}
-		if !inlineRawEqArm64(buf, a, bRK, cRK, bb.succs[0], bb.succs[1]) {
+		if !inlineRawEqArm64(buf, pc, a, bRK, cRK, bb.succs[0], bb.succs[1]) {
 			return fmt.Errorf("emitTerminatorArm64: inline EQ failed pc=%d", pc)
 		}
 	case bytecode.TEST:
@@ -1070,32 +1073,13 @@ func inlineNumericCompareArm64(cb *codeBuf, op bytecode.OpCode, pc int32, a uint
 	// B <succSkip>
 	emitJMPArm64Fixup(cb, succSkip)
 
-	// Slow block: guard misses land here. The dispatcher runs
-	// host.Compare and stores packed&1 into exitArg0; the resume block
-	// (bound immediately — the branch decision must happen in-segment,
-	// not at the next op like linear exit-reason ops) reads it back and
-	// branches: result == A -> succExec, else succSkip.
+	// Slow block: guard misses land here.
 	if len(guardFixups) > 0 {
 		slowOff := cb.pos()
 		for _, po := range guardFixups {
 			patchBCondArm64(cb, po, slowOff)
 		}
-		// Seg2seg callee deopt: a compare guard miss while running as a
-		// segment-to-segment callee unwinds the call chain instead of
-		// exiting to host.Compare mid-segment (issue #50 Spike 5).
-		emitSegCallDeoptGuardArm64(cb)
-		emitExitReasonArm64(cb, jit.HelperCompareSlow, pc, int32(a), int32(b), int32(c))
-		// Bind the resume entry right here (the only pending fixup is
-		// ours: any prior op's was bound by this terminator's prelude).
-		emitResumePreludeIfPendingArm64(cb)
-		// ldr X0, [X27 + exitArg0Off]; cmp X0, #A
-		cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 0, regX27,
-			uint16(jit.JITContextExitArg0Offset)))
-		cb.emit(jitarm64.EmitCmpXnImm12(nil, 0, uint16(a)))
-		eqOff := cb.pos()
-		cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondEQ, 0))
-		cb.addFixupKind(eqOff, cb.pos(), succExec, fixupKindArm64Cond)
-		emitJMPArm64Fixup(cb, succSkip)
+		emitCompareExitTailArm64(cb, op, pc, a, b, c, succExec, succSkip)
 	}
 	return true
 }
@@ -1402,13 +1386,15 @@ func emitFORLOOPArm64Inline(cb *codeBuf, pc int32, a uint8, succBack, succOut in
 // inlineRawEqArm64 emits inline 64-bit bit-equality for EQ. Semantics
 // same as amd64 inlineRawEq: if types differ, false; same-type
 // primitives are bit-equal; GCRef types compare by pointer identity
-// (strings are interned so ptr-equal ↔ string-equal). __eq metamethod
-// is skipped — safe because table/userdata (the only __eq carriers)
-// never appear as K operands. K operands bake the boxed constant as a
+// (strings are interned so ptr-equal ↔ string-equal). Two registers
+// whose bits differ may still have an __eq to run when both are tables
+// or both userdata; that form ends in emitEqMetamethodCheckArm64. A K
+// operand is never a table or a userdata, so the forms with one need no
+// such check. K operands bake the boxed constant as a
 // mov imm64 (string K slots were interned at LoadProgram time, before
 // promotion, so the bits are stable). Returns false only when a K
 // index is out of range (AnalyzeNative already rejected those).
-func inlineRawEqArm64(cb *codeBuf, a uint8, b, c int, succExec, succSkip int) bool {
+func inlineRawEqArm64(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip int) bool {
 	// Two IEEE exceptions break the raw-bit rule for numbers (issue
 	// #103; mirror of amd64 inlineRawEq):
 	//   - NaN: the value world canonicalizes every NaN to the single
@@ -1502,8 +1488,108 @@ func inlineRawEqArm64(cb *codeBuf, a uint8, b, c int, succExec, succSkip int) bo
 		cb.emit(jitarm64.EmitCbzX(nil, 4, 0))
 		cb.addFixupKind(po, cb.pos(), condTrue, fixupKindArm64Cond)
 	}
+	if b < 256 && c < 256 {
+		emitEqMetamethodCheckArm64(cb, pc, a, b, c, succExec, succSkip, condFalse)
+		return true
+	}
 	emitJMPArm64Fixup(cb, condFalse)
 	return true
+}
+
+// emitEqMetamethodCheckArm64 finishes the differing-bits path of a
+// register-register EQ (mirror of amd64's emitEqMetamethodCheck). X0
+// and X1 hold R(B) and R(C), known not to be raw-equal. It branches to
+// condFalse unless both are tables, or both userdata, and each has a
+// metatable; in that case it emits the HelperCompareSlow exit tail,
+// whose host.Compare looks __eq up and calls it.
+//
+//	mov  x4, TagTable<<48
+//	cmp  x0, x4
+//	b.lo condFalse            ; number, nil, boolean, light userdata, string
+//	lsr  x4, x0, #48
+//	lsr  x10, x1, #48
+//	cmp  x4, x10
+//	b.ne condFalse            ; the two tags differ
+//	movz w10, #1
+//	and  x10, x4, x10
+//	cbnz w10, condFalse       ; function or thread (odd tags)
+//	mov  x10, payloadMask
+//	and  x0, x0, x10
+//	ldr  x10, [x27 + arenaBaseOff]
+//	add  x0, x0, x10          ; x0 = address of R(B)'s object
+//	ldr  w4, [x0]
+//	movz w10, objectHasMetaHeaderBit
+//	and  x4, x4, x10
+//	cbz  x4, condFalse        ; no metatable, so no __eq
+//	mov  x10, payloadMask
+//	and  x1, x1, x10
+//	ldr  x10, [x27 + arenaBaseOff]
+//	add  x1, x1, x10          ; x1 = address of R(C)'s object
+//	ldr  w4, [x1]
+//	movz w10, objectHasMetaHeaderBit
+//	and  x4, x4, x10
+//	cbz  x4, condFalse        ; no second metatable to hold the same __eq
+//	<exit tail>
+func emitEqMetamethodCheckArm64(cb *codeBuf, pc int32, a uint8, b, c int, succExec, succSkip, condFalse int) {
+	toCondFalse := func(insn []byte) {
+		po := cb.pos()
+		cb.emit(insn)
+		cb.addFixupKind(po, cb.pos(), condFalse, fixupKindArm64Cond)
+	}
+	cb.emit(jitarm64.EmitMovXdImm64(nil, 4, uint64(value.TagTable)<<48))
+	cb.emit(jitarm64.EmitCmpXnXm(nil, 0, 4))
+	toCondFalse(jitarm64.EmitBCond(nil, jitarm64.CondLO, 0))
+	cb.emit(jitarm64.EmitLsrXdImm6(nil, 4, 0, 48))
+	cb.emit(jitarm64.EmitLsrXdImm6(nil, 10, 1, 48))
+	cb.emit(jitarm64.EmitCmpXnXm(nil, 4, 10))
+	toCondFalse(jitarm64.EmitBCond(nil, jitarm64.CondNE, 0))
+	cb.emit(jitarm64.EmitMovzWdImm16(nil, 10, 1))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 10, 4, 10))
+	toCondFalse(jitarm64.EmitCbnzW(nil, 10, 0))
+	cb.emit(jitarm64.EmitMovXdImm64(nil, 10, arm64PayloadMask))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 0, 0, 10))
+	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 10, regX27,
+		uint16(jit.JITContextArenaBaseOffset)))
+	cb.emit(jitarm64.EmitAddXdXnXm(nil, 0, 0, 10))
+	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 4, 0, 0))
+	cb.emit(jitarm64.EmitMovzWdImm16(nil, 10, objectHasMetaHeaderBit))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 4, 4, 10))
+	toCondFalse(jitarm64.EmitCbzX(nil, 4, 0))
+	cb.emit(jitarm64.EmitMovXdImm64(nil, 10, arm64PayloadMask))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 1, 1, 10))
+	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 10, regX27,
+		uint16(jit.JITContextArenaBaseOffset)))
+	cb.emit(jitarm64.EmitAddXdXnXm(nil, 1, 1, 10))
+	cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 4, 1, 0))
+	cb.emit(jitarm64.EmitMovzWdImm16(nil, 10, objectHasMetaHeaderBit))
+	cb.emit(jitarm64.EmitAndXdXnXm(nil, 4, 4, 10))
+	toCondFalse(jitarm64.EmitCbzX(nil, 4, 0))
+	emitCompareExitTailArm64(cb, bytecode.EQ, pc, a, b, c, succExec, succSkip)
+}
+
+// emitCompareExitTailArm64 emits the HelperCompareSlow exit-reason and
+// the branch on its result (mirror of amd64's emitCompareExitTail). The
+// dispatcher runs host.Compare and stores packed&1 into exitArg0; the
+// resume block (bound immediately — the branch decision must happen
+// in-segment, not at the next op like linear exit-reason ops) reads it
+// back and branches: result == A -> succExec, else succSkip.
+func emitCompareExitTailArm64(cb *codeBuf, op bytecode.OpCode, pc int32, a uint8, b, c int, succExec, succSkip int) {
+	// Seg2seg callee deopt: a compare guard miss while running as a
+	// segment-to-segment callee unwinds the call chain instead of
+	// exiting to host.Compare mid-segment (issue #50 Spike 5).
+	emitSegCallDeoptGuardArm64(cb)
+	emitExitReasonArm64(cb, jit.HelperCompareSlow, pc, int32(a), int32(b), int32(c))
+	// Bind the resume entry right here (the only pending fixup is
+	// ours: any prior op's was bound by this terminator's prelude).
+	emitResumePreludeIfPendingArm64(cb)
+	// ldr X0, [X27 + exitArg0Off]; cmp X0, #A
+	cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 0, regX27,
+		uint16(jit.JITContextExitArg0Offset)))
+	cb.emit(jitarm64.EmitCmpXnImm12(nil, 0, uint16(a)))
+	eqOff := cb.pos()
+	cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondEQ, 0))
+	cb.addFixupKind(eqOff, cb.pos(), succExec, fixupKindArm64Cond)
+	emitJMPArm64Fixup(cb, succSkip)
 }
 
 // emitTESTArm64Inline emits `if Truthy(R(A)) != C then pc++` inline.
