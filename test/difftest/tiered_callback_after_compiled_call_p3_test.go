@@ -10,10 +10,6 @@ import (
 	wangshu "github.com/Liam0205/wangshu"
 )
 
-// eqMetamethodRunsCompiled reports whether code compiled on this build calls the __eq
-// metamethod when == compares two tables.
-const eqMetamethodRunsCompiled = true
-
 // callbackKernelEntries is how many times the run that warms up and then forces promotion
 // enters compiled code when the kernel of TestTiered_CallbackAfterCompiledCall is compiled:
 // once for the callee in the kernel's first call, which the interpreter still runs (the first

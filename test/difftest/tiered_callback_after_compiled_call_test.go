@@ -23,50 +23,49 @@ import (
 // parameter o is the global ARG387, for the kernels that set it.
 var tieredCallbackAfterCallCases = []struct {
 	name, setup, stmt string
-	eq                bool // the callback is __eq, see eqMetamethodRunsCompiled
 }{
 	{"index_function",
 		`local obj = setmetatable({}, {__index = function(t, k) return 7 end})`,
-		`local z = obj.foo`, false},
+		`local z = obj.foo`},
 	{"newindex_function",
 		`local seen
 local obj = setmetatable({}, {__newindex = function(t, k, v) seen = v + 1 end})`,
 		`obj.n = 5
-  local z = seen`, false},
+  local z = seen`},
 	{"add",
 		`local obj = setmetatable({}, {__add = function(x, y) return 7 end})`,
-		`local z = obj + 1`, false},
+		`local z = obj + 1`},
 	// The operand is a parameter, so the helper of the addition is the first one the kernel
 	// reaches after the call: no GETUPVAL in between has been through the Go boundary.
 	{"add_as_the_first_helper_after_the_call",
 		`ARG387 = setmetatable({}, {__add = function(x, y) return 7 end})`,
-		`local z = o + 1`, false},
+		`local z = o + 1`},
 	{"unary_minus",
 		`local obj = setmetatable({}, {__unm = function(x) return 7 end})`,
-		`local z = -obj`, false},
+		`local z = -obj`},
 	{"concat",
 		`ARG387 = setmetatable({}, {__concat = function(x, y) return "c" end})`,
-		`local z = o .. 1`, false},
+		`local z = o .. 1`},
 	{"eq",
 		`local mt = {__eq = function(x, y) return true end}
 local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
-		`local z = obj == other`, true},
+		`local z = obj == other`},
 	{"lt",
 		`local mt = {__lt = function(x, y) return true end}
 local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
-		`local z = obj < other`, false},
+		`local z = obj < other`},
 	{"le",
 		`local mt = {__le = function(x, y) return true end}
 local obj, other = setmetatable({}, mt), setmetatable({}, mt)`,
-		`local z = obj <= other`, false},
+		`local z = obj <= other`},
 	{"generic_for_over_next",
 		`local items = {10, 20, 30}`,
 		`local z = 0
-  for k, v in next, items do z = z + v end`, false},
+  for k, v in next, items do z = z + v end`},
 	{"generic_for_over_a_lua_iterator",
 		`local function iter(s, c) if c < 3 then return c + 1 end end`,
 		`local z = 0
-  for i in iter, nil, 0 do z = z + i end`, false},
+  for i in iter, nil, 0 do z = z + i end`},
 }
 
 // TestTiered_CallbackAfterCompiledCall runs each kernel the four ways
@@ -77,9 +76,6 @@ func TestTiered_CallbackAfterCompiledCall(t *testing.T) {
 	oracle := findOracle()
 	for _, c := range tieredCallbackAfterCallCases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.eq && !eqMetamethodRunsCompiled {
-				t.Skip("compiled code on this build does not call __eq")
-			}
 			warm := fmt.Sprintf(`
 %s
 local function work(x)
