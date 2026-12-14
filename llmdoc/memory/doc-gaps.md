@@ -205,9 +205,6 @@
 - **【未改，待决定】接近调用深度上限时与官方的层数不同** — 望舒的 Lua 调用深度上限是固定的 20000；官方在一个从没有溢出过的 State 上第一次溢出发生在 CallInfo 用到 16384 个的时候（数组翻倍会超过 20000），溢出过一次之后才是 20000 上下。
   所以递归 16380 到 19990 层的脚本在官方上第一次报 `stack overflow`，望舒各种构建都成功。见 [#397](https://github.com/Liam0205/wangshu/issues/397)。
 
-- **【未修】P4 升层之后 `==` / `~=` 比较两张表时不调用 `__eq`** — 原生的 `EQ` 按 64 位逐位比较，两张不同的表直接判为不相等，默认阈值下就出现，amd64 和 arm64 相同。
-  登记在 [#388](https://github.com/Liam0205/wangshu/issues/388)。`TestTiered_CallbackAfterCompiledCall` 的 `__eq` 一段因此在 P4 上跳过（`eqMetamethodRunsCompiled`），修好之后把它改成 true。
-
 - **【未修】P4 不原生翻译「`LOADBOOL` 后面紧跟捕获了变量的闭包」的函数** — P4 划分基本块时对每条 `LOADBOOL` 都把后面两个字记成块的开头，
   `local done = false` 后面接闭包时有一个块从伪指令开始，`AnalyzeNative` 拒绝这样的函数。结果正确；arm64 上这类函数留在解释器里，amd64 上其中一部分经逐指令重放执行（`local done = false` 这种），其余留在解释器里（`local less = a < b` 这种）。
   见 [#383](https://github.com/Liam0205/wangshu/issues/383)。

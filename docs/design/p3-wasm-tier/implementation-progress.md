@@ -942,12 +942,12 @@ end
     回调有 `__index` 函数、`__newindex` 函数、`__add`（操作数是 upvalue 的和是参数的各一个）、`__unm`、`__concat`、`__eq`、`__lt`、`__le`，以及迭代器是 `next` 和是 Lua 函数的泛型 for。
     每个按「只用解释器 / 预热后强制升层 / 一开始就强制升层 / 降低阈值自动升层」四种方式执行，互相比较并与 `lua5.1` 比较。
     P3 上还要求预热后强制升层的那一遍正好进入升层代码 3 次，用来确认内核自己被编译了：内核被编译时它经 `call_indirect` 到达被调函数，不算进入，3 次是第一次调用里的一次（那次调用内核还由解释器执行）加上内核的第二、第三次调用；
-    内核没有被编译时是 5 次（把内核改成带可变参数的函数实测）。P4 上这个次数与内核是否被编译无关，不检查；`__eq` 一段在 P4 上跳过，P4 的原生 `==` 不调用 `__eq`（[#388](https://github.com/Liam0205/wangshu/issues/388)）。
+    内核没有被编译时是 5 次（把内核改成带可变参数的函数实测）。P4 上这个次数与内核是否被编译无关，不检查。P3 和 P4 都执行 `__eq` 用例。
   - `test/difftest` 的 `TestTiered_StackGrowsAfterCompiledCall`（P3、P4 都构建）：上面「现象」里说的值栈扩大的内核，没有回调。那个有 150 个局部变量的函数只在最后一次调用里被调用，这时内核已经升层；P3 上同样要求正好进入升层代码 3 次。
   - `test/difftest` 的 `TestTiered_CallbackAfterCalleeRunThroughRun`（只在 P3 构建）：被调函数经 `code.Run` 同步执行的情况。脚本先定义 8300 个各不相同的小函数并各调用一次，强制升层下它们占满 8192 个槽位的共享表；
     之后定义的内核（调用一个带循环的函数，十二个局部变量，再执行 `obj + 1`，`obj` 带 `__add`）和它的被调函数都分不到槽位，内核的调用回到 Go，由 Go 把被调函数的升层代码执行完。
     内核调用六次，断言结果与解释器、与 `lua5.1` 相同，并断言进入升层代码正好 10 次：内核的第二到第六次调用各一次，被调函数在这五次里各一次。被调函数有槽位时它经 `call_indirect` 到达，次数是 5。
-  - 去掉这次读取（下面变异表的第一行）之后，上面这些测试在 P3 上全部失败。P4 构建不执行这次读取，这些测试在 P4 上通过（`__eq` 一段跳过）。
+  - 去掉这次读取（下面变异表的第一行）之后，上面这些测试在 P3 上全部失败。P4 构建不执行这次读取，这组变异在 P4 上验证时未包含 `__eq`。
   - 试过而没有放进测试的两种写法：`__concat` 的另一个操作数是字符串常量时、回调是 `__call` 元方法（处理函数是 Lua 函数）时，内核在 P3 上不被编译，预热后强制升层的那一遍分别进入升层代码 5 次和 7 次
     （后一种多出来的两次是解释器执行的内核每次调用进入一次升层的处理函数），修改前结果也正确，测不到这条路径。
   - linux/arm64 上用 `qemu-aarch64` 执行过这三个测试（P3、P4 两种构建）。
@@ -1014,7 +1014,7 @@ end
   处理函数都调用同一个递归函数，深度平时是 1，只在最后一次调用里是 300，这时内核已经升层（`unpack` 的那个内核没有处理函数，最后一次调用里把要展开的表换成大的那张）。内核在那条语句之后再写四个局部变量，返回新旧局部变量的和。
   处理函数、递归函数和方法查找那一段找到的方法都是带可变参数的函数，P3 不编译它们，内核是这些代码块里唯一升层的函数，所以 P3 上要求预热后强制升层的那一遍正好进入升层代码 2 次（内核的第二、第三次调用）；内核自己改成带可变参数时十五段都是 0 次。
   把各个回调改成返回进来时的基址（§19.4 变异表里「回调返回进来时的基址」各行），前十二个内核各自失败，三个泛型 for 的内核通过：它们的基址不经这些回调，第一个靠 `TForLoop` 自己的返回值，在修改前就是对的；
-  后两个由 `TForLoop` 的两处改法发现（§19.4）。P4 上只比较结果，没有一个对所有内核都成立的次数：amd64 上量到五个内核（`__index`、`__newindex`、两个全局变量的、宿主迭代器的）三种升层方式都是进入升层代码 0 次，在 P4 上比较的是解释器与解释器；预热后强制升层的那一遍，其余内核都是 2 次；`__eq` 一段在 P4 上跳过，原因同 §18。
+  后两个由 `TForLoop` 的两处改法发现（§19.4）。P4 上只比较结果，没有一个对所有内核都成立的次数：amd64 上量到五个内核（`__index`、`__newindex`、两个全局变量的、宿主迭代器的）三种升层方式都是进入升层代码 0 次，在 P4 上比较的是解释器与解释器；预热后强制升层的那一遍，其余内核都是 2 次。P4 的 `__eq` 用例也参与结果比较。
 - **白盒测试**：`internal/gibbous/wasm`（P3 构建）的 `TestHelperResultBecomesTheBase`，不经过 Go 一侧的助手，用一个假的宿主直接检查 Wasm 这一半：函数的帧在一个地址上开始执行，一条经助手的指令之后宿主说帧在另一个地址上，
   后面写寄存器的指令和 `RETURN` 必须用新的地址，旧地址上不能有写入。十二个助手各一段（加法、取负、取长度、连接、表读写、全局变量读写、方法查找、`NEWTABLE`、`SETLIST`、`CLOSURE`），各配一个出错段：助手报错时函数自己返回 1（不是陷阱），什么都不写。
   三种比较各三段（结果为假、为真、出错），结果为真时多写一个寄存器。`TestCompareErrorReturnsBeforeAnythingElse` 是比较出错之后紧跟一条不碰寄存器的 `RETURN` 的三段（见 §19.4 变异表下面的说明）。
@@ -1274,15 +1274,15 @@ end
   - `internal/gibbous/wasm` 的 `TestRun_EnteredAgainFromAHelper`（P3 构建）：函数是 `GETUPVAL R0 U0; RETURN`，`GETUPVAL` 的助手用另一个帧基址再调用 `Run`，一层套一层，
     层数依次是 1、2、3、65、66、256、2；倒数第二层调用下一层两次，所以有一层是在更深的一层返回之后再次进入的。每一层回来之后都要把自己的助手给的值写进自己的帧，
     最外层返回之后 `active` 是 0、`nested` 不超过 64 个并且换成了一个 64 项的数组。
-  - `test/difftest` 的 `TestTiered_KernelEnteredAgainFromItsOwnHelper`（P3、P4 都构建）十个内核：上面表里的十种语句各一个。处理函数是带可变参数的函数，P3 不编译它们；
+  - `test/difftest` 的 `TestTiered_KernelEnteredAgainFromItsOwnHelper`（P3、P4 都构建）十一个内核：上面表里的十种语句各一个，另加一个用带 `__call` 的表作为 `__eq` 的用例。处理函数是带可变参数的函数，P3 不编译它们；
     内核调用三次、每次 20 轮循环，每轮循环引出一次 3 轮的内层调用。四种执行方式同 §18，结果与解释器、与 `lua5.1` 比较；
     P3 上要求预热后强制升层的那一遍正好进入升层代码 62 次：内核的第二、第三次调用各一次，三次调用各引出的 20 次内层调用各一次（第一次调用还由解释器执行，它引出的内层调用已经进入升层代码）。
-    把 `Run` 改回每层都用同一个 `Function`，`unary_minus`、`lt`、`le`、`eq`、`a_generic_for` 五段失败（上面的表里 `c = c + (-a)` 在 master 上正确，那是处理函数不带可变参数的骨架；这个测试的处理函数带可变参数）。P4 上只比较结果，`eq` 一段跳过（原因同 §18）。
-  - `test/difftest` 的 `TestTiered_CallerEnteredAgainFromItsCalleesHelper`（P3、P4 都构建）：同样十种语句，被再进入的不是正在执行助手的内核，而是调用它的那个升层函数 `W`。
+    把 `Run` 改回每层都用同一个 `Function`，`unary_minus`、`lt`、`le`、`eq`、`a_generic_for` 五段失败（上面的表里 `c = c + (-a)` 在 master 上正确，那是处理函数不带可变参数的骨架；这个测试的处理函数带可变参数）。P4 上只比较结果，包含 `eq` 和 `callable_eq`。
+  - `test/difftest` 的 `TestTiered_CallerEnteredAgainFromItsCalleesHelper`（P3、P4 都构建）：同样十一组用例，被再进入的不是正在执行助手的内核，而是调用它的那个升层函数 `W`。
     `W` 的循环体调用内核两次，内核的处理函数里再调用 `W`；`W` 和内核都写成局部函数（P3 不编译调用全局函数的函数）。`W` 调内核走 `call_indirect`，留在 `W` 的那段栈上，
     内核自己没有经过 `Run`，处理函数再调 `W` 时只有 `W` 的 `active` 说明这段栈正在用。P3 上要求预热后强制升层的那一遍正好进入升层代码 123 次
     （`W` 的三次调用各引出 40 次内层的 `W`，各进入一次；第一次调用还由解释器执行，它的第二次内核调用进入一次；后两次各进入一次）。
-    内核由解释器执行、`W` 照常编译时是 122 次（内核写成 `K(a, b, n, ...)`），`W` 改成带可变参数时是 245 次；内核写成 `K(...)` 时 `W` 也不被编译，是 0 次。把 `Run` 改回每层都用同一个 `Function`，十段全部失败。
+    内核由解释器执行、`W` 照常编译时是 122 次（内核写成 `K(a, b, n, ...)`），`W` 改成带可变参数时是 245 次；内核写成 `K(...)` 时 `W` 也不被编译，是 0 次。把 `Run` 改回每层都用同一个 `Function`，原先测试的十段全部失败。
   - `test/difftest` 的 `TestTiered_RecursionThroughRunWithAFullCallTable`（只在 P3 构建）：共享表占满之后的递归，深度依次是 0 到 6、100、300，第 70 层在第一次递归返回之后再递归一次；
     断言结果与解释器、与 `lua5.1` 相同，进入升层代码正好 577 次（除第一个深度之外，每个深度 n 是 `R` 一次、`rec` n + 1 次，到得了第 70 层的两个深度各多 70 次）。
   - 上面表里的十种语句和另外试的三种，这条分支上默认阈值和强制升层下每次调用的结果都正确；共享表占满之后 `R(0)` 到 `R(6)`、`R(150)`、`R(190)`、`R(250)`、`R(5000)` 强制升层下与 `lua5.1` 相同。批量内核里共享表占满的一组见 §19.4。
@@ -1290,7 +1290,7 @@ end
 
   | 改法 | 失败的测试 |
   |---|---|
-  | 每一层都用编译时取的那个 `Function` | `TestRun_EnteredAgainFromAHelper`、`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `unary_minus`、`lt`、`le`、`eq`、`a_generic_for`、`TestTiered_CallerEnteredAgainFromItsCalleesHelper` 的十段、`TestTiered_RecursionThroughRunWithAFullCallTable` |
+  | 每一层都用编译时取的那个 `Function` | `TestRun_EnteredAgainFromAHelper`、`TestTiered_KernelEnteredAgainFromItsOwnHelper` 的 `unary_minus`、`lt`、`le`、`eq`、`a_generic_for`、`TestTiered_CallerEnteredAgainFromItsCalleesHelper` 的原十段（不含 `callable_eq`）、`TestTiered_RecursionThroughRunWithAFullCallTable` |
   | 第二层起都用 `nested` 里的第一个 | `TestRun_EnteredAgainFromAHelper`、`TestTiered_RecursionThroughRunWithAFullCallTable` |
   | 最外层返回时不放掉 | `TestRun_EnteredAgainFromAHelper` |
   | 放掉时只把切片截短（底下的数组还留着那些 `Function`） | `TestRun_EnteredAgainFromAHelper` |
