@@ -545,6 +545,8 @@ func (c *PerOpCode) runTForLoop(base uint32) int32 {
 			if st := c.host.LoopPreempt(c.jitCtx, int32(base), int32(c.tforLoopBackPC)); st != 0 {
 				return st
 			}
+		} else if st := c.host.SettleSegmentFuel(c.jitCtx, int32(c.tforLoopBackPC)); st != 0 {
+			return st
 		}
 		for _, be := range c.bodyEffects {
 			if st := c.runEffect(base, be, nil); st != 0 {
@@ -609,6 +611,8 @@ func (c *PerOpCode) runForLoop(base uint32) int32 {
 			if st := c.host.LoopPreempt(c.jitCtx, int32(base), int32(c.forLoopBackPC)); st != 0 {
 				return st
 			}
+		} else if st := c.host.SettleSegmentFuel(c.jitCtx, int32(c.forLoopBackPC)); st != 0 {
+			return st
 		}
 		c.host.SetReg(int32(c.forLoopA)+3, uint64(value.NumberValue(idx)))
 		for _, be := range c.bodyEffects {

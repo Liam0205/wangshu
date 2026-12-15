@@ -19,3 +19,5 @@ const issue431Batch = 4096
 // count is the process's, not the State's; no test of this package runs in
 // parallel with another.
 func issue431Consults(_ *wangshu.State) int64 { return peroptranslator.LoopFuelExitCount.Load() }
+
+func issue431SegHits() int64 { return peroptranslator.SegToSegHitCount.Load() }

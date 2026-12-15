@@ -278,6 +278,10 @@ type P4HostState interface {
 	// two before each back edge and refreshes when they differ.
 	FuelConsultGen() uint32
 
+	// SettleSegmentFuel charges completed work before a helper can
+	// change the budget or a returning frame leaves its context behind.
+	SettleSegmentFuel(ctx *JITContext, pc int32) int32
+
 	// CallBaseline handles the baseline synchronous path of CALL A B C
 	// (per docs/design/p4-method-jit/05-system-pipeline.md §4.3,
 	// **bypassing the P3 R3 indirect direct-call sentinel protocol** — the

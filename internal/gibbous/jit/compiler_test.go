@@ -871,3 +871,5 @@ func TestPJ2_CompileToleratesNilFeedback(t *testing.T) {
 		tryDispose(t, gc)
 	}
 }
+
+func (m *mockP4Host) SettleSegmentFuel(*JITContext, int32) int32 { return 0 }

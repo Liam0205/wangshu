@@ -314,38 +314,6 @@ func TestJITContext_ConsultAtNextBackEdge(t *testing.T) {
 	tick(ctx, 1)
 	check(ctx, "unlimited window, one back edge", 0, 0, false)
 
-	// A consult is pending from ConsultAtNextBackEdge on a budgeted window
-	// until the back edge has run; a window that drained down to one back
-	// edge by itself is not one.
-	ctx.SetLoopFuel(SegCallFuelBudgeted)
-	tick(ctx, SegCallFuelBudgeted-1)
-	if ctx.ConsultPending() {
-		t.Errorf("a window with one back edge left reports a pending consult")
-	}
-	consult(ctx, "one back edge left", SegCallFuelBudgeted-1)
-	if !ctx.ConsultPending() {
-		t.Errorf("no consult pending after ConsultAtNextBackEdge on a budgeted window")
-	}
-	tick(ctx, 1)
-	if ctx.ConsultPending() {
-		t.Errorf("a consult is still pending after its back edge ran")
-	}
-	ctx.SetLoopFuel(SegCallFuelUnlimited)
-	consult(ctx, "unlimited window", 0)
-	if ctx.ConsultPending() {
-		t.Errorf("a consult is pending on an unlimited window")
-	}
-
-	// A call reserved for the host must not also count as a segment dispatch.
-	ctx.SetSegCallFuel(SegCallFuelBudgeted)
-	ctx.HoldSegCalls()
-	if got := ctx.SegCallFuel(); got != 1 {
-		t.Errorf("held seg2seg calls: dispatch fuel %d, want 1", got)
-	}
-	if got := ctx.SegCallFuelSpent(); got != 0 {
-		t.Errorf("held seg2seg calls: %d dispatches to bill, want 0", got)
-	}
-
 	// The count of host functions that changed the configuration is seen once per change.
 	if ctx.SyncConsultGen(0) {
 		t.Errorf("SyncConsultGen(0) on a new context reported a change")

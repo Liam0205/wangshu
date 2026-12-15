@@ -460,7 +460,7 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 		bhiStackOff := len(cb.bytes)
 		cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondHI, 0)) // end > stackEnd -> skip_seg
 		// Leave the last dispatch to the host, which bills it on entry.
-		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 15, regX27, uint16(jit.JITContextSegCallFuelOffset)))
+		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 15, regX27, uint16(jit.JITContextLoopFuelOffset)))
 		cb.emit(jitarm64.EmitCmpXnImm12(nil, 15, 1))
 		blsFuelOff := len(cb.bytes)
 		cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondLS, 0))
@@ -469,12 +469,10 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27, uint16(jit.JITContextSegCallDepthOffset)))
 		cbnzNested := len(cb.bytes)
 		cb.emit(jitarm64.EmitCbnzW(nil, 14, 0))
-		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 15, regX27, uint16(jit.JITContextSavedSegFuelOffset)))
-		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 9, regX27, uint16(jit.JITContextLoopFuelOffset)))
-		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 9, regX27, uint16(jit.JITContextSavedLoopFuelOffset)))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 15, regX27, uint16(jit.JITContextSavedLoopFuelOffset)))
 		a64PatchRel19(cb, cbnzNested, len(cb.bytes))
 		cb.emit(jitarm64.EmitSubXdImm12(nil, 15, 15, 1))
-		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 15, regX27, uint16(jit.JITContextSegCallFuelOffset)))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 15, regX27, uint16(jit.JITContextLoopFuelOffset)))
 		// save caller closure into x15; set jitCtx.currentClosureRef = callee closure
 		cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 15, regX27,
 			uint16(jit.JITContextCurrentClosureRefOffset)))
@@ -524,8 +522,6 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 		cbnzPropOff := len(cb.bytes)
 		cb.emit(jitarm64.EmitCbnzW(nil, 14, 0)) // depth > 0 -> propagate
 		// The host replays this entire call, not earlier sibling calls.
-		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27, uint16(jit.JITContextSavedSegFuelOffset)))
-		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 14, regX27, uint16(jit.JITContextSegCallFuelOffset)))
 		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27, uint16(jit.JITContextSavedLoopFuelOffset)))
 		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 14, regX27, uint16(jit.JITContextLoopFuelOffset)))
 		// clear deopt flag; bump SegToSegDeoptCount; b skip_seg (redo via

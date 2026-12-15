@@ -185,7 +185,7 @@ type State struct {
 	// it). It is the amount last written to the word, or less when the word
 	// was lowered to 1 in the middle of a batch so that the next back edge
 	// comes to Safepoint (hostFnChangedFuelConfig): both go down by the same
-	// amount, and Safepoint then writes a whole refill again.
+	// amount. Settling on a host crossing also advances this baseline.
 	loopFuelRefill int64
 
 	// budgetGen counts budget OWNERSHIP changes: bumped ONLY by
@@ -921,6 +921,7 @@ func (st *State) AllowFileLoad() bool { return st.allowFileLoad }
 func (st *State) preempt() *LuaError {
 	if st.stepBudget > 0 {
 		st.stepUsed++
+		st.settleWasmLoopFuel()
 		if st.stepUsed > st.stepBudget {
 			return errf("instruction budget exceeded")
 		}
@@ -984,6 +985,7 @@ func (st *State) chargeBulkWork(bytes int) *LuaError {
 		// asks them to do.
 		st.bulkRemainder += bytes
 		st.stepUsed += int64(st.bulkRemainder >> 6)
+		st.settleWasmLoopFuel()
 		st.bulkRemainder &= 63
 		if st.stepUsed > st.stepBudget {
 			return errf("instruction budget exceeded")

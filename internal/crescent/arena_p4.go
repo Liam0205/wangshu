@@ -94,3 +94,5 @@ func (st *State) wireP4() {
 // hostFnChangedFuelConfig is a no-op in this build: the loop fuel word it
 // adjusts is read by the Wasm tier's compiled code only (arena_p3.go).
 func (st *State) hostFnChangedFuelConfig() {}
+
+func (st *State) settleWasmLoopFuel() {}

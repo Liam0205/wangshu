@@ -95,6 +95,11 @@ func (c *nativeCode) Run(stack []uint64, base uint32) (status int32) {
 		// each RETURN to this exit-reason so every site carries its
 		// own (a, b, pc).
 		arg0 := c.jitCtx.ExitArg0()
+		if arg0&jit.HelperCodeMask != jit.HelperLoopFuel {
+			if st := c.host.SettleSegmentFuel(c.jitCtx, int32((arg0>>42)&0x3FFFFF)); st != 0 {
+				return st
+			}
+		}
 		if arg0&jit.HelperCodeMask == jit.HelperReturn {
 			a := int32((arg0 >> 16) & 0xFF)
 			b := int32((arg0 >> 24) & 0x1FF)
@@ -143,6 +148,9 @@ func (c *nativeCode) Run(stack []uint64, base uint32) (status int32) {
 	}
 	status = int32(rawStatus)
 	if status == 0 {
+		if st := c.host.SettleSegmentFuel(c.jitCtx, c.retPC); st != 0 {
+			return st
+		}
 		if drStatus := c.host.DoReturn(int32(base), c.retPC, c.retA, c.retB); drStatus != 0 {
 			status = drStatus
 		}

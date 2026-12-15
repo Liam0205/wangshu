@@ -1144,10 +1144,8 @@ func emitFORPREP(cb *codeBuf, pc int32, a uint8, targetBB int) {
 // A fully-inline loop body otherwise never reaches a Go-side billing
 // point, so a budgeted State would run the whole loop to completion
 // (277M iterations vs the interpreter's ms-scale budget error — see the
-// issue). loopFuel is a separate counter from segCallFuel because the
-// dispatcher refills segCallFuel on every resume, which would erase the
-// back-edge drain for loops whose bodies round-trip through an
-// exit-reason helper each iteration (see the loopFuel field doc).
+// issue). Calls and back edges debit the same countdown; helper
+// resumes settle completed work without extending the window.
 // Unbudgeted States refill SegCallFuelUnlimited (1<<31), keeping the
 // steady-state cost at one dec+jnz per iteration; budgeted States get a
 // billing point every SegCallFuelBudgeted back-edges.
@@ -2895,7 +2893,7 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 		jaStackOff := len(cb.bytes) + 2
 		cb.emit([]byte{0x0F, 0x87, 0, 0, 0, 0})
 		// Leave the last dispatch to the host, which bills it on entry.
-		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextSegCallFuelOffset))
+		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextLoopFuelOffset))
 		cb.emit([]byte{0x83, 0xF9, 0x01}) // cmp ecx, 1
 		jbeFuelOff := len(cb.bytes) + 2
 		cb.emit([]byte{0x0F, 0x86, 0, 0, 0, 0}) // jbe skip_seg
@@ -2907,12 +2905,10 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 		}
 		jneNested := len(cb.bytes) + 2
 		cb.emit([]byte{0x0F, 0x85, 0, 0, 0, 0})
-		emitStoreFuelECX(cb, jit.JITContextSavedSegFuelOffset)
-		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextLoopFuelOffset))
 		emitStoreFuelECX(cb, jit.JITContextSavedLoopFuelOffset)
 		writeRel32(cb, jneNested, int32(len(cb.bytes)-jneNested-4))
 		{
-			off := uint32(jit.JITContextSegCallFuelOffset)
+			off := uint32(jit.JITContextLoopFuelOffset)
 			cb.emit([]byte{0x41, 0xFF, 0x8F, byte(off), byte(off >> 8), byte(off >> 16), byte(off >> 24)}) // dec dword [r15 + off]
 		}
 		// inc dword [r15 + segCallDepthOff]   (41 FF 87 disp32)
@@ -3024,8 +3020,6 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 		jnePropOff := len(cb.bytes) + 2
 		cb.emit([]byte{0x0F, 0x85, 0, 0, 0, 0})
 		// The host replays this entire call, not earlier sibling calls.
-		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextSavedSegFuelOffset))
-		emitStoreFuelECX(cb, jit.JITContextSegCallFuelOffset)
 		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextSavedLoopFuelOffset))
 		emitStoreFuelECX(cb, jit.JITContextLoopFuelOffset)
 		// top-level (depth == 0): clear deopt flag.

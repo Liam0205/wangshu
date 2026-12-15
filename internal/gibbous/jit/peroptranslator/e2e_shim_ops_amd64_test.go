@@ -287,3 +287,5 @@ func TestPJ10Native_E2E_SETUPVAL(t *testing.T) {
 		t.Fatalf("status = %d, want ExitInlineHelper", status)
 	}
 }
+
+func (h *fakeHost) SettleSegmentFuel(*jit.JITContext, int32) int32 { return 0 }

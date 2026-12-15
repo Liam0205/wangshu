@@ -105,3 +105,19 @@ func (st *State) hostFnChangedFuelConfig() {
 // wireP4 is a no-op under the wangshu_p3 build (P3 and P4 are mutually
 // exclusive build tags; this build does not enable P4).
 func (st *State) wireP4() {}
+
+// A Lua frame entry and the surrounding Wasm loop debit the same budget.
+// Settle the partial batch before a callback can replace that budget.
+func (st *State) settleWasmLoopFuel() {
+	if st.loopFuelGen != st.budgetGen.Load() || st.loopFuelRefill == 0 {
+		return
+	}
+	left := int64(int32(st.arena.WordAt(st.loopBudgetRef)))
+	if left > 0 {
+		st.stepUsed += st.loopFuelRefill - left
+		st.loopFuelRefill = st.boundedLoopFuel(left)
+		if st.loopFuelRefill != left {
+			st.arena.SetWordAt(st.loopBudgetRef, uint64(st.loopFuelRefill))
+		}
+	}
+}

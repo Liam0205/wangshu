@@ -355,6 +355,12 @@ func (st *State) HostFnOf(v value.Value) HostFn {
 // nresults < 0 = the caller wants variable results (keep all on the stack);
 // otherwise pad/truncate to the given count.
 func (st *State) callHost(th *thread, funcIdx, nargs, nresults int) *LuaError {
+	if st.stepBudget > 0 {
+		st.settleWasmLoopFuel()
+		if st.stepUsed > st.stepBudget {
+			return errf("instruction budget exceeded")
+		}
+	}
 	cl := value.GCRefOf(th.slot(funcIdx))
 	hid := object.ClosureProtoID(st.arena, cl)
 	fn := st.hostFns.fns[hid]

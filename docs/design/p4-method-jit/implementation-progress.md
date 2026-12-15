@@ -2601,7 +2601,7 @@ intrinsic emit 本身与调用怎么写无关(运行期看 `R(A)` 的闭包身�
 
 darwin/arm64 M5 Pro 真机接力验证中 FuzzAutoPromote 触发了 `f2165a93dd62892d`:`fib(5510)` + `SetStepBudget(1<<20)` 在 tiered 路径永久卡死(解释器 50ms 报 "instruction budget exceeded")。根因:**step budget 是同步计费模型**(`st.preempt()` 在解释器 call/back edge 点 `stepUsed++`),没有异步生产者会置 `preemptFlag`;seg2seg 段内直调绕过全部计费点,cap 回 128 后深度 ≤128 的子树整棵段内跑(~φ^128 ≈ 5.6e26 次调用零计费)。升层 FORLOOP back edge 不受影响(循环按批次回 Go 正常计费)。
 
-`JITContext.segCallFuel` 限制两次宿主检查之间的段间调用次数。剩最后一个名额时由宿主接手，在进入 Lua 帧时计费。正常段间调用和回退重做如何分别记账，见 §35。
+`JITContext.loopFuel` 限制两次宿主检查之间的段间调用与循环跳回总次数。剩最后一个名额时由宿主接手，在进入 Lua 帧时计费。正常段间调用和回退重做如何分别记账，见 §35。
 
 **架构判据**(反思 `2026-07-08-pr95-spill-stack-fuel-round`):给绕过 host 的快路径设计抢占感知时,先分清上层是异步信号模型(flag 检查够用)还是同步计费模型(需燃料/配额预支)——两者的段内接线完全不同。cap=16 曾碰巧兜底计费频率(强制每 ~φ^16 次调用回 Go),解除 workaround 时须列出它顺带提供的隐式保障。
 
@@ -2672,15 +2672,15 @@ P4 验收测试的多返回值 host 尾调用用例暴露一个 clean master 上
 
 ### 23.1 问题
 
-P4 native FORLOOP 的 back edge 完全在段内,当循环体全部内联(纯算术,或 #77 的 math intrinsic 如 FABS)时,整个循环碰不到任何 Go 侧的计费点(`st.preempt()` 只在解释器的 call / back edge 点执行)。fuzz 种子 `3edb662d8f1525de` 复现了这个问题:277M 次迭代 + `SetStepBudget(1<<20)`,解释器 40ms 就报 "instruction budget exceeded",而 P4 force-all 要 9 秒才跑完全部迭代。这是 issue #89 `segCallFuel`(CALL 派发一侧)的姊妹缺口。
+P4 native FORLOOP 的 back edge 完全在段内,当循环体全部内联(纯算术,或 #77 的 math intrinsic 如 FABS)时,整个循环碰不到任何 Go 侧的计费点(`st.preempt()` 只在解释器的 call / back edge 点执行)。fuzz 种子 `3edb662d8f1525de` 复现了这个问题:277M 次迭代 + `SetStepBudget(1<<20)`,解释器 40ms 就报 "instruction budget exceeded",而 P4 force-all 要 9 秒才跑完全部迭代。调用检查与循环检查现在共用倒计时，见 §35。
 
 ### 23.2 修法
 
-- 新增 `JITContext.loopFuel` 计数器(与 `segCallFuel` 分离,原因见下)。FORLOOP 的 condTrue 内联一段 dec+jnz(amd64 `sub dword [r15+off],1; jnz succBack`);负 sBx 的 JMP terminator 同样计量(覆盖 while / repeat 的 back edge);arm64 镜像 `ldr-sub-str + cbnz`(`emitLoopFuelBackEdgeArm64`)。
+- `JITContext.loopFuel` 记录剩余配额。FORLOOP 的 condTrue 内联一段 dec+jnz(amd64 `sub dword [r15+off],1; jnz succBack`);负 sBx 的 JMP terminator 同样计量(覆盖 while / repeat 的 back edge);arm64 镜像 `ldr-sub-str + cbnz`(`emitLoopFuelBackEdgeArm64`)。
 - 燃料耗尽时经新的 exit-reason `HelperLoopFuel`(= 32)出段,`host.LoopPreempt` 完成计费(`LoopFuelSpent` 记入 `stepUsed`)+ 重灌 + 执行与 `st.preempt()` 等价的检查(budget + cancel context),然后段内从 back edge 的继续点 resume。
-- **为什么 `loopFuel` 必须与 `segCallFuel` 分离**:dispatcher 在每次 Run resume 时无条件重灌 `segCallFuel`(这对 CALL 派发是安全的——host 的 CALL 路径本身就是计费点),但循环体每迭代经 exit-reason helper 往返一次的场景(冷 CALL 等)会让这个重灌把每迭代的 back edge 扣减抹掉;白盒探针实测第一版(直接复用 `segCallFuel`)有 7.7M 次 helper 往返、零次报错。而且 host-closure 的 CALL 永远到不了 `st.preempt()`,就算计了费也没人检查——「计费」与「检查」是两个独立义务,检查必须在 `LoopPreempt` 内完成。恢复时可以结清 `loopFuel` 的已用部分，但不能因此延后检查。配置变化和剩余步数对检查时机的影响见 §35。
+- **结算不能推迟检查**：即使循环体每圈都调用助手，恢复时也只结算已用部分，不重新分配整批配额。
 - PerOpCode 的 Go 回放路径(`runForLoop` / `runTForLoop`)经 `LoopFuelTick` 按迭代扣同一个计数器(host-closure 迭代器如 `next` 一样碰不到 `st.preempt()`)。
-- **段间调用回退**：嵌套段耗尽循环配额后，逐层返回到最外层调用。重做前恢复该次调用前的两项配额，避免计数器从零继续递减。详见 §35。
+- **段间调用回退**：嵌套段耗尽循环配额后，逐层返回到最外层调用。重做前恢复该次调用前的倒计时，避免计数器从零继续递减。详见 §35。
 
 ### 23.3 验证
 
@@ -2691,7 +2691,7 @@ P4 native FORLOOP 的 back edge 完全在段内,当循环体全部内联(纯算�
 
 ### 23.4 教训(详反思 `2026-07-10-issue102-loop-fuel-round`)
 
-- 计费点与检查点是两个独立义务;fuel counter 家族(`segCallFuel` / `loopFuel`)每个重灌点都须回答三问:谁计费、谁检查、drain 归零而无法出段时怎么办。
+- 结算和检查是两个动作。重新分配配额时须明确谁计费、谁检查，以及嵌套段耗尽配额后如何重做调用。
 - 白盒探针在设计期就暴露了「build 绿但机制一次未触发」(prove-the-path 在设计期的应用)。
 
 ---
@@ -3740,6 +3740,6 @@ linux/arm64 的发射代码是另一个函数（`emitSelfTailCallLoopArm64`）�
 
 宿主函数正常返回时，如果预算或 context 有变，`fuelConsultGen` 会递增。原生代码恢复时由 `RefreshJitCtxAddrs` 核对，Go 重放路径在循环跳回前也要核对。下一次跳回要检查新配置；如果此前还要调用 Lua 函数，则由宿主在入口检查。恢复时结算本 `JITContext` 已完成的工作，不把倒计时重置为一整批。启用预算时，倒计时最多为剩余步数加一，因为只有超出预算才报错。Go 重放路径在 `LoopPreempt` 之后不一定经过 dispatcher，因此重新装填配额时也要遵守这个限制。
 
-amd64 和 arm64 都在最外层段间调用扣费前保存 `segCallFuel` 和 `loopFuel`。嵌套调用不能覆盖这份记录。正常返回时保留消耗；需要宿主介入时，嵌套段先返回到深度零，恢复两个计数器，再由宿主重做调用。这样既不重复计费，也不丢失此前已完成的调用。
+amd64 和 arm64 都在最外层段间调用扣费前保存调用与循环共用的 `loopFuel`。嵌套调用不能覆盖这份记录。正常返回时保留消耗；需要宿主介入时，嵌套段先返回到深度零，恢复倒计时，再由宿主重做调用。这样既不重复计费，也不丢失此前已完成的调用。
 
-`TestIssue431_SegmentReplay` 对照解释器检查外层停止圈数和重设预算的时机，在内层循环 20 次、每 200 圈切换 context 的用例中另查段间调用成功和回退的计数。`TestIssue431_IndependentFuelWindows` 直接检查两个上下文交替结算时的步数以及重设预算后的首次超支。外层圈数不能单独证明逐步计费精确。
+`TestIssue431_SegmentReplay` 对照解释器检查外层停止圈数和重设预算的时机，在内层循环 20 次、每 200 圈切换 context 的用例中另查段间调用成功和回退的计数。`TestIssue431_IndependentFuelWindows` 直接检查两个上下文交替结算时的步数以及重设预算后的首次超支。外层圈数不能单独证明逐步计费精确。`TestIssue431_CallAndBackEdgeBeforeReset` 在第 100 圈设置两步预算，要求第 101 圈执行的 Lua 调用和循环跳回合计超支时，第 102 圈的写入和重设都不能发生。

@@ -127,6 +127,11 @@ func (c *nativeCode) Run(stack []uint64, base uint32) (status int32) {
 		// own (a, b, pc). DoReturn here replaces both the loop
 		// reentry and the single-return Go-side teardown below.
 		arg0 := c.jitCtx.ExitArg0()
+		if arg0&jit.HelperCodeMask != jit.HelperLoopFuel {
+			if st := c.host.SettleSegmentFuel(c.jitCtx, int32((arg0>>42)&0x3FFFFF)); st != 0 {
+				return st
+			}
+		}
 		if arg0&jit.HelperCodeMask == jit.HelperReturn {
 			a := int32((arg0 >> 16) & 0xFF)
 			b := int32((arg0 >> 24) & 0x1FF)
@@ -188,6 +193,9 @@ func (c *nativeCode) Run(stack []uint64, base uint32) (status int32) {
 	// single-return path reaches here with status 0 — multi-return
 	// Protos exit through the HelperReturn branch above.
 	if status == 0 {
+		if st := c.host.SettleSegmentFuel(c.jitCtx, c.retPC); st != 0 {
+			return st
+		}
 		if drStatus := c.host.DoReturn(int32(base), c.retPC, c.retA, c.retB); drStatus != 0 {
 			status = drStatus
 		}

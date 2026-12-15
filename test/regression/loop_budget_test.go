@@ -9,7 +9,7 @@
 // interpreter raised "instruction budget exceeded" in 40ms (fuzz seed
 // 3edb662d8f1525de tripped PR #101's CI hang detector on this).
 //
-// The fix mirrors issue #89's segCallFuel pattern on the back edge:
+// Segment dispatch and loop back edges share a countdown:
 // every FORLOOP condTrue / negative-sBx JMP decrements
 // jitCtx.loopFuel; at zero the segment exits via HelperLoopFuel and
 // host.LoopPreempt bills + refills + runs the standard preemption

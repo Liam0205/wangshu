@@ -1297,6 +1297,6 @@ end
 
 ## 21. 宿主函数在循环中更改步数预算或 context（#431，2026-12-16）
 
-`callHost` 在宿主函数前后比较 `fuelConfigGen`。配置发生变化且函数正常返回时，P3 先用 `rearmLoopFuel` 核对预算归属，再把配额字缩到下一次跳回，同时等量调低 `loopFuelRefill`。这样 `Safepoint` 能按实际使用量结算。重新装填的配额最多为剩余预算加一，防止超支后才执行的宿主函数重设预算。重新设置预算后，旧预算的用量不计入新预算；若只切换 context 且预算仍然有效，则保留此前的用量。
+`callHost` 在宿主函数前后比较 `fuelConfigGen`。配置发生变化且函数正常返回时，P3 先用 `rearmLoopFuel` 核对预算归属，再把配额字缩到下一次跳回，同时等量调低 `loopFuelRefill`。这样 `Safepoint` 能按实际使用量结算。进入 Lua 帧、执行批量操作或调用宿主函数时，`settleWasmLoopFuel` 结清此前的循环用量，并按剩余步数缩短倒计时。重新装填的配额最多为剩余预算加一，防止超支后才执行的宿主函数重设预算。重新设置预算后，旧预算的用量不计入新预算；若只切换 context 且预算仍然有效，则保留此前的用量。
 
 `TestIssue431_HostFunctionArmsBudgetOrContextMidLoop` 先预热，再在执行期间改变配置，对照解释器检查报错和停止位置。P4 的段间调用另见 [P4 实现进度 §35](../p4-method-jit/implementation-progress.md)。

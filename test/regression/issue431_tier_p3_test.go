@@ -14,3 +14,5 @@ const issue431Batch = 64
 // issue431Consults counts the times compiled code came back to Go from a loop
 // back edge: under the Wasm tier, the calls of Safepoint.
 func issue431Consults(st *wangshu.State) int64 { return st.SafepointCalls() }
+
+func issue431SegHits() int64 { return 0 }
