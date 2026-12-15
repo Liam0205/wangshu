@@ -57,6 +57,7 @@ corpus 位于 `test/difftest/probes_test.go`(`featureProbes` / `TestDiff_Feature
    只有短路值恰为布尔的 VFALSE/VTRUE 可恒跳,其余必须生成 TESTSET 保留原值
    (对齐 luaK_goiftrue/goiffalse;修复见 `internal/frontend/compile/expdesc.go`
    `goIfTrue`/`goIfFalse`)。又一例「lcode.c 同构必须到 helper 层」级别的语义细节。
+   （2026-11-30 订正：「VFALSE/VTRUE 可恒跳」是 5.1.4 的写法，5.1.5 里它们也走 TESTSET；恒跳在前面还有待定跳转时取值错误，#406 改掉了。）
 3. **probe 笔误两例——probe 必须先过 oracle 再当判据**:probe_assert_message 直接
    差分测试 assert 错误值,但错误串含 chunkname/行号(两端必不同),须 gsub 归一化;
    probe_string_format_misc 写了 `format("%s", nil)`,5.1 本就报错,不是合法探测。

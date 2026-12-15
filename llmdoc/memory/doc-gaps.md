@@ -5,6 +5,40 @@
 
 ## 当前缺口
 
+- **【已完成 2026-11-30，#400】方法名的常量下标放不进 RK 操作数时，方法调用查不到方法** — 一个函数的常量超过 256 个之后，排在后面的方法名要先装进寄存器；
+  前端把它装进了 `SELF` 先要写接收者的那个寄存器，调用报 `attempt to call method '?' (a nil value)`，三种构建都有。现在前端先占住那个寄存器再给方法名取操作数。
+  记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
+- **【已完成 2026-12-02，#415】内层函数用到的全局变量名被登记进外层函数的常量表** — 外层自己的常量因此更早排到第 257 个之后，报错里的字段名、方法名变成 `'?'`，#400 也更容易碰到。
+  现在名字只登记进写它的那个函数（官方 `singlevar` 的做法）。记录在同一份文档的 2026-12-02 一节。
+
+- **【已完成 2026-11-30，#396】P4（arm64）：`x and y` 在 `x` 为假时结果寄存器没有被赋值** — arm64 的 TESTSET 发射不看 `C`，总在「为真」的分支里赋值；`and` 需要在「为假」的分支里赋值。
+  默认阈值下就出现，只影响 arm64。现在与 amd64 一样按 `C` 决定。原有的 `and` / `or` 白盒测试只在 amd64 上构建；新加的差分测试没有架构限制。
+  它与 #406 的修复一起合入：#406 之后字面量 `false` 作 `and` 的左操作数也生成 `C` 为 0 的 TESTSET（字面量的这一条由 P4 控制流图的规则处理，不经过 TESTSET 的发射代码），见 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) #406 一节的「升层」一条。
+
+- **【已完成 2026-11-30，#401、#402、#403】前端有三处把放不进指令字段的值直接写了进去** — 数值 for 的循环体正好 131071 条指令时 `FORLOOP` 的偏移回绕，编译通过、循环体不执行；
+  同一条跳转链上两个节点相隔超过 131071 条指令时（同一个循环里的两个 `break`、`and` / `or` 的操作数、很长的 `if` 后面接 `break`），链内的链接回绕，回绕的链接之后被读出来接着用就在 `wangshu.Compile` 里出 Go panic；
+  一个函数里的函数字面量超过 262144 个时 `CLOSURE` 的下标回绕，创建出来的是别的函数。官方分别报 `control structure too long` 和 `constant table overflow`，现在望舒也报。
+  没有 `else` 的 `if` 语句链接跳转的顺序也改成与官方相同，中间有很长的分支时两边在同一个长度上报错。
+  记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
+- **【已完成 2026-11-30，#406】布尔字面量作 `and` / `or` 的左操作数时取值与官方不同** — `((1 or false) and true) or false` 官方是 `true`，望舒是 `1`；`if a then end` 后面的 `local x = true or 1` 官方是 `true`，望舒拿到 `a` 的值。
+  `goIfTrue` / `goIfFalse` 对布尔字面量只发一条 `JMP`，是 5.1.4 的写法；5.1.5 改成先装进寄存器再测试，现在望舒也是。同样的表达式作条件时走的分支修改前后相同。
+  记录在 [P1 implementation-progress](../../docs/design/p1-interpreter/implementation-progress.md) 的 2026-11-30 一节。
+
+- **【未定，要决定】条件整个就是字面量 `false` 的语句多两条指令，短循环量得到变慢** — #406 的修复之后 `repeat … until false`、`while false do`、`if false then` 与 `luac5.1` 一样先装进寄存器再测试；
+  循环体最短的 `repeat … until false` 在解释器上慢 63%，P4 上慢 7%；循环体多两条加法的同一种循环在 P3 上慢 10%。见 [#413](https://github.com/Liam0205/wangshu/issues/413)。
+
+- **【未定，要决定】很大的表构造式后面紧跟一条补出来的跳转时少一批元素，官方 5.1.5 有同样的缺陷** — 见 [#408](https://github.com/Liam0205/wangshu/issues/408)。
+
+- **【未做，执行结果相同】前端生成的指令与 `luac5.1` 的几处不同** — 见 [#407](https://github.com/Liam0205/wangshu/issues/407)。看得见的后果有两种：个别上限差一两条指令（或者一项常量）；
+  `not` 作用在常量上时不折叠，`((not true) or c) .. 'x'` 这类写法的报错文字里少了变量名（官方是 `attempt to concatenate local 'c'`，望舒不带名字）。
+  多重赋值的最后一个值先进临时寄存器、for 循环体与循环变量同在一层块（`CLOSE` 的操作数不同）也登记在这个 issue 里。
+
+- **【未做，测试】随机脚本生成器不生成方法调用，也不生成常量超过 256 个的函数** — `test/difftest/generator.go` 的 `generateScript` 里没有 `obj:name(...)` 这种写法，
+  生成的函数用到的常量远少于 256 个，所以每晚的差分测试看不到「操作数放不进 RK」之后的字节码（#400 因此五个多月没有被发现）。给生成器加写法会改变每个种子生成的脚本，
+  要与已有种子的重放办法一起考虑；现在这个维度只有 `TestDiff_MethodNameBeyondRKRange`、`TestSetListBatchOverflow` 和 `TestDiff_OperandLimits`（跳转偏移、常量和内层函数的个数在上限处）三个固定的测试在看。
+
 - **【未做，优化】删除键时的 `BumpGen` 现在没有消费者依赖** — #338 之后删除不清键，键→槽位的映射在删除时不变；每个内联消费者都自己
   检查节点的值（[[design-claims-vs-codebase-physics]] §2.1 的消费者表）。保留这一次 bump 只是沿用以前的行为，代价是同一张表上所有
   内联缓存在每次删除之后失效一次。去掉它之前要把消费者表逐行重新核对一遍，并且用变异确认每一行的「slot != Nil」都有测试在看。
@@ -253,7 +287,7 @@
   的问题，不是 #177 的修复失效。见 [#334](https://github.com/Liam0205/wangshu/issues/334)。全量 P4 测试偶尔红一次时先看是不是它。
 
 - **【未做，等维护者决定】`debug.getinfo` 与官方的几处差异** — 接受 `>` 选项（官方在函数参数形式下、以及栈层级形式下 `>` 不在首位时报
-  `invalid option`）；一部分查询形式下缺 `func` / `lastlinedefined` / `activelines`；负的栈层级返回 nil；第一个参数不能是协程。按查询形式
+  `invalid option`）；一部分查询形式下缺 `func` / `lastlinedefined` / `activelines`；主代码块最后那条隐含的 `RETURN` 行号是 0，最后一个 token 独占一行时 `activelines` 少这一行；负的栈层级返回 nil；第一个参数不能是协程。按查询形式
   列出的字段清单在 09 §13.4，那里写的是实际行为。`name` / `namewhat` / `nups` 是有意不返回的，但差分 fuzz 的 prelude 没有处理，
   读这些字段的脚本在 `FuzzOracleDiff` 里两侧不同。另外 `debug.getinfo(1, ">S")` 会让官方实现段错误，在差分 fuzz 里是整个测试进程
   崩溃，nightly 撞到会报成一次崩溃而不是差异。见

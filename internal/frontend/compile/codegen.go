@@ -18,7 +18,21 @@ import (
 //
 // 04 §8.4 lexical scope-chain lookup: this function's locals → already
 // captured upvalues → outer chain (following prev) → global fall-through.
+// A global's name becomes a constant of this function only, as in PUC's
+// singlevar: the enclosing functions the lookup passed through do not use it.
 func (fs *funcState) resolveName(line int32, name string) expDesc {
+	e := fs.resolveLexical(line, name)
+	if e.k == eGlobal {
+		e.info = fs.strK(line, name)
+	}
+	return e
+}
+
+// resolveLexical is PUC's singlevaraux: it finds name among this function's
+// locals and upvalues, then in the enclosing functions, where a match makes
+// name an upvalue of every function on the way. A name found nowhere is a
+// global, returned with no constant index (resolveName adds it).
+func (fs *funcState) resolveLexical(line int32, name string) expDesc {
 	// 1) local of this function
 	if r := fs.findLocal(name); r >= 0 {
 		return newExp(eLocal, r)
@@ -29,7 +43,7 @@ func (fs *funcState) resolveName(line int32, name string) expDesc {
 	}
 	// 3) along the outer chain
 	if fs.prev != nil {
-		outer := fs.prev.resolveName(line, name)
+		outer := fs.prev.resolveLexical(line, name)
 		switch outer.k {
 		case eLocal:
 			// mark the outer block hasUpval so it CLOSEs on exit
@@ -39,13 +53,10 @@ func (fs *funcState) resolveName(line int32, name string) expDesc {
 		case eUpval:
 			idx := fs.addUpval(line, name, false, uint8(outer.info))
 			return newExp(eUpval, idx)
-		case eGlobal:
-			// global fall-through
 		}
 	}
 	// 4) global
-	k := fs.strK(line, name)
-	return newExp(eGlobal, k)
+	return newExp(eGlobal, 0)
 }
 
 // markUpvalCapture marks the block holding local reg (and all inner blocks)
@@ -251,11 +262,15 @@ func (fs *funcState) exprMethodCall(e *ast.MethodCallExpr) expDesc {
 	// name FIRST and only then calls luaK_self, whose exp2anyreg sees lastline at the name. `A.b<nl>:m()`
 	// therefore reports "attempt to index global 'A'" on 2 (#262).
 	fs.exp2NextReg(e.Line, &recv) // R(baseReg) = obj
-	// method name goes through an RK constant
+	// SELF stores the receiver to R(baseReg+1) before it reads RK(C), so that register is taken
+	// before the method name gets its operand: a name whose constant index does not fit an RK
+	// operand is loaded to a register, and it has to be one above the pair (luaK_self reserves
+	// both registers first as well).
+	fs.reserveRegs(e.Line, 1)
 	method := newExp(eK, fs.strK(e.Line, e.Method))
 	rk := fs.exp2RK(e.Line, &method)
 	fs.emitABC(e.Line, bytecode.SELF, baseReg, baseReg, rk)
-	fs.reserveRegs(e.Line, 1) // SELF additionally occupies R(baseReg+1) (self)
+	fs.freeExp(&method)
 	nargs := fs.compileArgList(e.Args, e.Line, e.ArgEndLines)
 	b := nargs + 1 + 1 // self + nargs
 	if nargs < 0 {
@@ -593,6 +608,11 @@ func (fs *funcState) exprUn(e *ast.UnExpr) expDesc {
 
 // exprFunc compiles a function literal (nested Proto + CLOSURE).
 func (fs *funcState) exprFunc(e *ast.FuncExpr) expDesc {
+	if len(fs.proto.Protos) >= bytecode.MaxBx {
+		// CLOSURE names the function by its index in Bx. pushclosure grows f->p with the limit
+		// and the message of the constant table.
+		raise(fs, e.Line, "constant table overflow")
+	}
 	proto := fs.cg.compileFunc(fs, e)
 	idx := uint32(len(fs.cg.protos) - 1) // most recently registered ProtoID
 	fs.proto.Protos = append(fs.proto.Protos, idx)

@@ -192,6 +192,46 @@ func (c *cfg) reachableBlocks() map[int]bool {
 	return seen
 }
 
+// literalTestOutcome reports whether the outcome of the TEST or TESTSET at pc
+// is known when the function is compiled, and whether it is the one that runs
+// the JMP behind the test (taken) or the one that skips it.
+//
+// It is known when the instruction before the test, in the same block, is a
+// LOADBOOL of the register the test reads: the test is no leader, so nothing
+// reaches it but that LOADBOOL. (Its C is 0. One with C set skips the next
+// instruction and makes it a leader.) This is what a boolean literal that is
+// tested compiles to (`if false then`, `while false do`, `false and x`, `true
+// or x`): LOADBOOL, TEST or TESTSET, JMP. Both sides of such a test must not
+// count as reachable: SupportsAllOpcodes turns a function down for an
+// instruction it does not translate in a reachable block, and the side that
+// never runs (a branch switched off with `if false then`) would keep the whole
+// function in the interpreter.
+//
+// A word before the test that is data (the batch number after a SETLIST with
+// C = 0) can decode as such a LOADBOOL. It is in the block of its SETLIST, and
+// SupportsAllOpcodes turns down a function that reaches that block.
+func literalTestOutcome(code []bytecode.Instruction, blockStart, pc int32) (known, taken bool) {
+	if pc <= blockStart {
+		return false, false
+	}
+	test, load := code[pc], code[pc-1]
+	var tested int
+	switch bytecode.Op(test) {
+	case bytecode.TEST:
+		tested = bytecode.A(test)
+	case bytecode.TESTSET:
+		tested = bytecode.B(test)
+	default:
+		return false, false
+	}
+	if bytecode.Op(load) != bytecode.LOADBOOL || bytecode.A(load) != tested {
+		return false, false
+	}
+	// Both run the JMP behind them when the truth of the tested register
+	// equals C, and skip it otherwise.
+	return true, (bytecode.B(load) != 0) == (bytecode.C(test) != 0)
+}
+
 // linkSuccs links a BB's successor edges (per its last instruction's semantics).
 func (c *cfg) linkSuccs(bb *basicBlock) {
 	code := c.proto.Code
@@ -226,6 +266,15 @@ func (c *cfg) linkSuccs(bb *basicBlock) {
 		addSucc(lastPC + 1)                             // fall out
 	case bytecode.EQ, bytecode.LT, bytecode.LE,
 		bytecode.TEST, bytecode.TESTSET, bytecode.TFORLOOP:
+		if known, taken := literalTestOutcome(code, bb.startPC, lastPC); known {
+			// Only the side the test takes is a successor.
+			if taken {
+				addSucc(lastPC + 1)
+			} else {
+				addSucc(lastPC + 2)
+			}
+			break
+		}
 		addSucc(lastPC + 1) // no pc++: fall to next instruction
 		addSucc(lastPC + 2) // pc++: skip the next instruction
 	case bytecode.LOADBOOL:

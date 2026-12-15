@@ -613,8 +613,9 @@ func (fs *funcState) dischargeVars(e *expDesc)  // 把 EGlobal/EUpval/ELocal/EIn
 需放函数+1参)。
 
 **`exp2RK` 的常量折叠**(直接兑现 [02](./02-bytecode-isa.md) §2 的 RK 编码):
-- `ENil/ETrue/EFalse/EKNum/EK` → 调 `addConst` 取得 K 索引 `kidx`;若 `kidx < 256` 则返回
+- `EKNum/EK` → 调 `addConst` 取得 K 索引 `kidx`;若 `kidx < 256` 则返回
   `256+kidx`(RK 常量形式),算术/比较/SETTABLE 等可直接使用常量,省一条 LOADK。
+- `ENil/ETrue/EFalse` 不进常量表，先装进寄存器（官方把它们也放进常量表作 RK 操作数，见 [#407](https://github.com/Liam0205/wangshu/issues/407)）。
 - 若 `kidx ≥ 256`(常量太多)→ 退化为 `exp2AnyReg` 先 `LOADK` 进寄存器再用(见
   [02](./02-bytecode-isa.md) §5「超出部分改用 LOADK」)。
 - 非常量(变量/调用结果)→ `exp2AnyReg`。
@@ -642,6 +643,9 @@ func (fs *funcState) getLabel() int              // 返回当前 pc 并标记为
 
 **`fixJump` 越界检查**:`offset = dest-(pc+1)`,若 `|offset| > MaxArgSBx(131071)` 报
 `control structure too long`(对齐 Lua 5.1 措辞,§9)。
+
+链上每个节点的 sBx 放的是到下一个节点的偏移，所以 `concat` 把两条链接起来时写的链接也经 `fixJump`：
+两个节点相隔超过 131071 条指令时链接放不下，同样报这个错（`luaK_concat` 也是经 `fixjump` 写）。
 
 **带值跳转链的回填(`patchListAux` 的双目标)**:逻辑表达式的跳转链里混有两种 JMP:
 - 来自 `TESTSET` 的——命中时要**把值存进结果寄存器**再跳到 `vtarget`;
@@ -711,7 +715,13 @@ concat(&e2.t, e.t)
 e = e2
 ```
 
-`goIfTrue(e)`/`goIfFalse(e)`(对齐 `luaK_goiftrue`/`goiffalse`):
+`goIfTrue(e)`/`goIfFalse(e)`(对齐 5.1.5 的 `luaK_goiftrue`/`goiffalse`):
+- 结果已经确定「不跳」的常量不发指令：`goIfTrue` 遇到恒真的常量（数字、字符串、`true`），`goIfFalse` 遇到 `nil`、`false`；
+- 其余的常量与变量一样走下面的 `TESTSET`，包括 `goIfTrue` 遇到的 `false`、`nil` 和 `goIfFalse` 遇到的 `true`。不能只发一条 `JMP`：
+  前面的操作数留下的待定跳转落在这个操作数开始的地方，要靠它的 `LOADBOOL` / `LOADNIL` 和测试把寄存器写成这个操作数的值
+  （`((1 or false) and true) or false` 是 `true`，不是 `1`；5.1.4 在这里只发 `JMP`，5.1.5 改掉了）。
+  语句的条件（§6.3、§6.4）也经过 `goIfTrue`，所以条件整个就是字面量 `false` 时（`repeat … until false`、`while false do`、`if false then`）同样是 `LOADBOOL`、`TEST`、`JMP` 三条，
+  与 `luac5.1` 相同；要不要给这三种语句另外生成一条 `JMP` 记在 [#413](https://github.com/Liam0205/wangshu/issues/413)；
 - 若 `e` 已是比较(`EJmp`),直接用其 JMP;
 - 否则发 `TESTSET R=结果reg, B=源, C=期望布尔` + `JMP`,把这条 JMP 链入 `e.t`(或 `e.f`)。
   `TESTSET` 在最终物化时若发现"无处存值/值已就位"会被 `patchTestReg` 退化为 `TEST`(§5.4)。
@@ -833,9 +843,14 @@ patch falseJmp2 to here
   block b3                        ; else(无则空)
 patch endList to here            ; 所有分支汇合
 ```
-"作条件"= `codegenCondExpr(cond)`:对 cond 求 expdesc 后 `goIfFalse`(§5.6),取其 `f` 链作为
+"作条件"= 对 cond 求 expdesc 后 `goIfTrue`(§5.6),取其 `f` 链作为
 "假则跳"的待回填链;`t` 链 `patchToHere`(真则落入分支体)。`endList` 用 `concat` 累积各
 分支末尾的无条件 JMP。最后一个分支(else 或末 elseif 体)后**不发** JMP。
+
+没有 `else` 时，最后一个条件的假跳转也去语句末尾：把它接在 `endList` 的链尾（`concat(&endList, falseList)`）再一起回填，
+与 `ifstat` 的 `luaK_concat(fs, &escapelist, flist)` 相同。先回填它、再回填 `endList` 生成的指令一样，但链上相邻的两个节点变成
+「最后一个条件的假跳转」和「第一个分支末尾的 JMP」，中间隔着所有分支；链接是节点之间的偏移（§5.4），分支很长时这种接法的上限与官方差一条指令，差在哪一边取决于最后一个分支以什么结尾
+（最后一个分支是空的时少容纳一条，以一条 `if` 语句结尾时多容纳一条）。
 
 ### 6.4 while 与 repeat-until
 
@@ -881,9 +896,12 @@ enterBlock(isLoop=true)
   registerLocal(v) → 绑定到 R(base+3) ; nactvar++,v 在 body 内可见
   block body
 leaveBlock()
-loop := emit FORLOOP base, sBx=(prep+1 - (loop+1))  ; 回跳到 FORPREP 之后第一条
+loop := 当前 pc
 fixJump(prep, loop)               ; FORPREP 跳到 FORLOOP
+emit FORLOOP base, sBx=待定
+fixJump(loop, prep+1)             ; FORLOOP 回跳到 FORPREP 之后第一条
 ```
+两个偏移都经 `fixJump` 写入，所以都有越界检查（§9）：`FORLOOP` 回跳的距离比 `FORPREP` 前跳的多一条指令。
 `init/limit/step` 这三个内部槽是**匿名局部**(名字 `(for index)` 等,不可见但占 nactvar,
 防止 body 内临时复用它们)。`FORPREP` 预减一个 step 后跳到 `FORLOOP`,`FORLOOP` 加 step、
 判界、回跳并刷新 `v`(语义见 [02](./02-bytecode-isa.md) §4 行 31/32)。三槽非 number 由
@@ -953,14 +971,21 @@ freereg = fnReg + 1               ; 调用结果默认占 R(fnReg) 起 1 个(单
 ```
 baseReg := fs.freereg
 exp2NextReg(obj)                  ; R(baseReg) = obj(临时)
-emit SELF A=baseReg B=baseReg C=rk("m")
-   ; 语义:R(baseReg+1) := R(baseReg)(self);R(baseReg) := R(baseReg)["m"](方法)
-reserveRegs(1)                    ; SELF 额外占了 R(baseReg+1)
+reserveRegs(1)                    ; SELF 要写 R(baseReg+1),先占住
+c := exp2RK("m")                  ; 常量下标 < 256 时是 RK 常量,否则 LOADK 到 R(baseReg+2)
+emit SELF A=baseReg B=baseReg C=c
+   ; 语义:R(baseReg+1) := R(baseReg)(self);R(baseReg) := R(baseReg)[RK(C)](方法)
+freeExp("m")                      ; 方法名占过寄存器的话还回去
 adjust(args → ...)                ; 实参从 R(baseReg+2) 起(self 已在 +1)
 emit CALL A=baseReg B=(1+1+nargs 或 0) C=...
 ```
 `SELF` 把 `obj` 既作 receiver(自动成为第 1 实参 self)又取出方法,省一条 GETTABLE + 一条
-MOVE。方法名 `"m"` 走 RK 常量(`rk("m")`)。
+MOVE。方法名 `"m"` 的常量下标小于 256 时直接作 RK 操作数,否则先装进寄存器(下一段)。
+
+`SELF` 是唯一一条「先写寄存器、再读 RK 操作数」的指令：它先把接收者写进 `R(A+1)`，再用 `RK(C)` 去查方法。所以 `R(baseReg+1)` 必须在方法名取操作数之前占住：
+一个函数的常量超过 256 个之后，后面的常量下标放不进 RK 操作数，方法名要先 `LOADK` 进寄存器，这个寄存器不能是 `R(baseReg+1)`。
+顺序与 `lcode.c` 的 `luaK_self` 相同（先 `luaK_reserveregs(fs, 2)`，再 `luaK_exp2RK(fs, key)`，最后 `freeexp(fs, key)`）。
+`TestMethodNameBeyondRKRange`（`internal/frontend/compile`）断言 `SELF` 的 `C`、它前面的 `LOADK` 和后面的 `CALL`。
 
 ### 7.3 多返回值 / vararg 的 B/C=0 传播
 
@@ -1055,8 +1080,10 @@ resolveName(fs, name):
        - 返回 EUpval(u)  ⇒ 在 fs 新增 upvalDesc{inStack:false, idx:u}
        - 返回 EGlobal    ⇒ 本函数也作 EGlobal(全局穿透)
      新增后返回 EUpval(新索引)
-  4. 顶层仍未找到 → EGlobal(info = K("name")) ⇒ GETGLOBAL/SETGLOBAL(经 _ENV/globals)
+  4. 顶层仍未找到 → EGlobal ⇒ GETGLOBAL/SETGLOBAL(经 _ENV/globals)
 ```
+名字是全局变量时，`K("name")` 只登记进**写这个名字的那个函数**的常量表（官方 `singlevar`）；查找经过的外层函数不登记，
+它们的常量下标留给自己用到的常量（实现上 `resolveLexical` 做上面的查找，`resolveName` 在结果是 EGlobal 时登记常量）。
 要点:
 - **每函数 upvalue 表去重**:同名 upvalue 在一个函数内只登记一次(步骤 2 命中复用)。
 - **嵌套穿透**:深层函数引用更外层局部时,中间每一层都登记一个 `inStack=false` 的 upvalue
@@ -1076,8 +1103,9 @@ codegen 阶段的错误均为**资源/结构类**(语法错误已在 parse 阶�
 | 局部变量(含匿名内部槽)超 200 | `main function has more than 200 local variables` / `function at line N has more than 200 local variables` | parser 在读到超限的名字时报(§4.4.1);codegen 的 `registerLocal` 只是后备 |
 | upvalue 超 60 | `... has more than 60 upvalues`(同上两种写法) | parser 的 `resolveName`;codegen 的 `addUpval` 只是后备 |
 | 寄存器达到 250 | `function or expression too complex` | `checkStack`(`freereg + n >= MAXSTACK`,与 `luaK_checkstack` 一致,一个函数最多 249 个寄存器) |
-| 常量池超 2^18 | `constant table overflow` | `addConst`(超 `MAXARG_Bx`,[02](./02-bytecode-isa.md) §2 Bx=18-bit) |
-| 跳转偏移越界 | `control structure too long` | `fixJump`(`|sBx|` > 131071,[02](./02-bytecode-isa.md) §2 sBx) |
+| 一个函数的常量超过 262143 个 | `constant table overflow` | `addConst`(与 `luaM_growvector` 的上限 `MAXARG_Bx` 相同,最多 262143 项;[02](./02-bytecode-isa.md) §2 Bx=18-bit) |
+| 一个函数里直接写的函数字面量超过 262143 个 | `constant table overflow` | `exprFunc`（`CLOSURE` 用 Bx 放内层函数的下标；官方 `pushclosure` 用同一个上限和同一句报错） |
+| 跳转偏移越界 | `control structure too long` | `fixJump`(`|sBx|` > 131071,[02](./02-bytecode-isa.md) §2 sBx);写偏移的地方都经过它(回填跳转,数值 for 的 `FORPREP` 和 `FORLOOP`,`concat` 写的链内链接) |
 | `break` 不在循环内 | `no loop to break near '<tok>'` | parser 的 `parseBlock` |
 | `...` 不在 vararg 函数 | `cannot use '...' outside a vararg function near '...'` | parser 的 `parseSimpleExpr` |
 
@@ -1088,9 +1116,9 @@ codegen 阶段的错误均为**资源/结构类**(语法错误已在 parse 阶�
 
 - `function or expression too complex` 和 `control structure too long` 在 lua5.1 里是 `luaX_syntaxerror`,带
   ` near '<当前记号>'`,行号是报错那一刻扫描器所在的行。望舒先建完整个 AST 再生成代码,codegen 运行时已经不知道
-  当时的当前记号,所以这两条不带 `near`,行号取 codegen 手里的行(`control structure too long` 目前报 0)。只有
+  当时的当前记号,所以这两条不带 `near`,行号取 codegen 手里的行(`control structure too long` 在数值 for 上报 `for` 所在的行,其余报 0)。只有
   寄存器用到 249 个以上、或单个跳转超过 131071 条指令的代码才会遇到。
-- 常量超过 262143 个、局部变量调试表超过 32767 条时,lua5.1 由 `luaM_growvector` 按**运行期错误**抛出:消息不带
+- 常量或内层函数超过 262143 个、局部变量调试表超过 32767 条时,lua5.1 由 `luaM_growvector` 按**运行期错误**抛出:消息不带
   位置(`constant table overflow`、`too many local variables`),`xpcall` 的处理函数会运行,未被捕获时还附带
   traceback。望舒把它们当编译错误,带位置,不运行处理函数;局部变量调试表的上限也没有检查。
 

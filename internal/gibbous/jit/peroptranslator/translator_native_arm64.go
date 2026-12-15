@@ -386,11 +386,11 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 			pc = nextRealPC(proto, pc)
 		}
 	}
-	// Count reachable RETURNs: single-return Protos use the fast
+	// Count RETURNs: single-return Protos use the fast
 	// `mov x0, #0; ret` exit + Go-side DoReturn(retA/retB/retPC);
 	// multi-return Protos lower each RETURN to a HelperReturn
 	// exit-reason (TranslateProtoNative sets codeBufProto.MultiReturn).
-	// Zero reachable RETURNs would leave Run without a teardown path.
+	// A Proto without a RETURN or a TAILCALL is not compiled.
 	//
 	// CALL density gate (mirror of amd64): every CALL is an exit-reason
 	// round trip (mmap RET -> Go dispatch -> host.CallBaseline -> mmap
@@ -414,8 +414,14 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 	callCount := 0
 	totalOps := 0
 	tailCallCount := 0
+	// The size of the function and its exits are counted over the blocks
+	// its plain edges reach (reachableBlocksByPlainEdges), which is what
+	// was reachable before a LOADBOOL's edge went past its test: a function
+	// whose bytecode has such a test is sized, and found to have an exit,
+	// as it was then. Its calls are those that can run.
+	sized := c.reachableBlocksByPlainEdges()
 	for id, bb := range c.blocks {
-		if !reach[id] {
+		if !sized[id] {
 			continue
 		}
 		for pc := bb.startPC; pc < bb.endPC; pc = nextRealPC(proto, pc) {
@@ -426,7 +432,7 @@ func AnalyzeNative(proto *bytecode.Proto) bool {
 			case bytecode.TAILCALL:
 				tailCallCount++
 			case bytecode.CALL:
-				if !intrinsicCallPC[pc] {
+				if reach[id] && !intrinsicCallPC[pc] {
 					callCount++
 				}
 			}
@@ -781,6 +787,11 @@ func emitTerminatorArm64(buf *codeBuf, c *cfg, bb *basicBlock, bbID int, ins byt
 		emitLOADBOOLArm64_valueOnly(buf, a, b)
 		if len(bb.succs) != 1 {
 			return fmt.Errorf("LOADBOOL terminator with %d succs at pc %d", len(bb.succs), pc)
+		}
+		// The edge may pass a TESTSET of the loaded register
+		// (loadBoolContinuation); its store is done here.
+		if _, set := loadBoolContinuation(c.proto.Code, pc); set >= 0 {
+			emitLOADBOOLArm64_valueOnly(buf, uint8(set), b)
 		}
 		emitJMPArm64Fixup(buf, bb.succs[0])
 	case bytecode.TAILCALL:
