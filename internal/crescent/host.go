@@ -355,6 +355,14 @@ func (st *State) HostFnOf(v value.Value) HostFn {
 // nresults < 0 = the caller wants variable results (keep all on the stack);
 // otherwise pad/truncate to the given count.
 func (st *State) callHost(th *thread, funcIdx, nargs, nresults int) *LuaError {
+	if st.stepBudget > 0 {
+		// A protected call may have caught an earlier overrun.
+		before := st.stepUsed
+		st.settleWasmLoopFuel()
+		if st.stepUsed != before && st.stepUsed > st.stepBudget {
+			return errf("instruction budget exceeded")
+		}
+	}
 	cl := value.GCRefOf(th.slot(funcIdx))
 	hid := object.ClosureProtoID(st.arena, cl)
 	fn := st.hostFns.fns[hid]
@@ -375,9 +383,20 @@ func (st *State) callHost(th *thread, funcIdx, nargs, nresults int) *LuaError {
 	// returned callees and dead locals left in the caller's registers above the call (#285). The
 	// caller's live registers are all below funcIdx: a CALL's function register is the first free one.
 	th.setTop(funcIdx + 1 + nargs)
+	fuelConfig := st.fuelConfigGen.Load()
 	results, e := fn(st, args)
 	if e != nil {
 		return e
+	}
+	// The host function may have called SetStepBudget or SetContext on this State while a compiled
+	// loop that called it, directly or through other frames, is still on the stack. Compiled code
+	// consults the budget and the context once per batch of loop fuel, and the batch it is counting
+	// down was sized for what was armed before (issue #431). An error needs none of this: it ends
+	// every compiled frame between here and the pcall that catches it, and pcall is a host function
+	// that returns.
+	if st.fuelConfigGen.Load() != fuelConfig {
+		st.fuelConsultGen++
+		st.hostFnChangedFuelConfig()
 	}
 	dst := funcIdx
 	n := len(results)

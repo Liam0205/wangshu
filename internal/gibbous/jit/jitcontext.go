@@ -133,15 +133,9 @@ const (
 	// SP onto the spill stack, and reloads it on the way out.
 	JITContextSavedGoSPOffset = unsafe.Offsetof(JITContext{}.savedGoSP)
 
-	// JITContextSegCallFuelOffset is the byte offset of segCallFuel: the
-	// seg2seg CALL fast body decrements it once per in-segment dispatch
-	// and skips to the host path when it reaches zero, so the step
-	// budget / cancel context can preempt execution that would otherwise
-	// never leave the mmap segment (fuzz crasher f2165a93dd62892d:
-	// fib(5510) under a step budget hung forever once segToSegDepthCap
-	// made depth-128 subtrees fully in-segment — ~phi^128 calls with no
-	// billing point).
-	JITContextSegCallFuelOffset = unsafe.Offsetof(JITContext{}.segCallFuel)
+	// JITContextSavedLoopFuelOffset locates the countdown saved before
+	// the outermost speculative dispatch.
+	JITContextSavedLoopFuelOffset = unsafe.Offsetof(JITContext{}.savedLoopFuel)
 
 	// JITContextLoopFuelOffset is the byte offset of loopFuel: the loop
 	// back-edge budget counter (issue #102). The FORLOOP / negative-sBx
@@ -593,70 +587,14 @@ type JITContext struct {
 	// the inner entry runs (see spike/p4spillstack DECISION.md G3).
 	savedGoSP uintptr
 
-	// segCallFuel bounds how many seg2seg in-segment CALL dispatches may
-	// run between Go-side preemption points. The seg2seg fast body
-	// decrements it before each in-segment dispatch; at zero the caller
-	// falls back to the exit-reason host path, whose
-	// ExecutePlainCallInlineFrame -> enterLuaFrame runs st.preempt()
-	// (step budget + cancel context) and the host refills the fuel on
-	// the next Run entry / dispatcher resume. Loop back-edges use the
-	// separate loopFuel counter below (issue #102) — see its doc for
-	// why the two cannot share.
-	//
-	// Why fuel and not the preemptFlag: the step budget has no async
-	// producer — nothing ever sets preemptFlag when a budget is armed;
-	// billing happens synchronously in st.preempt() at call/back-edge
-	// points. In-segment dispatch bypasses all of those, so a promoted
-	// call-tree can run ~phi^depthCap calls with zero billing (fuzz
-	// crasher f2165a93dd62892d: fib(5510) under SetStepBudget hung
-	// "forever" while the interpreter erred in 50ms). A decrementing
-	// fuel counter needs no async signal and costs one dec+jz pair per
-	// dispatch.
-	//
-	// When no budget/context is armed the host refills with
-	// SegCallFuelUnlimited, so steady-state workloads keep the full
-	// in-segment speed and only budget-armed States pay periodic host
-	// round trips.
-	segCallFuel uint32
-
-	// segCallFuelRefill records the value of the last SetSegCallFuel so
-	// the host can bill (refill - segCallFuel) in-segment dispatches to
-	// the step budget on the next refresh. Go-side only; the segment
-	// never reads it.
-	segCallFuelRefill uint32
-
-	// loopFuel bounds how many in-segment loop back-edges (FORLOOP /
-	// negative-sBx JMP) may run between Go-side preemption points
-	// (issue #102). The back-edge emit decrements it; at zero the
-	// segment exits via HelperLoopFuel and host.LoopPreempt bills the
-	// spent back-edges to the step budget, refills, and runs the
-	// standard preemption check.
-	//
-	// Deliberately SEPARATE from segCallFuel: the dispatcher refills
-	// segCallFuel on every Run entry / resume (the host CALL path is
-	// itself a billing point, so erasing the drain there is fine), but
-	// a loop whose body round-trips through an exit-reason helper each
-	// iteration (e.g. a not-yet-warmed CALL) would then never
-	// accumulate enough back-edge decrements to trip the guard — and
-	// host-closure CALLs never reach st.preempt(), so nothing would
-	// ever CHECK the billed budget (probe: 7.7M helper round trips,
-	// stepUsed billed past the budget, zero raises). loopFuel is
-	// refilled ONLY by LoopPreempt and by RefreshJitCtxAddrs on an
-	// armed-state TRANSITION (budget armed <-> disarmed), so the drain
-	// survives dispatcher resumes.
-	//
-	// Initialized to SegCallFuelBudgeted (with an Unlimited refill
-	// marker so the pre-arming drain never bills): an unbudgeted State
-	// pays one HelperLoopFuel round trip after the first 4096
-	// back-edges, gets an Unlimited refill, and stays in-segment for
-	// 2^31 back-edges thereafter.
+	// loopFuel bounds combined segment calls and back edges. The last
+	// unit takes a call through the host or exits via HelperLoopFuel.
+	// Helper resumes must not extend the window, even in a loop that
+	// returns to Go on every iteration without entering a Lua frame.
 	loopFuel uint32
 
-	// loopFuelRefill mirrors segCallFuelRefill for the loop back-edge
-	// counter: records the last SetLoopFuel value so LoopFuelSpent can
-	// bill (refill - loopFuel), returning 0 for Unlimited-mode drains
-	// (same rationale as SegCallFuelSpent — those back-edges ran while
-	// no budget was armed).
+	// loopFuelRefill is the baseline for unbilled work. An unlimited
+	// marker prevents unmetered work from charging a later budget.
 	loopFuelRefill uint32
 
 	// loopSpill0 / loopSpill1 / loopSpill2 are the register-spill slots
@@ -683,7 +621,7 @@ type JITContext struct {
 
 	// budgetGen caches the host State's budget/ctx configuration
 	// generation (crescent.State.budgetGen). RefreshJitCtxAddrs compares
-	// via SyncBudgetGen and, on mismatch, resets both fuel windows
+	// via SyncBudgetGen and, on mismatch, resets the shared window
 	// WITHOUT billing the partial drain — back-edges/dispatches that ran
 	// under a previous configuration must never bill a later-armed
 	// budget. An aggregate armed-boolean cannot detect "ctx already
@@ -711,6 +649,16 @@ type JITContext struct {
 	frameTailDepthAddr uintptr
 	frameTailcallAddr  uintptr
 	tailScratch        [2]byte
+
+	// consultGen caches the host State's count of host functions that
+	// changed the step budget or the context (crescent.State's
+	// fuelConsultGen); see SyncConsultGen.
+	consultGen uint32
+
+	// A deopt replays the entire outermost seg2seg call on the host.
+	// Nested calls share this checkpoint; restoring it preserves work
+	// completed before the call without charging any replayed work.
+	savedLoopFuel uint32
 }
 
 // FrameTailDepthMax is the largest count the byte at frameTailDepthAddr
@@ -736,7 +684,7 @@ func NewJITContext() *JITContext {
 	// even if RefreshJitCtxAddrs hasn't seen the transition yet, and
 	// (b) LoopFuelSpent reports 0 for the pre-arming drain (never bill
 	// unbudgeted back-edges to a later-armed budget — PR #95 review
-	// note, same rule as segCallFuel).
+	// note).
 	c.loopFuel = SegCallFuelBudgeted
 	c.loopFuelRefill = SegCallFuelUnlimited
 	c.frameTailDepthAddr = uintptr(unsafe.Pointer(&c.tailScratch[0]))
@@ -939,10 +887,7 @@ func (c *JITContext) SetUpvalInlineFields(closureRef, threadStackBase0 uintptr, 
 // SetUpvalInlineFields on every Run entry / dispatcher re-entry.
 func (c *JITContext) SetValueStackEnd(end uintptr) { c.valueStackEnd = end }
 
-// SegCallFuelUnlimited is the fuel refill for States with no step budget
-// and no cancel context: large enough that the dec+jz guard practically
-// never fires (a segment call takes >=ns, so 2^31 dispatches is minutes
-// of pure in-segment work — and any host exit refills anyway).
+// SegCallFuelUnlimited keeps unmetered calls and loops in the segment.
 const SegCallFuelUnlimited = 1 << 31
 
 // SegCallFuelBudgeted is the fuel refill while a step budget or cancel
@@ -952,34 +897,23 @@ const SegCallFuelUnlimited = 1 << 31
 // amortizing the exit-reason round trip to noise.
 const SegCallFuelBudgeted = 4096
 
-// SetSegCallFuel refills the seg2seg dispatch fuel (see the segCallFuel
-// field doc). Called by the host on every Run entry / dispatcher resume.
-func (c *JITContext) SetSegCallFuel(n uint32) {
-	c.segCallFuel = n
-	c.segCallFuelRefill = n
-}
+// BudgetMatches reports whether this window belongs to the current budget.
+func (c *JITContext) BudgetMatches(gen uint32) bool { return c.budgetGen == gen }
 
-// SegCallFuel returns the remaining fuel (test hook).
-func (c *JITContext) SegCallFuel() uint32 { return c.segCallFuel }
-
-// SegCallFuelSpent returns how many in-segment dispatches ran since the
-// last SetSegCallFuel, for step-budget billing on the host side. Returns
-// 0 when the last refill was SegCallFuelUnlimited: those dispatches ran
-// while no budget was armed, and charging them to a budget armed later
-// (between Runs on the same State) would spuriously exhaust it on entry.
-func (c *JITContext) SegCallFuelSpent() uint32 {
-	if c.segCallFuelRefill != SegCallFuelBudgeted {
-		return 0
+// BeginNativeFrame runs only after a new Lua frame has passed its host
+// entry check. A helper resume must preserve any pending loop check.
+func (c *JITContext) BeginNativeFrame() {
+	if c.loopFuel != 1 {
+		return
 	}
-	return c.segCallFuelRefill - c.segCallFuel
+	if c.LoopFuelArmedBudgeted() {
+		c.SetLoopFuel(SegCallFuelBudgeted)
+	} else {
+		c.SetLoopFuel(SegCallFuelUnlimited)
+	}
 }
 
-// SetLoopFuel refills the loop back-edge fuel (issue #102; see the
-// loopFuel field doc). Called by host.LoopPreempt on every
-// HelperLoopFuel exit, and by RefreshJitCtxAddrs only on an armed-state
-// transition — NOT on every refresh, or a loop body that round-trips
-// through the dispatcher each iteration would keep resetting the
-// counter and never reach a billing point.
+// SetLoopFuel sets the countdown and its settlement baseline together.
 func (c *JITContext) SetLoopFuel(n uint32) {
 	c.loopFuel = n
 	c.loopFuelRefill = n
@@ -991,18 +925,26 @@ func (c *JITContext) LoopFuel() uint32 { return c.loopFuel }
 // LoopFuelArmedBudgeted reports whether the last loop-fuel refill was
 // the budgeted quantum (host-side transition detection).
 func (c *JITContext) LoopFuelArmedBudgeted() bool {
-	return c.loopFuelRefill == SegCallFuelBudgeted
+	return c.loopFuelRefill <= SegCallFuelBudgeted
 }
 
-// LoopFuelSpent returns how many in-segment loop back-edges ran since
-// the last SetLoopFuel, for step-budget billing. Returns 0 when the
-// last refill was Unlimited (mirror of SegCallFuelSpent: unbudgeted
-// back-edges must not bill a later-armed budget).
+// LoopFuelSpent returns the combined cost of calls and back edges since
+// the last refill or settlement. Unmetered work cannot charge a later budget.
 func (c *JITContext) LoopFuelSpent() uint32 {
-	if c.loopFuelRefill != SegCallFuelBudgeted {
+	if c.loopFuelRefill > SegCallFuelBudgeted {
 		return 0
 	}
 	return c.loopFuelRefill - c.loopFuel
+}
+
+// TakeLoopFuelSpent settles a partial window without resetting the
+// countdown. Keep the unlimited marker even when little fuel remains.
+func (c *JITContext) TakeLoopFuelSpent() uint32 {
+	spent := c.LoopFuelSpent()
+	if c.LoopFuelArmedBudgeted() {
+		c.loopFuelRefill = c.loopFuel
+	}
+	return spent
 }
 
 // SetFrameTailAddrs sets the addresses of the running frame's tail-call
@@ -1013,11 +955,45 @@ func (c *JITContext) SetFrameTailAddrs(depth, tailcall uintptr) {
 	c.frameTailcallAddr = tailcall
 }
 
+// SyncConsultGen compares the cached count of host functions that
+// changed the step budget or the context with the host's current one
+// and reports whether it CHANGED (also updating the cache). The contexts
+// of all the compiled frames on the stack see such a change, each when
+// its segment is next resumed.
+func (c *JITContext) SyncConsultGen(gen uint32) bool {
+	if c.consultGen == gen {
+		return false
+	}
+	c.consultGen = gen
+	return true
+}
+
+// ConsultGen returns the count SyncConsultGen stored last.
+func (c *JITContext) ConsultGen() uint32 { return c.consultGen }
+
+// ConsultAtNextBackEdge ends the loop-fuel window here and starts one of
+// a single back edge, so that the next loop back edge leaves the segment
+// for host.LoopPreempt, which consults the step budget and the context
+// (issue #431). It returns what a budgeted window had drained, for the
+// caller to bill now; an Unlimited window keeps its marker and returns 0.
+//
+// The drain is handed back and not left in loopFuelRefill for LoopPreempt
+// to bill: a window that is cut short is over, whichever way the next
+// back edge leaves the segment.
+func (c *JITContext) ConsultAtNextBackEdge() uint32 {
+	spent := c.LoopFuelSpent()
+	if c.loopFuelRefill <= SegCallFuelBudgeted {
+		c.loopFuelRefill = 1
+	}
+	c.loopFuel = 1
+	return spent
+}
+
 // SyncBudgetGen compares the cached budget/ctx configuration generation
 // against the host's current one and reports whether it CHANGED (also
 // updating the cache). A change means any partial fuel drain accrued
 // under the previous configuration and must be discarded unbilled; the
-// caller resets both fuel windows for the new armed state.
+// caller resets the shared window for the new armed state.
 func (c *JITContext) SyncBudgetGen(gen uint32) bool {
 	if c.budgetGen == gen {
 		return false
@@ -1031,10 +1007,7 @@ func (c *JITContext) SyncBudgetGen(gen uint32) bool {
 // segment's dec+jnz for replay paths (PerOpCode.runForLoop) that
 // iterate loops in Go instead of native code: the caller invokes
 // host.LoopPreempt when this returns true, exactly like the segment's
-// HelperLoopFuel exit. Saturates at 0 instead of wrapping (a stranded
-// counter — see the deopt repair in RefreshJitCtxAddrs — then reports
-// exhausted every tick until LoopPreempt refills, rather than running
-// 2^32 unbilled iterations).
+// HelperLoopFuel exit. Saturates at 0 until LoopPreempt refills.
 func (c *JITContext) LoopFuelTick() bool {
 	if c.loopFuel > 0 {
 		c.loopFuel--

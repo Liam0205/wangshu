@@ -235,3 +235,96 @@ func TestJITContext_CodePageAddrOffsetStable(t *testing.T) {
 			JITContextCodePageAddrOffset, JITContextResumeOffOffset+4)
 	}
 }
+
+// TestJITContext_ConsultAtNextBackEdge covers the loop fuel after a host
+// function changed the step budget or the context (issue #431): what a
+// budgeted window had drained is handed back to be billed, one more back edge
+// and the fuel is out, and that back edge is the only one left to bill; an
+// unlimited window hands back and bills nothing.
+func TestJITContext_ConsultAtNextBackEdge(t *testing.T) {
+	check := func(ctx *JITContext, step string, fuel, spent uint32, budgeted bool) {
+		t.Helper()
+		if got := ctx.LoopFuel(); got != fuel {
+			t.Errorf("%s: fuel %d, want %d", step, got, fuel)
+		}
+		if got := ctx.LoopFuelSpent(); got != spent {
+			t.Errorf("%s: spent %d, want %d", step, got, spent)
+		}
+		if got := ctx.LoopFuelArmedBudgeted(); got != budgeted {
+			t.Errorf("%s: budgeted window %v, want %v", step, got, budgeted)
+		}
+	}
+	consult := func(ctx *JITContext, step string, want uint32) {
+		t.Helper()
+		if got := ctx.ConsultAtNextBackEdge(); got != want {
+			t.Errorf("%s: ConsultAtNextBackEdge handed back %d back edges to bill, want %d", step, got, want)
+		}
+	}
+	tick := func(ctx *JITContext, n int) bool {
+		out := false
+		for i := 0; i < n; i++ {
+			out = ctx.LoopFuelTick()
+		}
+		return out
+	}
+
+	ctx := NewJITContext()
+
+	// A budgeted window that drained 10: the 10 are handed back, and the next
+	// back edge is the one the new window bills.
+	ctx.SetLoopFuel(SegCallFuelBudgeted)
+	tick(ctx, 10)
+	check(ctx, "ten back edges", SegCallFuelBudgeted-10, 10, true)
+	consult(ctx, "ten back edges", 10)
+	check(ctx, "consult asked for", 1, 0, true)
+	if !tick(ctx, 1) {
+		t.Errorf("the back edge after ConsultAtNextBackEdge did not run the fuel out")
+	}
+	check(ctx, "the back edge after", 0, 1, true)
+
+	// A fresh window hands back nothing.
+	ctx.SetLoopFuel(SegCallFuelBudgeted)
+	consult(ctx, "fresh window", 0)
+	check(ctx, "fresh window", 1, 0, true)
+	tick(ctx, 1)
+	check(ctx, "fresh window, one back edge", 0, 1, true)
+
+	// Asked twice: the second time there is nothing more to hand back. Asked
+	// after the one back edge ran: that back edge is handed back.
+	ctx.SetLoopFuel(SegCallFuelBudgeted)
+	tick(ctx, 3)
+	consult(ctx, "asked once", 3)
+	consult(ctx, "asked twice", 0)
+	check(ctx, "asked twice", 1, 0, true)
+	tick(ctx, 1)
+	consult(ctx, "asked at zero", 1)
+	check(ctx, "asked at zero", 1, 0, true)
+
+	// A budgeted window that ran out without a refill hands all of it back.
+	ctx.SetLoopFuel(SegCallFuelBudgeted)
+	tick(ctx, SegCallFuelBudgeted)
+	consult(ctx, "a whole window", SegCallFuelBudgeted)
+	check(ctx, "a whole window", 1, 0, true)
+
+	// An unlimited window bills nothing, before or after.
+	ctx.SetLoopFuel(SegCallFuelUnlimited)
+	tick(ctx, 9)
+	consult(ctx, "unlimited window", 0)
+	check(ctx, "unlimited window", 1, 0, false)
+	tick(ctx, 1)
+	check(ctx, "unlimited window, one back edge", 0, 0, false)
+
+	// The count of host functions that changed the configuration is seen once per change.
+	if ctx.SyncConsultGen(0) {
+		t.Errorf("SyncConsultGen(0) on a new context reported a change")
+	}
+	if !ctx.SyncConsultGen(3) {
+		t.Errorf("SyncConsultGen(3) reported no change")
+	}
+	if ctx.SyncConsultGen(3) {
+		t.Errorf("SyncConsultGen(3) reported a change the second time")
+	}
+	if got := ctx.ConsultGen(); got != 3 {
+		t.Errorf("ConsultGen() = %d after SyncConsultGen(3)", got)
+	}
+}

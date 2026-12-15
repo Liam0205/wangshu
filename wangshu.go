@@ -373,6 +373,11 @@ func (st *State) SetHostTriggeredCollect(on bool) { st.core.SetHostTriggeredColl
 // applies uniformly across all tiers (they share doConcat). Budget values
 // are therefore approximate across tiers and workloads, not exact
 // instruction counts.
+//
+// A host function may call it on its own State while a script runs: the
+// new budget counts the work from that call on. The loop that called the
+// host function consults it at its next back edge in every tier; a loop
+// compiled by P3/P4 then goes back to billing once per batch of fuel.
 func (st *State) SetStepBudget(n int64) { st.core.SetStepBudget(n) }
 
 // MarkGlobalsBaseline snapshots the current _G as a baseline (issue #6, the
@@ -452,6 +457,11 @@ func (st *State) ResetGlobalsToBaseline() {
 // VM and goroutine B calling `cancel()` — internally wrapped with
 // atomic.Pointer, cross-goroutine safe. The VM State itself remains
 // single-goroutine.
+//
+// From a host function: a host function may call SetContext or
+// RemoveContext on its own State while a script runs (a callback that finds
+// the request timed out, say); the loop that called it checks the new
+// context at its next back edge in every tier.
 //
 // Return-to-pool: before reusing a State (if doing State pooling) call
 // RemoveContext to clear it, otherwise the next Borrow reuses a stale ctx.
