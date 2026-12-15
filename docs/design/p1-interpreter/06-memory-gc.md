@@ -281,28 +281,9 @@ P1 是 stop-the-world(§6),**理论上单白就够**(一轮 mark-sweep 内,白=�
 未来增量 / 分代 GC 中,mark 与 mutator **交错**运行。设想单白:一轮 GC 进行中,mutator 新分配的对象若标白,
 会被本轮 sweep 误回收(它根本没机会被标记)。**双白机制**解决之:
 
-- 维护一个全局 `currentWhite ∈ {white0, white1}`,每轮 GC 结束时**翻转**(white0↔white1)。
-- **本轮的「死白」= 上一轮的 currentWhite**(即翻转前的白,称 *otherWhite*);**新生对象标当前白(currentWhite)**。
-- sweep 只回收 *otherWhite* 颜色的对象;当前白对象(本轮新生的、或上轮存活翻色的)被跳过、留到下轮。
-- 这样 mutator 在 mark 进行中新分配的对象(标 currentWhite)**不会被本轮 sweep 误杀**——它颜色不等于死白。
+P1 在标记和清扫时暂停脚本执行。`currentWhite` 是清扫时给存活对象涂的颜色，`deadWhite()` 是另一种白色。`LinkSweep` 给新对象涂 `deadWhite()`，这样下一次标记会扫描可达的新对象，清扫会释放不可达的新对象。
 
-P1 STW 下无交错,但仍实现翻转逻辑:每轮 GC 后 `currentWhite ^= 1`。这让 P1 的 sweep 代码与未来增量 sweep **同构**,
-切换到增量时只需补写屏障(§9)与 mark 增量化,sweep 逻辑不动。代码层面:
-
-```go
-// internal/gc
-type Collector struct {
-    arena        *Arena
-    currentWhite uint8   // 0 或 1;新分配对象的白色
-    grayStack    []value.GCRef  // mark 工作集(P1 用显式栈,见 §5)
-    // 根、shadow stack、finalize 队列、pacing 见后续节
-}
-
-func (c *Collector) allocWhite() uint8  { return c.currentWhite }            // initHeader 用
-func (c *Collector) deadWhite() uint8   { return c.currentWhite ^ 1 }        // sweep 回收此色
-func (c *Collector) flipWhite()         { c.currentWhite ^= 1 }              // 每轮 GC 末
-func isDead(c *Collector, h uint64) bool { return colorOf(h) == c.deadWhite() } // 仅未标记的旧白
-```
+`Collect` 在 `sweep` 返回后、执行任何终结器之前翻转 `currentWhite`。翻转后的 `deadWhite()` 等于刚才给存活对象涂的颜色。终结器中新建的对象和回收结束后新建的对象因此使用相同的颜色。若以后允许标记与分配交错，还须另行设计分配和写屏障规则。
 
 > **fixed 位**([01](./01-value-object-model.md) §4 bit10):标 `fixed` 的对象**永不回收**,sweep 把它留在链上,颜色照常换成当前白色。
 > 用于被 Proto 常量永久引用的字符串(可选优化:与其每轮当根扫,不如 intern 时标 fixed,sweep 不释放它)。
@@ -412,7 +393,7 @@ markValue(v Value or GCRef):
   ref := GCRefOf(v)
   h := headerOf(ref)
   if isFixed(h): return                // fixed 对象不参与(若启用)
-  if colorOf(h) != deadWhite(): return // 已灰/黑/或当前白(已处理或新生),跳过
+  if colorOf(h) != deadWhite(): return // Only trace candidates for this cycle.
   setColor(h, GRAY); setHeader(ref, h)
   grayStack.push(ref)
 
@@ -422,7 +403,7 @@ scanObject(ref):
 ```
 
 **标记起点的「死白」判定**:`markValue` 只对 `colorOf == deadWhite()`(§4.3,= 上轮 currentWhite,即本轮回收色)的对象置灰。
-当前白(currentWhite,本轮新生对象的色)被视为「已知存活」直接跳过——STW 下 mark 前无新生对象,此分支不触发,但保持与增量同构。
+非待回收色的对象不会再次入队。因此，新建对象和上轮存活对象在本轮标记开始前都应是待回收色。
 mark 结束:存活对象全黑,死对象全保持 deadWhite,gray stack 空。
 
 > **gray stack 溢出**:对象图极深(如长链表)时 gray stack 可能很大。P1 用 Go slice 自动扩容,可接受;
@@ -570,10 +551,9 @@ sweep():
           setHeader(ref, h)
           prev = ref
       ref = next
-  flipWhite()                               // §4.3:currentWhite ^= 1,下轮死白 = 本轮存活的当前白
 ```
 
-**存活对象翻白**:本轮存活对象(黑)在 sweep 时翻成 `currentWhite`(翻转**前**的当前白);随后 `flipWhite` 翻转,
+**存活对象翻白**:本轮存活对象(黑)在 sweep 时翻成 `currentWhite`(翻转**前**的当前白);随后 `Collect` 翻转 `currentWhite`,
 使下一轮的 `deadWhite` = 本轮的存活色——即「上轮存活、本轮再没被标记到」的对象成为下轮回收候选。这样双白翻转就构成一个完整的循环(§4.3)。
 
 `freeObject` 按 otype 分派:
@@ -593,14 +573,15 @@ func (c *Collector) collect() {              // STW full GC,一趟跑完
     c.separateFinalizers()                   // §10:把待终结 userdata 从死白中分出,标记其可达图(复活)
     c.clearWeakTables()                      // §8.4:遍历 weakList,移除弱侧已死的 entry;弱侧的字符串标活,不移除(承 07 §13 弱表语义)
     c.clearDeadKeys()                        // §8.4:遍历 deadKeyList,替换已删除节点里对象已死的键
-    c.sweep()                                // §8.1:回收死白,存活翻当前白,flipWhite
+    c.sweep()                                // §8.1
+    c.currentWhite ^= 1                      // Before finalizers allocate.
     c.runFinalizers()                        // §10:在安全点逐个调 __gc(创建逆序)
     c.updatePacing()                         // §8.3:据本轮存活量设下次触发阈值
     c.stopped = false                        // collectgarbage("stop") 到此为止,见下面 MaybeCollect 之后的说明
 }
 ```
 
-> **阶段顺序定稿(承 [07](./07-metatables-metamethods.md) §13.4)**:`mark → separateFinalizers(复活)→ clearWeakTables → clearDeadKeys → sweep → runFinalizers`。cleartable 在 separateFinalizers **之后**——finalizer 复活的对象已被重新标活,不会被弱表误清;在 sweep **之前**——entry 移除必须发生在弱侧对象内存被回收前(清的是「本轮判死」的引用)。
+> **阶段顺序定稿(承 [07](./07-metatables-metamethods.md) §13.4)**:`mark → separateFinalizers(复活)→ clearWeakTables → clearDeadKeys → sweep → 翻转白色 → runFinalizers`。cleartable 在 separateFinalizers **之后**——finalizer 复活的对象已被重新标活,不会被弱表误清;在 sweep **之前**——entry 移除必须发生在弱侧对象内存被回收前(清的是「本轮判死」的引用)。
 
 ```go
 // 检查点的触发判断(Collector.MaybeCollect,在 §7.1 的检查点调用,不在 Arena 分配函数里):
