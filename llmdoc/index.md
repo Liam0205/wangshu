@@ -32,6 +32,8 @@
 - [[test-layout]] — 测试目录布局:根目录不放 `_test.go`;`test/api` / `test/language` / `test/tiering` / `test/regression` / `test/fuzz` / `test/testutil` 各放什么、fuzz 语料只在 `test/fuzz/testdata/fuzz/`、取证设施 `internal/fuzzforensics` 与 `TestMain` 为何必须同包、`scripts/cover.sh` 两次跑合并覆盖率的原因。**新增测试不知往哪放、要重放一个 seed、或想改覆盖率参数,先看这篇。**
 
 ### guides/
+
+- 宿主函数在编译段执行期间修改步数预算或 context（#431）→ [[prove-the-path-under-test]] §2.2e。区分循环回跳与调用入口检查，核对 P4 恢复执行时的计费和投机调用重做时的两类配额。
 - [[multi-doc-drafting]] — 多文档并行起草工作流:回填请求节协议、由一处统一汇总、指定验收口径的汇总点、子代理失败恢复纪律、收尾主动盘点不确定决策、向用户提问须自包含的约定。**要一次起草多篇互引文档、或大型设计任务收尾时看这篇。**
 - [[perf-optimization-workflow]] — 性能优化工作流:profile 先行(预判清单会被推翻)、每项独立 benchmark 验证 + 单域提交、可疑优化用 benchmark 否决 + 快速 revert、归因诚实、**跨机器/跨参数基线对照**(同 commit 同硬件同参数复测,memory/reflection 写 perf 数字必标硬件/参数/日期;§5.1:两个版本的差别不到几成时每个版本构建若干个函数排列不同的程序分别量,同一个程序的两个副本耗时可以稳定地不同)、池化/复用类优化配套清单。**做性能优化前看这篇。**
 - [[public-api-incremental-delivery]] — 公共 API 增量交付工作流(9 条纪律):设计承诺源三角验证、GCRef 接根(指向 [[embedding-contract]] 不变式条款)、单域物理隔离手法、错误消息稳定语义、行为变更显式标注、范围扩张时顺手收尾、对位测试断言先 grep oracle、internal 接口签名避免反向依赖标准库、**对称面检查**(写入/读出闭环)。**接公共面 issue / 扩 ABI 表面 / drop-in 对位补面 / 给 Program 加字段时看这篇。**
@@ -43,6 +45,7 @@
 - [[where-to-record-changes]] — 每轮改动记在哪里：README 只写使用者要知道的现状，行为变了就原地改现状描述，不追加带日期的「变动」段落；每轮修了什么、根因、教训写进各阶段 `implementation-progress.md`、设计文档对应节和 `memory/reflections/`，同一件事只在一处写全；README 各节只写本节的事（语言支持 / 正确性验证 / 性能分开，三平台性能完整数据在 `docs/benchmarks.md`）；过程记录里会随后续改动变化的数目写成可以整体重新生成的表，重跑的办法写在表旁边，实测表的行名和列名把实际做的步骤写全。**要把一轮修复写进文档、或改 README 时读。**
 
 ### memory/
+- `memory/reflections/2026-12-16-issue431-loop-budget.md` — #431：如何区分循环检查、分批结算和段间调用重做。
 - `memory/doc-gaps.md` — 已识别的文档缺口与待外部确认事项(随实现推进收敛;含已完成的审计记录)。
 - `memory/decisions/2026-06-11-design-review-decisions.md` — 设计评审轮 7 项裁决归档(验收 oracle 改官方 5.1.5、stdlib 反转对齐 gopher 提供面+三层禁用、ColInt64 超界报错、luac 同构软承诺等),每项含指向设计文档对应位置的指针。**查「某决策为什么这样定、写在哪」先看这篇。**
 - `memory/reflections/2026-06-11-design-doc-completion.md` — 设计文档集补齐(P1 全套 + P2-P5)的过程反思:并行起草+由一处统一汇总的模式、子代理中断恢复教训。

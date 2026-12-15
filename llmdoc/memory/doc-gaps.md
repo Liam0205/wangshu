@@ -233,8 +233,7 @@
 - **P3 共享表占满之后，没有槽位的函数递归时每一层都嵌套一次 `Run`，再进入的水位管不到** — 结果正确，19000 层约 110 ms（解释器 5 ms），每层一个各占一段栈的 wazero `Function`。
   登记在 [#417](https://github.com/Liam0205/wangshu/issues/417)。
 
-- **【未修，产品缺陷】P3 升层的循环执行当中，宿主函数启用步数预算或者换上已取消的 context，这个循环看不到** — 循环配额字只在进入升层代码和配额用完时装填，
-  `SetStepBudget`、`SetContext` 不动它；循环开始之前就启用的预算和 context 不受影响。登记在 [#431](https://github.com/Liam0205/wangshu/issues/431)。
+- [#431](https://github.com/Liam0205/wangshu/issues/431)：宿主函数在循环中修改预算或 context。检查时机和回退计费见 [[prove-the-path-under-test]] §2.2e。
 
 - **【未改，待决定】接近调用深度上限时与官方的层数不同** — 望舒的 Lua 调用深度上限是固定的 20000；官方在一个从没有溢出过的 State 上第一次溢出发生在 CallInfo 用到 16384 个的时候（数组翻倍会超过 20000），溢出过一次之后才是 20000 上下。
   所以递归 16380 到 19990 层的脚本在官方上第一次报 `stack overflow`，望舒各种构建都成功。见 [#397](https://github.com/Liam0205/wangshu/issues/397)。

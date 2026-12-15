@@ -2601,7 +2601,7 @@ intrinsic emit 本身与调用怎么写无关(运行期看 `R(A)` 的闭包身�
 
 darwin/arm64 M5 Pro 真机接力验证中 FuzzAutoPromote 触发了 `f2165a93dd62892d`:`fib(5510)` + `SetStepBudget(1<<20)` 在 tiered 路径永久卡死(解释器 50ms 报 "instruction budget exceeded")。根因:**step budget 是同步计费模型**(`st.preempt()` 在解释器 call/back edge 点 `stepUsed++`),没有异步生产者会置 `preemptFlag`;seg2seg 段内直调绕过全部计费点,cap 回 128 后深度 ≤128 的子树整棵段内跑(~φ^128 ≈ 5.6e26 次调用零计费)。升层 FORLOOP back edge 不受影响(循环按批次回 Go 正常计费)。
 
-修法:`JITContext.segCallFuel` 燃料计数。seg2seg 快路径在栈上界守卫后、depth++ 前每次派发递减(amd64 `sub dword [r15+off],1; jz skip_seg` / arm64 `ldr-sub-str-cbz` 镜像),归零回退 exit-reason host 路径恢复计费点。host 每次 Run 入口 / dispatcher resume 重灌:`SegCallFuelBudgeted`(4096,有 budget/cancel context)或 `SegCallFuelUnlimited`(1<<31,无预算负载只付一对 dec+jz,fib/HeavyRecursion 基准无变化)。消耗燃料重灌时记入 `stepUsed`(上一灌是 Unlimited 则不记,防中途 arm context 误扣)。回归:`TestI89_BudgetPreemptsInSegment`(无燃料 60s 超时杀 / 有燃料 <100ms 报错,p3+p4)。
+`JITContext.segCallFuel` 限制两次宿主检查之间的段间调用次数。剩最后一个名额时由宿主接手，在进入 Lua 帧时计费。正常段间调用和回退重做如何分别记账，见 §35。
 
 **架构判据**(反思 `2026-07-08-pr95-spill-stack-fuel-round`):给绕过 host 的快路径设计抢占感知时,先分清上层是异步信号模型(flag 检查够用)还是同步计费模型(需燃料/配额预支)——两者的段内接线完全不同。cap=16 曾碰巧兜底计费频率(强制每 ~φ^16 次调用回 Go),解除 workaround 时须列出它顺带提供的隐式保障。
 
@@ -2678,9 +2678,9 @@ P4 native FORLOOP 的 back edge 完全在段内,当循环体全部内联(纯算�
 
 - 新增 `JITContext.loopFuel` 计数器(与 `segCallFuel` 分离,原因见下)。FORLOOP 的 condTrue 内联一段 dec+jnz(amd64 `sub dword [r15+off],1; jnz succBack`);负 sBx 的 JMP terminator 同样计量(覆盖 while / repeat 的 back edge);arm64 镜像 `ldr-sub-str + cbnz`(`emitLoopFuelBackEdgeArm64`)。
 - 燃料耗尽时经新的 exit-reason `HelperLoopFuel`(= 32)出段,`host.LoopPreempt` 完成计费(`LoopFuelSpent` 记入 `stepUsed`)+ 重灌 + 执行与 `st.preempt()` 等价的检查(budget + cancel context),然后段内从 back edge 的继续点 resume。
-- **为什么 `loopFuel` 必须与 `segCallFuel` 分离**:dispatcher 在每次 Run resume 时无条件重灌 `segCallFuel`(这对 CALL 派发是安全的——host 的 CALL 路径本身就是计费点),但循环体每迭代经 exit-reason helper 往返一次的场景(冷 CALL 等)会让这个重灌把每迭代的 back edge 扣减抹掉;白盒探针实测第一版(直接复用 `segCallFuel`)有 7.7M 次 helper 往返、零次报错。而且 host-closure 的 CALL 永远到不了 `st.preempt()`,就算计了费也没人检查——「计费」与「检查」是两个独立义务,检查必须在 `LoopPreempt` 内完成。`loopFuel` 只在 `LoopPreempt` 和 `RefreshJitCtxAddrs` 的 armed 状态切换时重灌。
+- **为什么 `loopFuel` 必须与 `segCallFuel` 分离**:dispatcher 在每次 Run resume 时无条件重灌 `segCallFuel`(这对 CALL 派发是安全的——host 的 CALL 路径本身就是计费点),但循环体每迭代经 exit-reason helper 往返一次的场景(冷 CALL 等)会让这个重灌把每迭代的 back edge 扣减抹掉;白盒探针实测第一版(直接复用 `segCallFuel`)有 7.7M 次 helper 往返、零次报错。而且 host-closure 的 CALL 永远到不了 `st.preempt()`,就算计了费也没人检查——「计费」与「检查」是两个独立义务,检查必须在 `LoopPreempt` 内完成。恢复时可以结清 `loopFuel` 的已用部分，但不能因此延后检查。配置变化和剩余步数对检查时机的影响见 §35。
 - PerOpCode 的 Go 回放路径(`runForLoop` / `runTForLoop`)经 `LoopFuelTick` 按迭代扣同一个计数器(host-closure 迭代器如 `next` 一样碰不到 `st.preempt()`)。
-- **seg2seg deopt 搁置修复(review bot 发现)**:seg2seg callee 的循环在 `segCallDepth>0` 耗尽燃料时走 deopt(set flag + ret),不经 `LoopPreempt`,计数器停在 0,段内的 sub+jnz 会从 0 回绕到 2^32,跑 2^32 次不计费的迭代。修法:`RefreshJitCtxAddrs` 里把 armed && `loopFuel==0` 判定为搁置状态(合法的耗尽总在 resume 前经 `LoopPreempt` 重灌,refresh 不可能观察到 0),重灌但不计费(deopt-redo 会在 baseline 重跑那些迭代、由 `st.preempt` 计费,再计就双记);`LoopFuelTick` 在 0 处饱和,不回绕。
+- **段间调用回退**：嵌套段耗尽循环配额后，逐层返回到最外层调用。重做前恢复该次调用前的两项配额，避免计数器从零继续递减。详见 §35。
 
 ### 23.3 验证
 
@@ -3735,3 +3735,11 @@ linux/arm64 的发射代码是另一个函数（`emitSelfTailCallLoopArm64`）�
   | 两种 `C` 都在「为假」的分支里赋值 | 6：`or_returned`、`or_into_a_local_that_held_a_value`、`and_then_or`、`or_of_three`、`both_orders`、`and_in_a_loop` |
   | `C` 为 0 时不赋值，仍走到下一条指令 | 7，与换回修改前的文件时相同 |
   | `C` 为 0 时赋值，但走到被跳过的那条指令之后 | 7，同上 |
+
+## 35. 循环执行期间的预算变更与段间调用重做（#431，2026-12-16）
+
+宿主函数正常返回时，如果预算或 context 有变，`fuelConsultGen` 会递增。原生代码恢复时由 `RefreshJitCtxAddrs` 核对，Go 重放路径在循环跳回前也要核对。下一次跳回要检查新配置；如果此前还要调用 Lua 函数，则由宿主在入口检查。恢复时结算本 `JITContext` 已完成的工作，不把倒计时重置为一整批。启用预算时，倒计时最多为剩余步数加一，因为只有超出预算才报错。
+
+amd64 和 arm64 都在最外层段间调用扣费前保存 `segCallFuel` 和 `loopFuel`。嵌套调用不能覆盖这份记录。正常返回时保留消耗；需要宿主介入时，嵌套段先返回到深度零，恢复两个计数器，再由宿主重做调用。这样既不重复计费，也不丢失此前已完成的调用。
+
+`TestIssue431_SegmentReplay` 对照解释器检查外层停止圈数和重设预算的时机，在内层循环 20 次、每 200 圈切换 context 的用例中另查段间调用成功和回退的计数。`TestIssue431_IndependentFuelWindows` 直接检查两个上下文交替结算时的步数以及重设预算后的首次超支。外层圈数不能单独证明逐步计费精确。
