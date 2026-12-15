@@ -2509,6 +2509,11 @@ func emitMovRegFromR15Disp32NoW(cb *codeBuf, modrm byte, off int32) {
 		byte(uint32(off) >> 16), byte(uint32(off) >> 24)})
 }
 
+func emitStoreFuelECX(cb *codeBuf, offset uintptr) {
+	off := uint32(offset)
+	cb.emit([]byte{0x41, 0x89, 0x8F, byte(off), byte(off >> 8), byte(off >> 16), byte(off >> 24)}) // mov [r15 + off], ecx
+}
+
 func emitNEWTABLE(cb *codeBuf, pc int32, a, b, c uint8) {
 	emitExitReason(cb, jit.HelperNewTable, pc, int32(a), int32(b), int32(c))
 }
@@ -2889,22 +2894,27 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 		// fall back to the host path, whose enterLuaFrame grows.
 		jaStackOff := len(cb.bytes) + 2
 		cb.emit([]byte{0x0F, 0x87, 0, 0, 0, 0})
-		// Dispatch fuel guard (fuzz crasher f2165a93dd62892d): decrement
-		// jitCtx.segCallFuel; at zero skip to the host path so the step
-		// budget / cancel context gets a billing point (see the
-		// segCallFuel field doc — in-segment dispatch otherwise never
-		// reaches st.preempt()). The host refills fuel on every Run
-		// entry / dispatcher resume, so unbudgeted States never trip it.
-		// sub dword [r15 + segCallFuelOff], 1   (41 83 AF disp32 01)
+		// Leave the last dispatch to the host, which bills it on entry.
+		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextSegCallFuelOffset))
+		cb.emit([]byte{0x83, 0xF9, 0x01}) // cmp ecx, 1
+		jbeFuelOff := len(cb.bytes) + 2
+		cb.emit([]byte{0x0F, 0x86, 0, 0, 0, 0}) // jbe skip_seg
+		// Nested deopts propagate to depth zero. Only that caller owns
+		// the checkpoint, and it must include the call itself.
 		{
-			off := int32(jit.JITContextSegCallFuelOffset)
-			cb.emit([]byte{0x41, 0x83, 0xAF,
-				byte(uint32(off)), byte(uint32(off) >> 8),
-				byte(uint32(off) >> 16), byte(uint32(off) >> 24), 0x01})
+			off := uint32(jit.JITContextSegCallDepthOffset)
+			cb.emit([]byte{0x41, 0x83, 0xBF, byte(off), byte(off >> 8), byte(off >> 16), byte(off >> 24), 0})
 		}
-		// jz skip_seg   (0F 84 rel32) — fuel exhausted → host path
-		jzFuelOff := len(cb.bytes) + 2
-		cb.emit([]byte{0x0F, 0x84, 0, 0, 0, 0})
+		jneNested := len(cb.bytes) + 2
+		cb.emit([]byte{0x0F, 0x85, 0, 0, 0, 0})
+		emitStoreFuelECX(cb, jit.JITContextSavedSegFuelOffset)
+		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextLoopFuelOffset))
+		emitStoreFuelECX(cb, jit.JITContextSavedLoopFuelOffset)
+		writeRel32(cb, jneNested, int32(len(cb.bytes)-jneNested-4))
+		{
+			off := uint32(jit.JITContextSegCallFuelOffset)
+			cb.emit([]byte{0x41, 0xFF, 0x8F, byte(off), byte(off >> 8), byte(off >> 16), byte(off >> 24)}) // dec dword [r15 + off]
+		}
 		// inc dword [r15 + segCallDepthOff]   (41 FF 87 disp32)
 		{
 			off := int32(jit.JITContextSegCallDepthOffset)
@@ -3013,6 +3023,11 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 		// jne propagate   (0F 85 rel32) — depth > 0 → ret to propagate
 		jnePropOff := len(cb.bytes) + 2
 		cb.emit([]byte{0x0F, 0x85, 0, 0, 0, 0})
+		// The host replays this entire call, not earlier sibling calls.
+		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextSavedSegFuelOffset))
+		emitStoreFuelECX(cb, jit.JITContextSegCallFuelOffset)
+		emitMovRegFromR15Disp32NoW(cb, 0x8F, int32(jit.JITContextSavedLoopFuelOffset))
+		emitStoreFuelECX(cb, jit.JITContextLoopFuelOffset)
 		// top-level (depth == 0): clear deopt flag.
 		// mov dword [r15 + segCallDeoptOff], 0   (41 C7 87 disp32 imm32)
 		{
@@ -3054,7 +3069,7 @@ func emitCallInlineFastPath(cb *codeBuf, pc int32, a, b, c uint8, callSiteIdx in
 		writeRel32(cb, jzSegZeroOff, int32(skipSegPos)-int32(jzSegZeroOff+4))
 		writeRel32(cb, jaeCapOff, int32(skipSegPos)-int32(jaeCapOff+4))
 		writeRel32(cb, jaStackOff, int32(skipSegPos)-int32(jaStackOff+4))
-		writeRel32(cb, jzFuelOff, int32(skipSegPos)-int32(jzFuelOff+4))
+		writeRel32(cb, jbeFuelOff, int32(skipSegPos)-int32(jbeFuelOff+4))
 		writeRel32(cb, jmpRedoOff, int32(skipSegPos)-int32(jmpRedoOff+4))
 	}
 

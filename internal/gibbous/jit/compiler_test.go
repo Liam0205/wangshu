@@ -385,6 +385,10 @@ func (m *mockP4Host) ForPrep(base, pc, a int32) int32 { _ = base; _ = pc; _ = a;
 // unit-test paths never reach it, but the interface must be satisfied).
 func (m *mockP4Host) ForLoop(base, pc, a int32) int32 { _ = base; _ = pc; _ = a; return 0 }
 
+// FuelConsultGen mock stub: no host function of a unit test changes the
+// step budget or the context.
+func (m *mockP4Host) FuelConsultGen() uint32 { return 0 }
+
 // LoopPreempt mock stub (issue #102 loop back-edge fuel): unit tests
 // never arm a budget, so refill unlimited and report OK.
 func (m *mockP4Host) LoopPreempt(ctx *JITContext, base, pc int32) int32 {

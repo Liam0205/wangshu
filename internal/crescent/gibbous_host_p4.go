@@ -119,7 +119,7 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 	// iteration by an unconditional refill — the guard would never fire
 	// and nothing else checks the budget on that path (host-closure
 	// CALLs never reach st.preempt()). Between changes,
-	// host.LoopPreempt is the only refiller — with one exception below.
+	// host.LoopPreempt is the only refiller.
 	if armed {
 		if genChanged {
 			// Budget ownership change: drop the previous window's
@@ -131,19 +131,10 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 			// while no budget armed): the pre-arming drain reports 0
 			// spent (Unlimited-mode rule), so nothing is billed here.
 			ctx.SetLoopFuel(jit.SegCallFuelBudgeted)
-		} else if ctx.LoopFuel() == 0 {
-			// Deopt stranding repair (PR #105 review): a seg2seg
-			// callee's loop that drains the fuel at segCallDepth>0
-			// deopts (set flag + ret) instead of exiting via
-			// HelperLoopFuel, so LoopPreempt never runs and the
-			// counter parks at 0 — where the segment's sub+jnz would
-			// wrap to 2^32 before the next billing point. A LEGIT
-			// drain always refills through LoopPreempt before the
-			// segment resumes, so observing 0 here means a strand.
-			// Refill WITHOUT billing: the deopt-redo re-runs those
-			// same iterations on the baseline, which bills them via
-			// st.preempt — billing the strand would double-charge.
-			ctx.SetLoopFuel(jit.SegCallFuelBudgeted)
+		} else if st.stepBudget > 0 {
+			// A replayed callee can use a different JITContext. Settle
+			// completed work without postponing the next loop check.
+			st.stepUsed += int64(ctx.TakeLoopFuelSpent())
 		}
 	} else if genChanged || ctx.LoopFuelArmedBudgeted() {
 		// Disarming transition (or a stale budgeted quantum from a
@@ -151,7 +142,31 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 		// unlimited (the partial drain has no budget to bill).
 		ctx.SetLoopFuel(jit.SegCallFuelUnlimited)
 	}
+	// A host function that returned since this context was last refreshed
+	// changed the step budget or the context (issue #431): the loop this
+	// segment may be in consults them at its next back edge, as the
+	// interpreter would, and not when the batch above runs out. What the
+	// batch has drained so far is billed here. Until that back edge has
+	// run, calls do not stay in the segment: a Lua function the loop calls
+	// first is entered on the host path, where st.preempt makes the check.
+	if ctx.SyncConsultGen(st.fuelConsultGen) {
+		st.stepUsed += int64(ctx.ConsultAtNextBackEdge())
+	}
+	// Do not grant more back edges than the remaining budget plus
+	// the first excess step. Segment calls have their own countdown.
+	if st.stepBudget > 0 {
+		left := max(st.stepBudget-st.stepUsed, 0)
+		if left < int64(ctx.LoopFuel()) {
+			ctx.SetLoopFuel(uint32(left) + 1)
+		}
+	}
+	if armed && ctx.ConsultPending() {
+		ctx.HoldSegCalls()
+	}
 }
+
+// FuelConsultGen implements P4HostState.FuelConsultGen.
+func (st *State) FuelConsultGen() uint32 { return st.fuelConsultGen }
 
 // LoopPreempt implements the HelperLoopFuel dispatcher target (issue
 // #102): an in-segment loop back-edge (FORLOOP / negative-sBx JMP)

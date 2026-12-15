@@ -459,22 +459,22 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 		cb.emit(jitarm64.EmitCmpXnXm(nil, 14, 15))
 		bhiStackOff := len(cb.bytes)
 		cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondHI, 0)) // end > stackEnd -> skip_seg
-		// Dispatch fuel guard (fuzz crasher f2165a93dd62892d; mirror of
-		// the amd64 sub+jz): decrement jitCtx.segCallFuel; at zero skip
-		// to the host path so the step budget / cancel context gets a
-		// billing point (in-segment dispatch otherwise never reaches
-		// st.preempt()). w14 scratch, reloaded with segCallDepth below.
-		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27,
-			uint16(jit.JITContextSegCallFuelOffset)))
-		cb.emit(jitarm64.EmitSubXdImm12(nil, 14, 14, 1))
-		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 14, regX27,
-			uint16(jit.JITContextSegCallFuelOffset)))
-		cbzFuelOff := len(cb.bytes)
-		cb.emit(jitarm64.EmitCbzX(nil, 14, 0)) // fuel exhausted -> skip_seg (w14 zero-extended)
-		// Reload w14 = segCallDepth: the bound guard clobbered it, and
-		// the increment below relies on w14 caching the depth value.
-		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27,
-			uint16(jit.JITContextSegCallDepthOffset)))
+		// Leave the last dispatch to the host, which bills it on entry.
+		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 15, regX27, uint16(jit.JITContextSegCallFuelOffset)))
+		cb.emit(jitarm64.EmitCmpXnImm12(nil, 15, 1))
+		blsFuelOff := len(cb.bytes)
+		cb.emit(jitarm64.EmitBCond(nil, jitarm64.CondLS, 0))
+		// Nested deopts propagate to depth zero. Keep w14 for the depth
+		// increment, and w15 for the dispatch decrement.
+		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27, uint16(jit.JITContextSegCallDepthOffset)))
+		cbnzNested := len(cb.bytes)
+		cb.emit(jitarm64.EmitCbnzW(nil, 14, 0))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 15, regX27, uint16(jit.JITContextSavedSegFuelOffset)))
+		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 9, regX27, uint16(jit.JITContextLoopFuelOffset)))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 9, regX27, uint16(jit.JITContextSavedLoopFuelOffset)))
+		a64PatchRel19(cb, cbnzNested, len(cb.bytes))
+		cb.emit(jitarm64.EmitSubXdImm12(nil, 15, 15, 1))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 15, regX27, uint16(jit.JITContextSegCallFuelOffset)))
 		// save caller closure into x15; set jitCtx.currentClosureRef = callee closure
 		cb.emit(jitarm64.EmitLdrXtFromXnDisp(nil, 15, regX27,
 			uint16(jit.JITContextCurrentClosureRefOffset)))
@@ -523,6 +523,11 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 			uint16(jit.JITContextSegCallDepthOffset)))
 		cbnzPropOff := len(cb.bytes)
 		cb.emit(jitarm64.EmitCbnzW(nil, 14, 0)) // depth > 0 -> propagate
+		// The host replays this entire call, not earlier sibling calls.
+		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27, uint16(jit.JITContextSavedSegFuelOffset)))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 14, regX27, uint16(jit.JITContextSegCallFuelOffset)))
+		cb.emit(jitarm64.EmitLdrWtFromXnDisp(nil, 14, regX27, uint16(jit.JITContextSavedLoopFuelOffset)))
+		cb.emit(jitarm64.EmitStrWtToXnDisp(nil, 14, regX27, uint16(jit.JITContextLoopFuelOffset)))
 		// clear deopt flag; bump SegToSegDeoptCount; b skip_seg (redo via
 		// exit-reason). Top-level deopt-redo branch (issue #66 subtask 3),
 		// mirror of the amd64 inc.
@@ -552,7 +557,7 @@ func emitCallInlineFastPathArm64(cb *codeBuf, pc int32, a, b, c uint8, callSiteI
 		a64PatchRel19(cb, cbzSegOff, skipSegPos)
 		a64PatchRel19(cb, bhsCapOff, skipSegPos)
 		a64PatchRel19(cb, bhiStackOff, skipSegPos)
-		a64PatchRel19(cb, cbzFuelOff, skipSegPos)
+		a64PatchRel19(cb, blsFuelOff, skipSegPos)
 		a64PatchRel26(cb, bRedoOff, skipSegPos)
 	}
 

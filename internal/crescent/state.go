@@ -179,15 +179,18 @@ type State struct {
 	// bulkRemainder carries bulk bytes not yet worth a whole step (see chargeBulkWork).
 	bulkRemainder int
 
-	// loopFuelRefill records the last refill amount written to the loopBudget
-	// word, so Safepoint can bill this batch of back edges precisely with
-	// "refill - current value" (P3 loop step-budget fix; Go-side private, the
-	// gibbous segment does not read it).
+	// loopFuelRefill is what Safepoint bills this batch of back edges from: it
+	// charges "loopFuelRefill - current value of the loopBudget word" (P3 loop
+	// step-budget fix; Go-side private, the gibbous segment does not read
+	// it). It is the amount last written to the word, or less when the word
+	// was lowered to 1 in the middle of a batch so that the next back edge
+	// comes to Safepoint (hostFnChangedFuelConfig): both go down by the same
+	// amount, and Safepoint then writes a whole refill again.
 	loopFuelRefill int64
 
 	// budgetGen counts budget OWNERSHIP changes: bumped ONLY by
 	// SetStepBudget (which also resets stepUsed). Fuel-window owners
-	// (P3's enterGibbous via loopFuelGen, P4's RefreshJitCtxAddrs via
+	// (P3's rearmLoopFuel via loopFuelGen, P4's RefreshJitCtxAddrs via
 	// JITContext.SyncBudgetGen) compare against their cached generation
 	// and, on mismatch, discard the partial fuel drain WITHOUT billing —
 	// back edges that ran under a previous budget configuration must
@@ -206,8 +209,23 @@ type State struct {
 	// Atomic for the same cross-goroutine reason as ctx itself.
 	budgetGen atomic.Uint32
 
-	// loopFuelGen is enterGibbous's cached budgetGen (VM-goroutine only).
+	// loopFuelGen is rearmLoopFuel's cached budgetGen (VM-goroutine only).
 	loopFuelGen uint32
+
+	// fuelConfigGen counts the calls of SetStepBudget and SetCancelHook,
+	// each bumping it after it has made its change. callHost reads it around
+	// a host function to learn whether the function changed the budget or the
+	// context of its own State. Unlike budgetGen it does not say what
+	// changed. Atomic for the same reason as ctx.
+	fuelConfigGen atomic.Uint32
+
+	// fuelConsultGen counts the host functions that returned having changed
+	// the step budget or the context (VM-goroutine only). Compiled code that
+	// is on the stack then has to consult both at its next loop back edge and
+	// not when its batch of loop fuel runs out; P4 compares the count with the
+	// one each JIT context saw last (RefreshJitCtxAddrs), the Wasm tier is
+	// told directly (hostFnChangedFuelConfig).
+	fuelConsultGen uint32
 
 	// safepointCalls counts how many times a gibbous back edge crosses tiers into
 	// host.Safepoint (white-box probe, proving that with no budget the unlimited
@@ -870,6 +888,7 @@ func (st *State) SetStepBudget(n int64) {
 	st.stepUsed = 0
 	st.bulkRemainder = 0
 	st.budgetGen.Add(1)
+	st.fuelConfigGen.Add(1)
 }
 
 // SetAllowFileLoad toggles the filesystem-read capability of loadfile/dofile (default off).
@@ -993,9 +1012,10 @@ func (st *State) ChargeBulkWork(bytes int) *LuaError { return st.chargeBulkWork(
 func (st *State) SetCancelHook(fn func() error) {
 	if fn == nil {
 		st.ctx.Store(nil)
-		return
+	} else {
+		st.ctx.Store(&ctxHolder{err: fn})
 	}
-	st.ctx.Store(&ctxHolder{err: fn})
+	st.fuelConfigGen.Add(1)
 }
 
 // CancelHookActive reports whether a cancellation callback is currently installed (diagnostics/tests).

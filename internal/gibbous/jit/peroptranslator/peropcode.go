@@ -531,6 +531,15 @@ func (c *PerOpCode) runTForLoop(base uint32) int32 {
 		// or checks the step budget per iteration — the interpreter
 		// preempts on every TFORLOOP continuation, at the JMP that
 		// follows the TFORLOOP (execute.go), so that is the pc reported.
+		//
+		// The iterator and the body's effects can run a host function,
+		// and a host function can arm or drop the step budget or the
+		// context of its own State (issue #431). When one did, the
+		// refresh brings the fuel in line with them before the tick, as
+		// the dispatcher of the native segment does after every helper.
+		if c.jitCtx.ConsultGen() != c.host.FuelConsultGen() {
+			c.host.RefreshJitCtxAddrs(c.jitCtx, int32(base))
+		}
 		if c.jitCtx.LoopFuelTick() {
 			LoopFuelExitCount.Add(1)
 			if st := c.host.LoopPreempt(c.jitCtx, int32(base), int32(c.tforLoopBackPC)); st != 0 {
@@ -590,7 +599,11 @@ func (c *PerOpCode) runForLoop(base uint32) int32 {
 		// a body of pure register effects never reaches st.preempt().
 		// Mirror the segment's dec+jnz: tick the shared loopFuel and
 		// round-trip host.LoopPreempt (bill + refill + check) when it
-		// drains.
+		// drains. The refresh first, when a host function the body ran
+		// changed the step budget or the context (see runTForLoop).
+		if c.jitCtx.ConsultGen() != c.host.FuelConsultGen() {
+			c.host.RefreshJitCtxAddrs(c.jitCtx, int32(base))
+		}
 		if c.jitCtx.LoopFuelTick() {
 			LoopFuelExitCount.Add(1)
 			if st := c.host.LoopPreempt(c.jitCtx, int32(base), int32(c.forLoopBackPC)); st != 0 {

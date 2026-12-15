@@ -39,3 +39,7 @@ func (st *State) wireP3() {}
 // conflict. After PJ11 P3 retirement, the whole wireP3 file group can be
 // deleted and wireP4 takes over everything.
 func (st *State) wireP4() {}
+
+// hostFnChangedFuelConfig is a no-op in this build: the loop fuel word it
+// adjusts is read by the Wasm tier's compiled code only (arena_p3.go).
+func (st *State) hostFnChangedFuelConfig() {}

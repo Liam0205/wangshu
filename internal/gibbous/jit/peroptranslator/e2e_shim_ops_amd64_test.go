@@ -114,6 +114,7 @@ func (h *fakeHost) CIDepthHostAddr() uintptr               { return 0 }
 func (h *fakeHost) CISegBaseHostAddr() uintptr             { return 0 }
 func (h *fakeHost) TopHostAddr() uintptr                   { return 0 }
 func (h *fakeHost) OpenGuardHostAddr() uintptr             { return 0 }
+func (h *fakeHost) FuelConsultGen() uint32                 { return 0 }
 func (h *fakeHost) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 	ctx.SetAllAddrs(0, 0, 0, 0, 0)
 }

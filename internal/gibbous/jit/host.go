@@ -271,6 +271,13 @@ type P4HostState interface {
 	// raised, pending on the host).
 	LoopPreempt(ctx *JITContext, base int32, pc int32) int32
 
+	// FuelConsultGen returns the count of host functions that returned
+	// having changed the step budget or the context of the State (issue
+	// #431). RefreshJitCtxAddrs stores it in the JIT context; a loop that
+	// runs in Go between two refreshes (PerOpCode's replay) compares the
+	// two before each back edge and refreshes when they differ.
+	FuelConsultGen() uint32
+
 	// CallBaseline handles the baseline synchronous path of CALL A B C
 	// (per docs/design/p4-method-jit/05-system-pipeline.md §4.3,
 	// **bypassing the P3 R3 indirect direct-call sentinel protocol** — the
