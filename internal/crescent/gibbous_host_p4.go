@@ -129,7 +129,11 @@ func (st *State) SettleSegmentFuel(ctx *jit.JITContext, pc int32) int32 {
 	if st.stepBudget <= 0 || !ctx.BudgetMatches(st.budgetGen.Load()) {
 		return 0
 	}
-	st.stepUsed += int64(ctx.TakeLoopFuelSpent())
+	spent := ctx.TakeLoopFuelSpent()
+	if spent == 0 {
+		return 0
+	}
+	st.stepUsed += int64(spent)
 	if st.stepUsed > st.stepBudget {
 		return st.raiseGibbousAtPC(pc, errf("instruction budget exceeded"))
 	}

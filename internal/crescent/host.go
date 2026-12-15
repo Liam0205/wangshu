@@ -356,8 +356,10 @@ func (st *State) HostFnOf(v value.Value) HostFn {
 // otherwise pad/truncate to the given count.
 func (st *State) callHost(th *thread, funcIdx, nargs, nresults int) *LuaError {
 	if st.stepBudget > 0 {
+		// A protected call may have caught an earlier overrun.
+		before := st.stepUsed
 		st.settleWasmLoopFuel()
-		if st.stepUsed > st.stepBudget {
+		if st.stepUsed != before && st.stepUsed > st.stepBudget {
 			return errf("instruction budget exceeded")
 		}
 	}

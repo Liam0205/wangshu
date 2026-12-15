@@ -70,3 +70,7 @@ for w = 1, 4 do K(3) end`), "mixed")
 		}
 	}
 }
+
+func TestIssue431_CompiledCaughtBudget(t *testing.T) {
+	checkCaughtBudget(t, true)
+}
