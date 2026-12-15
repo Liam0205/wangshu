@@ -330,10 +330,7 @@
   [P1 implementation-progress 的 2026-11-29 一节](../../docs/design/p1-interpreter/implementation-progress.md)，说明在
   [06 §8.2](../../docs/design/p1-interpreter/06-memory-gc.md) 和 [10 §4.6](../../docs/design/p1-interpreter/10-stdlib.md)。
 
-- **【未修，产品缺陷】选项和格式字符串里带 `\0` 时与官方不同** — 官方把这些参数当 C 字符串，在第一个 `\0` 处结束；望舒按完整的字节串
-  处理。`collectgarbage("count\0x")`、`os.date("*t\0x")`、`os.getenv`、`debug.getinfo` 的选项、`__mode` 两边结果不同；
-  `string.format("%5s", "c\0d")` 输出截断了、补的空格数却按没截断的长度算，宽度是错的。`tonumber`（#147）、`loadfile` 的文件名、`print`
-  已经分别处理或登记。见 [#355](https://github.com/Liam0205/wangshu/issues/355)。
+- **选项字符串内的零字节**：`collectgarbage`、`os.date`、`os.getenv`、`debug.getinfo` 和 `__mode` 是否按官方 Lua 的 C 字符串规则截断，仍待决定。`string.format` 的 `%s` 参数按字节计算宽度和精度，见 [标准库设计 §5.2](../../docs/design/p1-interpreter/10-stdlib.md)。选项问题见 [#355](https://github.com/Liam0205/wangshu/issues/355)。
 
 - **【未修，产品缺陷】`Options` 的 `GCPause`、`MaxCallDepth`、`MaxCCalls` 没有被读取** — `NewState` 只读 arena 的两个容量和两个文件加载
   开关，这三个字段设了不起作用：回收比例固定从 200 开始，两个深度上限是编译期常量（20000、200）。已知的宿主 pineapple 设了
