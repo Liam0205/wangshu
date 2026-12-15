@@ -812,9 +812,7 @@ func stringFnFormat(st *crescent.State, args []value.Value) ([]value.Value, *cre
 			if e2 != nil {
 				return nil, e2 // strArg's message already matches PUC
 			}
-			// Charge the ARGUMENT's bytes, before the copy and before any precision truncation:
-			// "%.1s" against a 1 MiB argument still copies the megabyte, and "%.0s" produces
-			// nothing at the same cost, so the work is in the bytes CONSUMED.
+			// Charge the full argument before precision or NUL truncation.
 			//
 			// Then advance `charged` past what this verb will emit, so the loop's produced-bytes
 			// increment does not bill the SAME bytes a second time. For a copy-through verb the
@@ -824,27 +822,28 @@ func stringFnFormat(st *crescent.State, args []value.Value) ([]value.Value, *cre
 			if ce := st.ChargeBulkWork(len(svb)); ce != nil {
 				return nil, ce
 			}
-			sv := string(svb)
-			// PUC str_format 's': strings >= 100 chars WITHOUT a
-			// precision bypass sprintf (pushed whole, NULs intact);
-			// everything else goes through sprintf + strlen append,
-			// which truncates at the first NUL byte.
-			hasPrec := bytes.ContainsRune(spec, '.')
-			if !hasPrec && len(sv) >= 100 {
-				out = append(out, sv...)
+			// PUC bypasses sprintf for long strings without precision, even
+			// when they contain NUL. Otherwise %s counts bytes, not runes.
+			prec, hasPrec := specPrecision(spec)
+			if !hasPrec && len(svb) >= 100 {
+				out = append(out, svb...)
 			} else {
-				// C printf ignores the '0' flag for %s (space pad);
-				// Go's %0Ns really zero-pads strings. Strip 0s from
-				// the FLAG region only -- width digits may legally
-				// contain zeros (%10s). Flags end at the first
-				// nonzero digit or '.' (format("%02s", 0) == " 0",
-				// oracle diff fuzz catch).
-				sSpec := stripZeroFlag(spec)
-				formatted := fmt.Sprintf(string(append(sSpec, 's')), sv)
-				if i := strings.IndexByte(formatted, 0); i >= 0 {
-					formatted = formatted[:i]
+				field := svb
+				if hasPrec && prec < len(field) {
+					field = field[:prec]
 				}
-				out = append(out, formatted...)
+				if i := bytes.IndexByte(field, 0); i >= 0 {
+					field = field[:i]
+				}
+				pad := max(0, specWidth(spec)-len(field))
+				left := bytes.IndexByte(spec, '-') >= 0
+				if !left {
+					out = append(out, strings.Repeat(" ", pad)...)
+				}
+				out = append(out, field...)
+				if left {
+					out = append(out, strings.Repeat(" ", pad)...)
+				}
 			}
 			argn++
 			// Skip re-billing the bytes the argument charge already covered.
@@ -1328,24 +1327,6 @@ flagsDone:
 		}
 	}
 	return []byte(body)
-}
-
-// stripZeroFlag returns spec without '0' FLAG characters (the leading
-// zeros before any width digits). Width digits are untouched: in
-// "%010s" the first 0 is a flag, the "10" is width.
-func stripZeroFlag(spec []byte) []byte {
-	out := make([]byte, 0, len(spec))
-	out = append(out, spec[0]) // '%'
-	i := 1
-	// flag region: "-+ #0" repeated
-	for i < len(spec) && bytes.IndexByte([]byte("-+ #0"), spec[i]) >= 0 {
-		if spec[i] != '0' {
-			out = append(out, spec[i])
-		}
-		i++
-	}
-	out = append(out, spec[i:]...)
-	return out
 }
 
 // cPadChar renders C sprintf's %c: one byte, space-padded to the spec

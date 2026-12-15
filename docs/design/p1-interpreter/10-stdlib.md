@@ -482,8 +482,7 @@ func hostStringFormat(vm *VM, th *Thread) int {
         case 'f', 'g', 'e', 'G', 'E':
             buf.WriteString(formatFloat(spec, conv, th.CheckNumber(argn))); argn++
         case 's':
-            // %s:对参数调 tostring(可能查 __tostring → 重入!见下纪律)
-            s := vm.tostringForFormat(th, argn)     // §4 / 07 §11:可能 callLuaFromHost(__tostring)
+            s := th.CheckString(argn)
             buf.Write(applyStringSpec(spec, s)); argn++
         case 'q':
             buf.Write(quoteString(th.CheckString(argn))); argn++  // %q:转义(§4)
@@ -500,16 +499,7 @@ func hostStringFormat(vm *VM, th *Thread) int {
 }
 ```
 
-**纪律分析(`%s` 的 `__tostring` 重入是关键风险)**:
-
-- **`%s` 可能重入 Lua**:`%s` 对参数调 `tostring`(§4),若该参数有 `__tostring` 元方法,会 `callLuaFromHost`
-  (07 §11 / §1.4)→ **重入 + 可能 GC + 可能搬迁 arena**。此时 `buf`(Go 堆)安全,但**已读但未写入 buf 的 arena
-  字节切片若是 arena 内的(如前一个 `%s` 的结果),在重入前要么已写进 Go buf(脱离 arena),要么 Pin**。
-- **本实现的安全性**:每个 `%s` 的结果**立即 `buf.Write` 写进 Go 缓冲**(脱离 arena),不跨越下一次重入持有。
-  `formatInt`/`formatFloat` 返回 Go string(不在 arena)。所以**没有「持有 arena 中间串跨重入/跨分配」的窗口**。
-- **若改用 arena 累积串(反模式)**:假设把中间结果存成 arena String 逐步拼,则每次 `%s` 重入前必须 Pin 已累积的
-  arena 串——**这正是 06 §6.3 纪律的适用场景**,但本实现用 Go 缓冲**从根本上规避**了它。**stdlib 拼接类一律
-  优先 Go 缓冲**,把 shadow stack 用量降到「只有真正必须在 arena 持有跨分配引用时」(罕见)。
+**字符串字段**：`%s` 只接受字符串和数字，不调用 `__tostring`。结果直接写入 Go 缓冲区，最后统一写入 arena。参数按原始字节数计费，输出比参数长时再计入多出的字节。
 
 ### 3.4 范例三:必须用 shadow stack 的场景(`string.gsub` 累积 + 重入)
 
@@ -940,7 +930,7 @@ string 库**操作字节**(Lua string 是字节串,01 §5.1),索引 1-based,负�
 | `string.reverse(s)` | 字节逆序 | `(s)` → string | ✅ | 新串 |
 | `string.byte(s [, i [, j]])` | 返回 `[i,j]` 各字节的数值码 | `(s [,i,j])` → number... | ✅ | 多返回值(j-i+1 个 number);不分配串。**上限 `8000 - nargs`,消息被 `luaL_checkstack` 包一层**(#206,§5.4c) |
 | `string.char(...)` | 各数值码组成串 | `(...)` → string | ✅ | 新串;每参 `CheckInt` 且 0..255(否则报错)。**越界 double 走 PUC 的两步转换**(#193,§5.4b) |
-| `string.format(fmt, ...)` | 格式化(§5.2 指令表) | `(fmt, ...)` → string | ✅ | 新串(§3.3 范例);`%s` 查 `__tostring` 重入;**产出字节数记进 step budget**(§3.1a) |
+| `string.format(fmt, ...)` | 格式化(§5.2 指令表) | `(fmt, ...)` → string | ✅ | 新串。`%s` 的参数和输出计费见 §3.3。 |
 | `string.find(s, pat [, init [, plain]])` | 查找模式(返回位置 + 捕获) | `(s, pat [,init,plain])` → (start, end, caps...) or nil | ✅ | **Lua pattern**(§6);plain=true 走纯文本查找 |
 | `string.match(s, pat [, init])` | 匹配模式,返回捕获(或整体匹配) | `(s, pat [,init])` → caps... or whole or nil | ✅ | **Lua pattern**(§6);捕获子串分配 |
 | `string.gmatch(s, pat)` | 返回迭代器,逐个产出匹配 | `(s, pat)` → function(迭代器) | ✅ | **Lua pattern**(§6);迭代器是 host closure 持状态;**前导 `^` 在 gmatch 里不锚定**(§6.3) |
@@ -965,11 +955,13 @@ string 库**操作字节**(Lua string 是字节串,01 §5.1),索引 1-based,负�
 | `f` / `F` | 定点浮点 | `CheckNumber` | **差分敏感**:精度/舍入须与 C `printf` 一致(§5.2.1) |
 | `e` / `E` | 科学计数 | `CheckNumber` | 同上 |
 | `g` / `G` | 通用浮点(自动选 f/e) | `CheckNumber` | 同上;默认精度 6 |
-| `s` | 字符串(**调 `tostring`**) | `tostring`(查 `__tostring`,07 §11) | **重入风险**(§3.3);prec 截断字节数 |
+| `s` | 字符串或数字 | `strArg` | 宽度和精度均按字节计算，见下文。 |
 | `q` | 带引号转义(可安全 `loadstring` 回读) | `CheckString` | **5.1 特定转义规则**(§5.2.2),差分敏感 |
 | `%` | 字面 `%` | 无 | `%%` → `%` |
 
 > **5.1 不支持的 conv**:`%a`/`%A`(十六进制浮点,C99 / Lua 5.2+)、长度修饰 `%lld` 等(Lua 自管整数宽,无需)。
+`%s` 在没有精度且原串至少 100 字节时直接复制原串，包括其中的零字节。其余情况在第一个零字节或精度指定的字节数处停止，按剩余字节数补空格。`-` 表示左对齐，`0` 不会把填充改成零。精度可以截在多字节字符中间。对应 Lua 5.1.5 的 `lstrlib.c` 中 `str_format` 的 `s` 分支。
+
 > P1 对未知 conv 报 `invalid option '%X' to 'format'`(§3.3 范例),对齐 5.1。
 
 #### 5.2.1 浮点格式的差分一致性(`%f`/`%g`/`%e`)
