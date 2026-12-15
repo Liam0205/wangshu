@@ -3743,3 +3743,5 @@ linux/arm64 的发射代码是另一个函数（`emitSelfTailCallLoopArm64`）�
 amd64 和 arm64 都在最外层段间调用扣费前保存调用与循环共用的 `loopFuel`。嵌套调用不能覆盖这份记录。正常返回时保留消耗；需要宿主介入时，嵌套段先返回到深度零，恢复倒计时，再由宿主重做调用。这样既不重复计费，也不丢失此前已完成的调用。
 
 `TestIssue431_SegmentReplay` 对照解释器检查外层停止圈数和重设预算的时机，在内层循环 20 次、每 200 圈切换 context 的用例中另查段间调用成功和回退的计数。`TestIssue431_IndependentFuelWindows` 直接检查两个上下文交替结算时的步数以及重设预算后的首次超支。外层圈数不能单独证明逐步计费精确。`TestIssue431_CallAndBackEdgeBeforeReset` 在第 100 圈设置两步预算，要求第 101 圈执行的 Lua 调用和循环跳回合计超支时，第 102 圈的写入和重设都不能发生。
+
+新一轮原生函数调用已在宿主入口通过检查，`BeginNativeFrame` 可以恢复上次只剩一个名额的倒计时，再按当前预算限制长度。助手返回不是新调用，不能延后尚未执行的检查。`TestIssue431_StraightLineCallerResumes` 在没有循环的调用者中分别验证更换 context、固定 context、仅有预算和两者并用时的后续段间调用。

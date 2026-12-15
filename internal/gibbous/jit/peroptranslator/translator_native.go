@@ -100,6 +100,7 @@ func (c *nativeCode) Run(stack []uint64, base uint32) (status int32) {
 	}
 	defer c.codePage.Exit()
 	// A1: single batched host call replaces five per-field getters.
+	c.jitCtx.BeginNativeFrame()
 	c.host.RefreshJitCtxAddrs(c.jitCtx, int32(base))
 	// NOTE (issue #50 phase 0): saveGoG + SetHostRef used to be installed
 	// here. Both fields' only consumers were the in-segment shim-call

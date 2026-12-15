@@ -76,6 +76,7 @@ func (c *nativeCode) Run(stack []uint64, base uint32) (status int32) {
 		return 1
 	}
 	defer c.codePage.Exit()
+	c.jitCtx.BeginNativeFrame()
 	c.host.RefreshJitCtxAddrs(c.jitCtx, int32(base))
 	c.jitCtx.SetHostRef(hostIfaceHeader(c.host))
 
