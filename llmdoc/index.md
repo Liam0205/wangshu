@@ -43,6 +43,7 @@
 - [[where-to-record-changes]] — 每轮改动记在哪里：README 只写使用者要知道的现状，行为变了就原地改现状描述，不追加带日期的「变动」段落；每轮修了什么、根因、教训写进各阶段 `implementation-progress.md`、设计文档对应节和 `memory/reflections/`，同一件事只在一处写全；README 各节只写本节的事（语言支持 / 正确性验证 / 性能分开，三平台性能完整数据在 `docs/benchmarks.md`）；过程记录里会随后续改动变化的数目写成可以整体重新生成的表，重跑的办法写在表旁边，实测表的行名和列名把实际做的步骤写全。**要把一轮修复写进文档、或改 README 时读。**
 
 ### memory/
+- `memory/reflections/2026-12-16-issue385-finalizer-allocation.md` — #385：用两种分配时机验证新对象、它引用的旧对象和不可达对象在下一轮的存活情况。
 - `memory/doc-gaps.md` — 已识别的文档缺口与待外部确认事项(随实现推进收敛;含已完成的审计记录)。
 - `memory/decisions/2026-06-11-design-review-decisions.md` — 设计评审轮 7 项裁决归档(验收 oracle 改官方 5.1.5、stdlib 反转对齐 gopher 提供面+三层禁用、ColInt64 超界报错、luac 同构软承诺等),每项含指向设计文档对应位置的指针。**查「某决策为什么这样定、写在哪」先看这篇。**
 - `memory/reflections/2026-06-11-design-doc-completion.md` — 设计文档集补齐(P1 全套 + P2-P5)的过程反思:并行起草+由一处统一汇总的模式、子代理中断恢复教训。
