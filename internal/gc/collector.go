@@ -34,7 +34,7 @@ type Collector struct {
 	sweepHead arena.GCRef
 
 	// Two-white: flipped at the end of each GC round (06 §4.3).
-	currentWhite uint8 // 0 or 1; the white color of newly allocated objects
+	currentWhite uint8 // 0 or 1; the color assigned to sweep survivors
 
 	// mark work set (explicit gray stack; 06 §5.3).
 	gray []arena.GCRef
@@ -428,6 +428,9 @@ func (c *Collector) Collect() {
 	c.clearWeakTables()
 	c.clearDeadKeys()
 	c.sweep()
+	// Finalizer allocations must have the same color as sweep survivors
+	// so the next mark phase traces their outgoing references.
+	c.currentWhite ^= 1
 	c.liveBytesAfterSweep += threadBytes
 	// Run finalizers (06 §10): separateFinalizers has already resurrected this round's
 	// dead-white userdata and moved them into toRunFinalizers; here we dispatch each via
@@ -463,8 +466,6 @@ func (c *Collector) Collect() {
 	}
 	c.bytesAllocSince = 0
 	c.stopped = false
-	// Flip currentWhite.
-	c.currentWhite ^= 1
 	// After Collect, bytesAllocSince resets to 0 and stopped is off → gcPending drops to 0 (unless stressMode keeps it at 1).
 	c.updateGCPending()
 }
