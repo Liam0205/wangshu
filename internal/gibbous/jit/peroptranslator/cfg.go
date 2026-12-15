@@ -2,10 +2,15 @@
 
 // cfg.go — CFG builder for PJ10 native per-op translator.
 //
-// Mirrors internal/gibbous/wasm/cfg.go — same successor edges, same
-// reachability, and the same BB slicing rules but for one: a LOADBOOL with
-// C = 0 makes the two words after it leaders here and none in the P3 CFG
-// (issue #383). The only reason it's a separate
+// LOADBOOL can change both block boundaries and reachability relative to
+// internal/gibbous/wasm/cfg.go. A LOADBOOL with C = 0 makes
+// the two words after it leaders here and none in the P3 CFG (issue #383).
+// And the edge of every LOADBOOL, whatever its C, goes past a TEST or TESTSET
+// of the register it loaded, to the side that test takes
+// (loadBoolContinuation). The P3 CFG has a narrower rule, on the test's side
+// (literalTestOutcome there): only for a LOADBOOL with C = 0 in the block of
+// its test, so a comparison stored in a local and tested next keeps both
+// sides of the test there. The only reason it's a separate
 // file (not an import of the P3 CFG) is the build tag mismatch: P3 wasm CFG
 // is under wangshu_p3, this translator is under wangshu_p4, and the two are
 // mutually exclusive.
@@ -114,8 +119,9 @@ func (c *cfg) reachableBlocks() map[int]bool {
 }
 
 // linkSuccs connects a BB to its successors by terminator semantics — same
-// rules as P3 wasm CFG. LOADBOOL picks single live edge by C field
-// (mirrors the fix at internal/gibbous/wasm/cfg.go).
+// rules as P3 wasm CFG, but for LOADBOOL: its single live edge is picked by
+// the C field as there, and then taken past a test of the loaded register
+// (loadBoolContinuation).
 func (c *cfg) linkSuccs(bb *basicBlock) {
 	code := c.proto.Code
 	lastPC := bb.endPC - 1
@@ -152,16 +158,113 @@ func (c *cfg) linkSuccs(bb *basicBlock) {
 		addSucc(lastPC + 1)
 		addSucc(lastPC + 2)
 	case bytecode.LOADBOOL:
-		if bytecode.C(last) != 0 {
-			addSucc(lastPC + 2)
-		} else {
-			addSucc(lastPC + 1)
-		}
+		next, _ := loadBoolContinuation(code, lastPC)
+		addSucc(next)
 	case bytecode.RETURN, bytecode.TAILCALL:
 		// function exit — no successors
 	default:
 		addSucc(lastPC + 1)
 	}
+}
+
+// loadBoolContinuation returns the pc at which execution goes on after the
+// LOADBOOL at pc, and the register a TESTSET it passes on the way stores the
+// loaded value in (-1 when there is none).
+//
+// LOADBOOL goes on at pc+1, or at pc+2 when its C is set. When the instruction
+// there is a TEST or a TESTSET of the register just loaded, its outcome is
+// known, and the edge goes straight to the side it takes; the test stays where
+// it is for the jumps that reach it with another value in the register. This
+// is what a boolean literal that is tested compiles to: LOADBOOL, TEST, JMP
+// for `if false then`, `while false do` and for `false and x`, `true or x`
+// whose result stays in the register of the literal; LOADBOOL, TESTSET, JMP
+// when that result goes to another register. Without it both
+// sides of the test count as reachable, and AnalyzeNative turns the whole
+// function down for a table or global access in the side that never runs: its
+// inline cache stays empty.
+//
+// The rule is on every LOADBOOL, not on those of literals alone. A comparison
+// whose result is stored (`local x = a < b`) ends in two LOADBOOLs, and when
+// the next statement tests the register (`if x then`) both go past that TEST:
+// the one that loads false to the side a false value takes, the other to the
+// side a true value takes. The TEST is then in no reachable block, and neither
+// is the side of a test that a literal kept in a local never takes
+// (`local dbg = false  if dbg then`). AnalyzeNative counts those blocks for
+// the size of the function all the same (reachableBlocksByPlainEdges).
+func loadBoolContinuation(code []bytecode.Instruction, pc int32) (next int32, set int) {
+	ins := code[pc]
+	next = pc + 1
+	if bytecode.C(ins) != 0 {
+		next = pc + 2
+	}
+	if next+2 >= int32(len(code)) {
+		return next, -1
+	}
+	test := code[next]
+	// Both run the JMP behind them when the truth of the tested register
+	// equals C, and skip it otherwise; TESTSET stores before it jumps.
+	taken := (bytecode.B(ins) != 0) == (bytecode.C(test) != 0)
+	switch {
+	case bytecode.Op(test) == bytecode.TEST && bytecode.A(test) == bytecode.A(ins):
+		if taken {
+			return next + 1, -1
+		}
+		return next + 2, -1
+	case bytecode.Op(test) == bytecode.TESTSET && bytecode.B(test) == bytecode.A(ins):
+		if taken {
+			return next + 1, bytecode.A(test)
+		}
+		return next + 2, -1
+	}
+	return next, -1
+}
+
+// reachableBlocksByPlainEdges is reachableBlocks with one more edge out of
+// every block that ends in a LOADBOOL: the one to the instruction the LOADBOOL
+// goes on at by its C alone, which is the test that loadBoolContinuation takes
+// the block's own edge past. It is what is reachable when nothing is known
+// about the outcome of a test, a superset of reachableBlocks: it adds the
+// tests that LOADBOOLs pass and the sides of them that the loaded values
+// never take.
+//
+// AnalyzeNative sizes a function by it for the CALL density, so that how a
+// function counts does not depend on whether one of its tests has a known
+// outcome: a comparison whose result goes to a local that is tested next
+// (`local x = a < b  if x then`) compiles to LT, JMP, two LOADBOOLs and a TEST
+// that both LOADBOOLs pass, and the function is as much work as it would be
+// with the TEST in a reachable block. The side a literal's test never takes
+// counts as well, also where the literal is the condition itself
+// (`if false then ... end`). AnalyzeNative looks for the function's RETURN or
+// TAILCALL over the same blocks.
+func (c *cfg) reachableBlocksByPlainEdges() map[int]bool {
+	code := c.proto.Code
+	seen := map[int]bool{c.entry: true}
+	stack := []int{c.entry}
+	visit := func(id int) {
+		if !seen[id] {
+			seen[id] = true
+			stack = append(stack, id)
+		}
+	}
+	for len(stack) > 0 {
+		bb := c.blocks[stack[len(stack)-1]]
+		stack = stack[:len(stack)-1]
+		for _, s := range bb.succs {
+			visit(s)
+		}
+		last := code[bb.endPC-1]
+		if bytecode.Op(last) != bytecode.LOADBOOL {
+			continue
+		}
+		plain := bb.endPC
+		if bytecode.C(last) != 0 {
+			plain++
+		}
+		if id, ok := c.pcToBB[plain]; ok {
+			visit(id)
+		}
+	}
+	return seen
 }
 
 // closurePseudoSkip returns the number of pseudo-instruction words that
