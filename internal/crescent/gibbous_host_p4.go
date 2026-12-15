@@ -154,11 +154,8 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 	}
 	// Do not grant more back edges than the remaining budget plus
 	// the first excess step. Segment calls have their own countdown.
-	if st.stepBudget > 0 {
-		left := max(st.stepBudget-st.stepUsed, 0)
-		if left < int64(ctx.LoopFuel()) {
-			ctx.SetLoopFuel(uint32(left) + 1)
-		}
+	if n := uint32(st.boundedLoopFuel(int64(ctx.LoopFuel()))); n < ctx.LoopFuel() {
+		ctx.SetLoopFuel(n)
 	}
 	if armed && ctx.ConsultPending() {
 		ctx.HoldSegCalls()
@@ -184,7 +181,8 @@ func (st *State) LoopPreempt(ctx *jit.JITContext, base, pc int32) int32 {
 	_ = base
 	if st.stepBudget > 0 || st.ctx.Load() != nil {
 		st.stepUsed += int64(ctx.LoopFuelSpent())
-		ctx.SetLoopFuel(jit.SegCallFuelBudgeted)
+		// Go replay resumes directly, without a dispatcher refresh.
+		ctx.SetLoopFuel(uint32(st.boundedLoopFuel(jit.SegCallFuelBudgeted)))
 		if st.stepBudget > 0 && st.stepUsed > st.stepBudget {
 			th := st.runningThread
 			if th != nil && th.ciDepth > 0 {

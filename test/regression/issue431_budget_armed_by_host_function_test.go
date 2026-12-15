@@ -225,9 +225,8 @@ end`, "", "", 2, false, true},
 // Compiled code consults the budget and the context at the first loop back
 // edge after the host function that changed either, as the interpreter does
 // at every back edge, and from then on once per batch of back edges
-// (issue431Batch), charging the batch to the budget only then. So the
-// iteration the loop stopped in is checked on both sides. Where a context
-// stops the loop, compiled code may be one iteration behind the interpreter.
+// (issue431Batch) or earlier if less budget remains. Cancellation with
+// one check per iteration must stop in the same iteration as the interpreter.
 // Where a budget stops it: not earlier than the interpreter, because back
 // edges that ran before a budget was armed must not be charged to it, and
 // less than a batch later.
@@ -275,6 +274,16 @@ func TestIssue431_HostFunctionArmsBudgetOrContextMidLoop(t *testing.T) {
 		// 0 for most of them.
 		changes int
 	}{
+		{"small_budget_before_reset", nil, func() each {
+			return func(st *wangshu.State, i float64) {
+				switch i {
+				case armAt:
+					st.SetStepBudget(2)
+				case armAt + 3:
+					st.SetStepBudget(10000)
+				}
+			}
+		}, "instruction budget exceeded", armAt, 2, 1},
 		{"budget", nil, func() each {
 			return at(armAt, func(st *wangshu.State) { st.SetStepBudget(budget) })
 		}, "instruction budget exceeded", armAt, budget, 1},
@@ -403,6 +412,9 @@ func TestIssue431_HostFunctionArmsBudgetOrContextMidLoop(t *testing.T) {
 			t.Fatalf("%s: compile: %v", k.name, err)
 		}
 		for _, c := range cases {
+			if c.name == "small_budget_before_reset" && !k.oneCheck {
+				continue
+			}
 			t.Run(k.name+"/"+c.name, func(t *testing.T) {
 				promoted := 0
 				consults := int64(0)
@@ -487,6 +499,9 @@ func TestIssue431_HostFunctionArmsBudgetOrContextMidLoop(t *testing.T) {
 				late := 1.0
 				if c.budgetFrom != 0 {
 					late = issue431Batch - 1
+				}
+				if k.oneCheck && (c.budgetFrom == 0 || c.name == "small_budget_before_reset") {
+					late = 0
 				}
 				if at < interp || at > interp+late {
 					t.Errorf("force-all: stopped in iteration %.0f, want %.0f to %.0f", at, interp, interp+late)

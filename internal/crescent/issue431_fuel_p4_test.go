@@ -46,7 +46,9 @@ func TestIssue431_IndependentFuelWindows(t *testing.T) {
 	if !outer.LoopFuelTick() || st.LoopPreempt(outer, 0, 0) != 0 || st.stepUsed != 1 {
 		t.Fatalf("first consult after reset: used=%d, want 1", st.stepUsed)
 	}
-	refresh(outer, 1, 2)
+	if outer.LoopFuel() != 2 {
+		t.Fatalf("replay countdown after first consult: got %d, want 2", outer.LoopFuel())
+	}
 	if outer.LoopFuelTick() {
 		t.Fatal("checked before the first excess step")
 	}

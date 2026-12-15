@@ -32,6 +32,17 @@ import (
 // only; one atomic add on the already-cross-tier concat slow path.
 var ConcatHelperHits atomic.Int64
 
+// boundedLoopFuel includes the first step over budget. Compare before
+// adding one so a MaxInt64 budget cannot overflow.
+func (st *State) boundedLoopFuel(window int64) int64 {
+	if st.stepBudget > 0 {
+		if left := max(st.stepBudget-st.stepUsed, 0); left < window {
+			return left + 1
+		}
+	}
+	return window
+}
+
 // rearmLoopFuel brings the loop fuel word in line with the step budget and the
 // context the State has now. Compiled Wasm code counts its back edges down
 // from that word and comes back to Go (Safepoint) only when it reaches zero.
@@ -67,7 +78,7 @@ func (st *State) rearmLoopFuel() {
 	gen := st.budgetGen.Load()
 	refill := int64(loopFuelUnlimited)
 	if st.stepBudget > 0 || st.ctx.Load() != nil {
-		refill = loopFuelQuantum
+		refill = st.boundedLoopFuel(loopFuelQuantum)
 	}
 	switch {
 	case gen != st.loopFuelGen:
@@ -515,8 +526,8 @@ func (st *State) Safepoint(base int32, pc int32) int32 {
 			spent = 0
 		}
 		st.stepUsed += spent
-		st.loopFuelRefill = loopFuelQuantum
-		st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(loopFuelQuantum)))
+		st.loopFuelRefill = st.boundedLoopFuel(loopFuelQuantum)
+		st.arena.SetWordAt(st.loopBudgetRef, uint64(st.loopFuelRefill))
 		if st.stepBudget > 0 && st.stepUsed > st.stepBudget {
 			return st.raiseGibbousAtPC(pc, errf("instruction budget exceeded"))
 		}
