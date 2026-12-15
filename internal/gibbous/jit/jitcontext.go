@@ -903,11 +903,13 @@ func (c *JITContext) BudgetMatches(gen uint32) bool { return c.budgetGen == gen 
 // BeginNativeFrame runs only after a new Lua frame has passed its host
 // entry check. A helper resume must preserve any pending loop check.
 func (c *JITContext) BeginNativeFrame() {
-	// With only a context, there is no budget settlement to move the
-	// baseline down to one. Refresh will clamp the new window to any
-	// remaining budget and apply changes made since the last entry.
-	if c.loopFuel == 1 && c.LoopFuelArmedBudgeted() {
+	if c.loopFuel != 1 {
+		return
+	}
+	if c.LoopFuelArmedBudgeted() {
 		c.SetLoopFuel(SegCallFuelBudgeted)
+	} else {
+		c.SetLoopFuel(SegCallFuelUnlimited)
 	}
 }
 

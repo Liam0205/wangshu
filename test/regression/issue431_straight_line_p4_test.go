@@ -28,20 +28,27 @@ end`), "straight")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"replace", "exhaust", "budget", "both"} {
+	for _, scenario := range []string{"replace", "exhaust", "budget", "both", "unlimited", "remove", "disable"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := wangshu.NewState(wangshu.Options{})
 			st.SetForceAllPromote(true)
-			if scenario != "budget" {
+			if scenario == "replace" || scenario == "exhaust" || scenario == "both" || scenario == "remove" {
 				st.SetContext(context.Background())
 			}
-			if scenario == "budget" || scenario == "both" {
+			if scenario == "budget" || scenario == "both" || scenario == "disable" {
 				st.SetStepBudget(1 << 20)
 			}
 			replace := false
 			st.Register("ARM", func(s *wangshu.State, _ []wangshu.Value) ([]wangshu.Value, error) {
 				if replace {
-					s.SetContext(context.Background())
+					switch scenario {
+					case "remove":
+						s.RemoveContext()
+					case "disable":
+						s.SetStepBudget(0)
+					default:
+						s.SetContext(context.Background())
+					}
 					replace = false
 				}
 				return nil, nil
@@ -63,7 +70,7 @@ end`), "straight")
 			if run(16) == 0 {
 				t.Fatal("no direct calls during warmup")
 			}
-			if scenario == "replace" {
+			if scenario == "replace" || scenario == "remove" || scenario == "disable" {
 				replace = true
 				run(1)
 				if replace {
