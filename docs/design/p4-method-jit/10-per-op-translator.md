@@ -91,7 +91,7 @@ P3 wasm `internal/gibbous/wasm/translate.go` 已经实现了「逐 op 翻译」�
 
 | 翻译器组件 | P3 wasm 实现 | P4 PJ10 设计 |
 |---|---|---|
-| **CFG 构造** | `cfg.go::buildCFG` — 扫一遍 leader,切 BB,linkSuccs | **完全复用方法论**;P4 单独实现,BB 划分规则与 P3 相同(JMP/FORLOOP/FORPREP/RETURN/EQ/LT/LE/TEST/TESTSET/TFORLOOP/LOADBOOL 切 BB),只有一处不同:P3 只让 C 不为 0 的 LOADBOOL 切 BB,P4 对每条 LOADBOOL 都切([#383](https://github.com/Liam0205/wangshu/issues/383))|
+| **CFG 构造** | `cfg.go::buildCFG` — 扫一遍 leader,切 BB,linkSuccs | **完全复用方法论**;P4 单独实现,BB 划分规则与 P3 相同(JMP/FORLOOP/FORPREP/RETURN/EQ/LT/LE/TEST/TESTSET/TFORLOOP/LOADBOOL 切 BB),不同的都在 LOADBOOL 上:P3 只让 C 不为 0 的 LOADBOOL 切 BB,P4 对每条 LOADBOOL 都切([#383](https://github.com/Liam0205/wangshu/issues/383));LOADBOOL 的落点(C 为 0 时是下一条指令,C 不为 0 时是再下一条)上是对同一个寄存器的 TEST / TESTSET 时,P4 的后继边直接连到这次测试会走的那一侧(`loadBoolContinuation`),恒假的一侧不算可达;P3 有同样作用的规则,放在测试所在的块上(`literalTestOutcome`,P3 的 [02 §3.3.6](../p3-wasm-tier/02-translation.md)),见 [P1 implementation-progress](../p1-interpreter/implementation-progress.md) #406 一节的「升层」|
 | **可达性 + 可约简性** | `reachableBlocks` + `analyzeRelooper.isReducible` | **复用算法**;P4 同样要求 reducible CFG(不可约简则 SupportsAllOpcodes 返 false 拒升)|
 | **结构化控制流** | `relooper.go` — 把 reducible CFG 还原成 if/loop/block 结构,wazero 接 wasm 结构化指令 | **不需要还原结构** — 原生码可以直接发 jmp/jcc(条件跳/无条件跳),无需 if/loop 结构化指令。直接按 BB 顺序 emit,BB 间用 label + jmp 链接,比 P3 简单 |
 | **逐 op emit** | `translate.go::translateOp` switch on `bytecode.Op` | **完全复用 switch 结构**;每个 case 调对应 emit 函数 |
@@ -192,7 +192,7 @@ arm64 端寄存器映射(承 PJ8):`X26 = vsBase`,`X27 = jitCtx`,`X0-X7` 调用�
 |---|---|---|
 | MOVE | R(A) := R(B) | `mov rax, [r14+B*8]; mov [r14+A*8], rax` |
 | LOADK | R(A) := K(Bx) | `mov rax, imm64; mov [r14+A*8], rax`(K 编译期烧 imm64;字符串常量同 P3 拒 — F7 把关)|
-| LOADBOOL | R(A) := bool(B);if C: pc++ | `mov rax, IMM_TRUE_OR_FALSE; mov [r14+A*8], rax;` C != 0 时多发一条 jmp 到 pc+2 的 BB 入口 |
+| LOADBOOL | R(A) := bool(B);if C: pc++ | `mov rax, IMM_TRUE_OR_FALSE; mov [r14+A*8], rax;` C != 0 时多发一条 jmp 到 pc+2 的 BB 入口;落点上是对 R(A) 的 TEST / TESTSET 时,jmp 直接到这次测试会走的那一侧,TESTSET 的赋值在这里做(`loadBoolContinuation`) |
 | LOADNIL | R(A..B) := nil | 循环 emit `mov [r14+i*8], NIL_BITS`(B-A+1 次) |
 | GETUPVAL | R(A) := U(B) | call host.GetUpval(B);RAX → `[r14+A*8]` |
 | SETUPVAL | U(B) := R(A) | `mov rdi, [r14+A*8]; call host.SetUpval(B, rdi)` |
@@ -479,7 +479,7 @@ CALL  RETURN
 - `GETGLOBAL` / `SETGLOBAL` 要求 IC slot Kind 为 `NodeHit`(注释里记录了从「无门直接接受」造成的 ~14% Transform CallInto 回归教训);
 - `NEWTABLE` B/C ≥ 256 拒(超出编译期烧立即数范围);
 - `CALL` B == 0 或 C == 0 拒(vararg 窗口 / to-top);
-- **CALL 密度门**:`totalOps / callCount ≥ 16`,否则拒(注释里记录 fib 解释器 11 ms vs native 18 ms 的实测起因——CALL 占比过高时,exit-reason 往返成本压过 inline 收益);
+- **CALL 密度门**:`totalOps / callCount ≥ 16`,否则拒(注释里记录 fib 解释器 11 ms vs native 18 ms 的实测起因——CALL 占比过高时,exit-reason 往返成本压过 inline 收益);`callCount` 只数可达的块里的 CALL,`totalOps` 另外数上 LOADBOOL 的边越过的测试和它不走的那一侧(`reachableBlocksByPlainEdges`),这样比较结果或者布尔字面量存进局部变量再测试的函数,大小与测试结果不知道时一样;函数有没有 RETURN / TAILCALL(没有就不编译)也在这个范围里找;
 - `returnCount == 0` 拒(全无 RETURN 出口的 Proto)。
 
 **Multi-return 分流**:`codeBufProto.MultiReturn` 为 true 时,每条 RETURN 都被 lower 成 `HelperReturn` exit-reason(由 Go dispatcher 完整跑弹帧 + 多值回填);single-return 走 xor-eax 快出口 + Go 端 `DoReturn`。

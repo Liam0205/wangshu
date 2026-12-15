@@ -336,19 +336,17 @@ func (fs *funcState) exp2Val(line int32, e *expDesc) {
 // goIfTrue: if e is true then continue, if false then jump (chain the jump into
 // e.fJmp). Works with 04 §5.6 short-circuit.
 //
-// Strictly aligned with 5.1 luaK_goiftrue: VK/VKNUM/VTRUE are constant-true so
-// don't jump; VFALSE always jumps (the short-circuit value is exactly false,
-// LOADBOOL materializes correctly); VNIL falls to the default jumpOnCond (TESTSET
-// preserves the original value — `nil and 2` must return nil, LOADBOOL would wrongly
-// produce false).
+// As luaK_goiftrue of 5.1.5: a constant that is true (VK/VKNUM/VTRUE) does not jump, and
+// everything else, the literals false and nil included, is put in a register and tested by
+// jumpOnCond. The TESTSET keeps the value (`nil and 2` is nil, `false and 2` is false), and
+// being a test it is where the jumps still pending from the operands before this one are
+// resolved to the value they stand for: a bare JMP here would carry them past it.
 func (fs *funcState) goIfTrue(line int32, e *expDesc) {
 	fs.dischargeVars(line, e)
 	var pc int
 	switch e.k {
 	case eK, eKNum, eTrue:
 		pc = NoJump
-	case eFalse:
-		pc = fs.jump(line)
 	case eJmp:
 		fs.invertJmp(e)
 		pc = e.info
@@ -363,18 +361,15 @@ func (fs *funcState) goIfTrue(line int32, e *expDesc) {
 // goIfFalse: if e is false then continue, if true then jump (chain the jump into
 // e.tJmp).
 //
-// Strictly aligned with 5.1 luaK_goiffalse: VNIL/VFALSE are constant-false so don't
-// jump; VTRUE always jumps (the short-circuit value is exactly true); VK/VKNUM fall
-// to the default jumpOnCond (TESTSET preserves the original value — `1 or 2` must
-// return 1 rather than true).
+// As luaK_goiffalse of 5.1.5: a constant that is false (VNIL/VFALSE) does not jump, and
+// everything else, the literal true and the other constants included, goes through jumpOnCond
+// (`1 or 2` is 1, `true or 2` is true), for the same reason as in goIfTrue.
 func (fs *funcState) goIfFalse(line int32, e *expDesc) {
 	fs.dischargeVars(line, e)
 	var pc int
 	switch e.k {
 	case eNil, eFalse:
 		pc = NoJump
-	case eTrue:
-		pc = fs.jump(line)
 	case eJmp:
 		pc = e.info
 	default:
