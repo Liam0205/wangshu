@@ -28,7 +28,7 @@ end`), "straight")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"replace", "exhaust", "budget", "both", "unlimited", "remove", "disable"} {
+	for _, scenario := range []string{"replace", "exhaust", "budget", "both", "unlimited", "remove", "disable", "before_entry"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := wangshu.NewState(wangshu.Options{})
 			st.SetForceAllPromote(true)
@@ -38,6 +38,13 @@ end`), "straight")
 			if scenario == "budget" || scenario == "both" || scenario == "disable" {
 				st.SetStepBudget(1 << 20)
 			}
+			changes := 0
+			st.Register("BEFORE", func(s *wangshu.State, _ []wangshu.Value) ([]wangshu.Value, error) {
+				changes++
+				s.SetContext(context.Background())
+				return nil, nil
+			})
+			invoke := call
 			replace := false
 			st.Register("ARM", func(s *wangshu.State, _ []wangshu.Value) ([]wangshu.Value, error) {
 				if replace {
@@ -60,7 +67,7 @@ end`), "straight")
 				t.Helper()
 				before := peroptranslator.SegToSegHitCount.Load()
 				for i := 0; i < n; i++ {
-					out, err := call.Run(st)
+					out, err := invoke.Run(st)
 					if err != nil || len(out) != 1 || out[0].Number() != 477 {
 						t.Fatalf("iteration %d: %v, %v", i, out, err)
 					}
@@ -70,7 +77,13 @@ end`), "straight")
 			if run(16) == 0 {
 				t.Fatal("no direct calls during warmup")
 			}
-			if scenario == "replace" || scenario == "remove" || scenario == "disable" {
+			if scenario == "before_entry" {
+				withChange, err := wangshu.Compile([]byte(`BEFORE(); local r = F(1) return r`), "before")
+				if err != nil {
+					t.Fatal(err)
+				}
+				invoke = withChange
+			} else if scenario == "replace" || scenario == "remove" || scenario == "disable" {
 				replace = true
 				run(1)
 				if replace {
@@ -79,7 +92,11 @@ end`), "straight")
 			} else {
 				run(jit.SegCallFuelBudgeted)
 			}
-			if hits := run(16); hits == 0 {
+			hits := run(16)
+			if scenario == "before_entry" && changes != 16 {
+				t.Fatalf("context changes: got %d, want 16", changes)
+			}
+			if hits == 0 {
 				t.Fatal("no direct calls after the host check")
 			}
 		})
