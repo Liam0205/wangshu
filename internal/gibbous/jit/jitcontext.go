@@ -902,7 +902,8 @@ func (c *JITContext) BudgetMatches(gen uint32) bool { return c.budgetGen == gen 
 
 // BeginNativeFrame runs only after a new Lua frame has passed its host
 // entry check. A helper resume must preserve any pending loop check.
-func (c *JITContext) BeginNativeFrame() {
+func (c *JITContext) BeginNativeFrame(checkedGen uint32) {
+	c.consultGen = checkedGen
 	if c.loopFuel != 1 {
 		return
 	}
