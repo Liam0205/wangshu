@@ -9,7 +9,7 @@
 // interpreter raised "instruction budget exceeded" in 40ms (fuzz seed
 // 3edb662d8f1525de tripped PR #101's CI hang detector on this).
 //
-// The fix mirrors issue #89's segCallFuel pattern on the back edge:
+// Segment dispatch and loop back edges share a countdown:
 // every FORLOOP condTrue / negative-sBx JMP decrements
 // jitCtx.loopFuel; at zero the segment exits via HelperLoopFuel and
 // host.LoopPreempt bills + refills + runs the standard preemption
@@ -167,14 +167,9 @@ func TestI102_UnbudgetedLoopCompletes(t *testing.T) {
 	}
 }
 
-// TestI102_DeoptStrandRepaired (PR #105 review): a seg2seg callee's
-// loop that drains loopFuel at segCallDepth>0 deopts (set flag + ret)
-// instead of exiting via HelperLoopFuel — LoopPreempt never runs and
-// the CALLER's jitCtx counter parks at 0. Without repair, the caller's
-// next inline back-edge wraps 0 -> 2^32 and runs unbilled — reopening
-// exactly the #102 window this PR closes. RefreshJitCtxAddrs repairs
-// the strand (armed && loopFuel==0 can only mean a deopt strand: a
-// legit drain always refills through LoopPreempt before resume).
+// TestI102_DeoptStrandRepaired checks that a seg2seg call that runs
+// out of loop fuel restores the caller's counters before host replay.
+// Otherwise the caller's next decrement could wrap from 0 to 2^32-1.
 //
 // Shape: inner's 10000-iteration loop exceeds the 4096 fuel quantum,
 // so every seg2seg dispatch of inner deopts at depth>0 (inner's body

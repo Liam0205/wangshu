@@ -90,3 +90,9 @@ func (st *State) wireP4() {
 	c.SetHostState(st)
 	st.bridge.SetP3Compiler(c)
 }
+
+// hostFnChangedFuelConfig is a no-op in this build: the loop fuel word it
+// adjusts is read by the Wasm tier's compiled code only (arena_p3.go).
+func (st *State) hostFnChangedFuelConfig() {}
+
+func (st *State) settleWasmLoopFuel() {}

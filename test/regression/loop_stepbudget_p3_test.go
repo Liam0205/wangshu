@@ -253,10 +253,8 @@ func TestP3LoopBudget_CancelHookAfterWarmRuns(t *testing.T) {
 // a budget afterwards is a configuration CHANGE the old aggregate
 // armed-boolean could not see. The partial drain accrued during the
 // ctx-only phase (up to 64 back-edges) must be discarded, NOT billed
-// to the brand-new budget: a follow-up call producing ~1 back-edge
-// under budget=10 must succeed (code-review increment-3 finding 1: it
-// raised "instruction budget exceeded" because the next Safepoint
-// billed the ctx-phase drain into the fresh budget).
+// to the brand-new budget. The measured call must not repeat the
+// warm-up's sum(12), which alone would exhaust a ten-step budget.
 func TestP3LoopBudget_CtxThenBudgetNoStaleBilling(t *testing.T) {
 	// Whether the stale billing trips a given budget depends on where in
 	// the 64-back-edge quantum window the warm phase happens to stop, so
@@ -266,6 +264,10 @@ func TestP3LoopBudget_CtxThenBudgetNoStaleBilling(t *testing.T) {
 	// phase in any 64-wide range bills a near-full window into the
 	// fresh budget and trips it.
 	src := `function sum(n)local s=0 local i=0 while i<=n do X=0*i i=i+1 end return s end return sum(12)%sum(N)`
+	probe, err := wangshu.Compile([]byte(`local r = sum(1) return r`), "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for warmN := 980; warmN < 980+64; warmN++ {
 		prog, err := wangshu.Compile([]byte(src), "cbst")
 		if err != nil {
@@ -283,11 +285,13 @@ func TestP3LoopBudget_CtxThenBudgetNoStaleBilling(t *testing.T) {
 		if st.PromotionCount() == 0 || st.SafepointCalls() == 0 {
 			t.Fatalf("harness broken: loop not promoted in-segment")
 		}
-		// Arm a tiny budget; the next call runs ~1 back-edge of its own.
 		st.SetStepBudget(10)
-		st.SetGlobal("N", wangshu.Number(1))
-		if _, err := prog.Run(st); err != nil {
-			t.Fatalf("warmN=%d: ~1 post-arming back-edge tripped budget=10 — ctx-phase drain billed to the new budget: %v", warmN, err)
+		entries := st.GibbousEntries()
+		if _, err := probe.Run(st); err != nil {
+			t.Fatalf("warmN=%d: sum(1) under a fresh ten-step budget: %v", warmN, err)
+		}
+		if st.GibbousEntries() == entries {
+			t.Fatalf("warmN=%d: sum(1) did not enter compiled code", warmN)
 		}
 	}
 }

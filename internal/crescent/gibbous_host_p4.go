@@ -79,47 +79,10 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 		ctx.SetUpvalInlineFields(0, 0, false)
 		ctx.SetValueStackEnd(0)
 	}
-	// Seg2seg dispatch fuel: with a step budget or cancel context armed,
-	// cap how long execution can stay in-segment between preemption
-	// points; otherwise refill to effectively-unlimited (see the
-	// segCallFuel field doc — the budget has no async producer, so an
-	// unmetered in-segment call tree would never observe it). Bill the
-	// dispatches spent since the last refill to the step budget first,
-	// so in-segment CALLs count like interpreter calls (each in-segment
-	// dispatch corresponds to one enterLuaFrame the interpreter would
-	// have billed via st.preempt()).
-	//
-	// genChanged: budget OWNERSHIP changed since the last refresh
-	// (st.budgetGen is bumped ONLY by SetStepBudget). Any partial fuel
-	// drain accrued under the previous budget configuration is
-	// discarded UNBILLED — an aggregate armed-boolean cannot see "ctx
-	// already armed, budget added later" (both are armed=true), which
-	// billed up to a full quantum of ctx-phase back-edges/dispatches to
-	// the brand-new budget (code-review increment-3). Ctx-only changes
-	// deliberately do NOT reach this flag: while a budget stays armed
-	// the drain still belongs to that same live budget, and resetting
-	// per ctx toggle handed out a fresh unbilled quantum each time
-	// (code-review increment-4); while no budget is armed, the armed
-	// branches below already resize the window from the live state.
+	// A budget reset discards old work, whereas replacing a context
+	// leaves the current budget and all its charges intact.
 	genChanged := ctx.SyncBudgetGen(st.budgetGen.Load())
 	armed := st.stepBudget > 0 || st.ctx.Load() != nil
-	if armed {
-		if !genChanged {
-			st.stepUsed += int64(ctx.SegCallFuelSpent())
-		}
-		ctx.SetSegCallFuel(jit.SegCallFuelBudgeted)
-	} else {
-		ctx.SetSegCallFuel(jit.SegCallFuelUnlimited)
-	}
-	// Loop back-edge fuel (issue #102): refill ONLY on a budget
-	// ownership change or an armed-state transition. This refresh runs
-	// after every dispatcher resume, and a loop whose body round-trips
-	// through an exit-reason helper each iteration (cold CALL,
-	// GETTABLE...) would have its back-edge drain erased every
-	// iteration by an unconditional refill — the guard would never fire
-	// and nothing else checks the budget on that path (host-closure
-	// CALLs never reach st.preempt()). Between changes,
-	// host.LoopPreempt is the only refiller — with one exception below.
 	if armed {
 		if genChanged {
 			// Budget ownership change: drop the previous window's
@@ -131,19 +94,10 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 			// while no budget armed): the pre-arming drain reports 0
 			// spent (Unlimited-mode rule), so nothing is billed here.
 			ctx.SetLoopFuel(jit.SegCallFuelBudgeted)
-		} else if ctx.LoopFuel() == 0 {
-			// Deopt stranding repair (PR #105 review): a seg2seg
-			// callee's loop that drains the fuel at segCallDepth>0
-			// deopts (set flag + ret) instead of exiting via
-			// HelperLoopFuel, so LoopPreempt never runs and the
-			// counter parks at 0 — where the segment's sub+jnz would
-			// wrap to 2^32 before the next billing point. A LEGIT
-			// drain always refills through LoopPreempt before the
-			// segment resumes, so observing 0 here means a strand.
-			// Refill WITHOUT billing: the deopt-redo re-runs those
-			// same iterations on the baseline, which bills them via
-			// st.preempt — billing the strand would double-charge.
-			ctx.SetLoopFuel(jit.SegCallFuelBudgeted)
+		} else if st.stepBudget > 0 {
+			// A replayed callee can use a different JITContext. Settle
+			// completed work without postponing the next loop check.
+			st.stepUsed += int64(ctx.TakeLoopFuelSpent())
 		}
 	} else if genChanged || ctx.LoopFuelArmedBudgeted() {
 		// Disarming transition (or a stale budgeted quantum from a
@@ -151,7 +105,43 @@ func (st *State) RefreshJitCtxAddrs(ctx *jit.JITContext, base int32) {
 		// unlimited (the partial drain has no budget to bill).
 		ctx.SetLoopFuel(jit.SegCallFuelUnlimited)
 	}
+	// A host function that returned since this context was last refreshed
+	// changed the step budget or the context (issue #431): the loop this
+	// segment may be in consults them at its next back edge, as the
+	// interpreter would, and not when the batch above runs out. What the
+	// batch has drained so far is billed here. Until that back edge has
+	// run, calls do not stay in the segment: a Lua function the loop calls
+	// first is entered on the host path, where st.preempt makes the check.
+	if ctx.SyncConsultGen(st.fuelConsultGen) {
+		st.stepUsed += int64(ctx.ConsultAtNextBackEdge())
+	}
+	// Do not grant more back edges than the remaining budget plus
+	// the first excess step. Calls and back edges debit the same window.
+	if n := uint32(st.boundedLoopFuel(int64(ctx.LoopFuel()))); n < ctx.LoopFuel() {
+		ctx.SetLoopFuel(n)
+	}
 }
+
+// SettleSegmentFuel runs after the segment has restored any speculative
+// counters and before a helper can run user code. LoopPreempt owns the
+// loop-exhaustion exit and settles the combined countdown there instead.
+func (st *State) SettleSegmentFuel(ctx *jit.JITContext, pc int32) int32 {
+	if st.stepBudget <= 0 || !ctx.BudgetMatches(st.budgetGen.Load()) {
+		return 0
+	}
+	spent := ctx.TakeLoopFuelSpent()
+	if spent == 0 {
+		return 0
+	}
+	st.stepUsed += int64(spent)
+	if st.stepUsed > st.stepBudget {
+		return st.raiseGibbousAtPC(pc, errf("instruction budget exceeded"))
+	}
+	return 0
+}
+
+// FuelConsultGen implements P4HostState.FuelConsultGen.
+func (st *State) FuelConsultGen() uint32 { return st.fuelConsultGen }
 
 // LoopPreempt implements the HelperLoopFuel dispatcher target (issue
 // #102): an in-segment loop back-edge (FORLOOP / negative-sBx JMP)
@@ -169,7 +159,8 @@ func (st *State) LoopPreempt(ctx *jit.JITContext, base, pc int32) int32 {
 	_ = base
 	if st.stepBudget > 0 || st.ctx.Load() != nil {
 		st.stepUsed += int64(ctx.LoopFuelSpent())
-		ctx.SetLoopFuel(jit.SegCallFuelBudgeted)
+		// Go replay resumes directly, without a dispatcher refresh.
+		ctx.SetLoopFuel(uint32(st.boundedLoopFuel(jit.SegCallFuelBudgeted)))
 		if st.stepBudget > 0 && st.stepUsed > st.stepBudget {
 			th := st.runningThread
 			if th != nil && th.ciDepth > 0 {
