@@ -376,8 +376,9 @@ func (st *State) SetHostTriggeredCollect(on bool) { st.core.SetHostTriggeredColl
 //
 // A host function may call it on its own State while a script runs: the
 // new budget counts the work from that call on. The loop that called the
-// host function consults it at its next back edge in every tier; a loop
-// compiled by P3/P4 then goes back to billing once per batch of fuel.
+// host function consults it at its next back edge in every tier. P3/P4
+// then resume batched loop checks, but may charge work earlier when
+// execution returns to the host.
 func (st *State) SetStepBudget(n int64) { st.core.SetStepBudget(n) }
 
 // MarkGlobalsBaseline snapshots the current _G as a baseline (issue #6, the
