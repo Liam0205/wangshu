@@ -184,7 +184,7 @@ func TestI86_DeepRecursionGCStress(t *testing.T) {
 // The step budget bills synchronously in st.preempt() at call/back-edge
 // points, ALL of which the in-segment dispatch bypasses, so fib(5510)
 // under SetStepBudget hung effectively forever while the interpreter
-// erred in 50ms. The segCallFuel guard makes the fast body fall back to
+// erred in 50ms. The shared fuel guard makes the fast body fall back to
 // the host path every SegCallFuelBudgeted dispatches when a budget or
 // cancel context is armed, restoring the billing points (and charging
 // the spent dispatches to the budget).

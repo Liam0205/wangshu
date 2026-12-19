@@ -32,6 +32,71 @@ import (
 // only; one atomic add on the already-cross-tier concat slow path.
 var ConcatHelperHits atomic.Int64
 
+// boundedLoopFuel includes the first step over budget. Compare before
+// adding one so a MaxInt64 budget cannot overflow.
+func (st *State) boundedLoopFuel(window int64) int64 {
+	if st.stepBudget > 0 {
+		if left := max(st.stepBudget-st.stepUsed, 0); left < window {
+			return left + 1
+		}
+	}
+	return window
+}
+
+// rearmLoopFuel brings the loop fuel word in line with the step budget and the
+// context the State has now. Compiled Wasm code counts its back edges down
+// from that word and comes back to Go (Safepoint) only when it reaches zero.
+// Safepoint refills loopFuelUnlimited (1<<30) while nothing is armed, and
+// SetStepBudget/SetCancelHook only touch Go-side fields: left alone, a loop
+// that got its fuel without a budget would run on for ~1e9 back edges before
+// a budget or a context armed later is ever consulted. P4 does the same for
+// its own fuel in RefreshJitCtxAddrs.
+//
+// It runs when Go enters compiled code (enterGibbous), and, in the Wasm
+// tier's build, after a host function that changed the budget or the context
+// (hostFnChangedFuelConfig).
+//
+// Two distinct change kinds (code-review increments 3+4):
+//   - budget OWNERSHIP changed (budgetGen, bumped only by
+//     SetStepBudget): the previous window's drain belongs to the
+//     previous budget configuration: discard it UNBILLED and start
+//     a fresh window. An aggregate armed-boolean cannot see "ctx
+//     already armed, budget added later" (both are armed=true),
+//     which billed up to a full quantum of ctx-phase back-edges to
+//     the brand-new budget.
+//   - ctx changed while NO budget is armed: only the window SIZE
+//     matters (quantum so cancellation is observed promptly,
+//     unlimited so the fast path returns); the discarded drain has
+//     no budget to bill.
+//
+// A ctx set/replace/remove while a budget stays armed must NOT
+// touch the window: the drain still belongs to that same live
+// budget, and resetting it handed out a fresh unbilled quantum per
+// toggle: repeated SetContext/RemoveContext extended budget=100 to
+// ~400 back-edges without a raise (code-review increment-4).
+func (st *State) rearmLoopFuel() {
+	gen := st.budgetGen.Load()
+	refill := int64(loopFuelUnlimited)
+	if st.stepBudget > 0 || st.ctx.Load() != nil {
+		refill = st.boundedLoopFuel(loopFuelQuantum)
+	}
+	switch {
+	case gen != st.loopFuelGen:
+		st.loopFuelGen = gen
+		st.loopFuelRefill = refill
+		st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(refill)))
+	case st.stepBudget <= 0 && refill != st.loopFuelRefill &&
+		(st.loopFuelRefill == loopFuelQuantum || st.loopFuelRefill == loopFuelUnlimited):
+		// No budget armed: only the window SIZE tracks the ctx state
+		// (quantum <-> unlimited). The zero-value initial state is left
+		// for Safepoint's first crossing to initialize: eagerly
+		// writing it here would erase the SafepointCalls probe signal
+		// tests rely on, for no behavioral gain.
+		st.loopFuelRefill = refill
+		st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(refill)))
+	}
+}
+
 // enterGibbous is the crescent -> gibbous tier-up entry (04 §2.2).
 //
 // Caller: doCall's gibbous branch (only th==mainTh, §5 thread-level tier rule).
@@ -55,52 +120,7 @@ func (st *State) enterGibbous(th *thread, code bridge.GibbousCode, funcIdx, narg
 	ci.SetGibbous(true) // bit50 callStatus_gibbous (04 §1.2): this frame takes the Wasm path
 	th.reMirrorTop()    // PW10 R2b-1: re-mirror the ci segment after a cold field (gibbous) change
 
-	// Re-arm the loop fuel word when the budget/ctx configuration
-	// changed since the last entry (mirror of P4's RefreshJitCtxAddrs
-	// loop-fuel handling). Safepoint refills loopFuelUnlimited (1<<30)
-	// while nothing is armed, and SetStepBudget/SetCancelHook only
-	// touch Go-side fields — so a State that ran promoted loops without
-	// a budget and THEN arms one would keep draining the stale
-	// unlimited refill for ~1e9 back-edges before the new budget is
-	// ever consulted.
-	//
-	// Two distinct change kinds (code-review increments 3+4):
-	//  - budget OWNERSHIP changed (budgetGen, bumped only by
-	//    SetStepBudget): the previous window's drain belongs to the
-	//    previous budget configuration — discard it UNBILLED and start
-	//    a fresh window. An aggregate armed-boolean cannot see "ctx
-	//    already armed, budget added later" (both are armed=true),
-	//    which billed up to a full quantum of ctx-phase back-edges to
-	//    the brand-new budget.
-	//  - ctx changed while NO budget is armed: only the window SIZE
-	//    matters (quantum so cancellation is observed promptly,
-	//    unlimited so the fast path returns); the discarded drain has
-	//    no budget to bill.
-	// A ctx set/replace/remove while a budget stays armed must NOT
-	// touch the window: the drain still belongs to that same live
-	// budget, and resetting it handed out a fresh unbilled quantum per
-	// toggle — repeated SetContext/RemoveContext extended budget=100 to
-	// ~400 back-edges without a raise (code-review increment-4).
-	gen := st.budgetGen.Load()
-	refill := int64(loopFuelUnlimited)
-	if st.stepBudget > 0 || st.ctx.Load() != nil {
-		refill = loopFuelQuantum
-	}
-	switch {
-	case gen != st.loopFuelGen:
-		st.loopFuelGen = gen
-		st.loopFuelRefill = refill
-		st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(refill)))
-	case st.stepBudget <= 0 && refill != st.loopFuelRefill &&
-		(st.loopFuelRefill == loopFuelQuantum || st.loopFuelRefill == loopFuelUnlimited):
-		// No budget armed: only the window SIZE tracks the ctx state
-		// (quantum ↔ unlimited). The zero-value initial state is left
-		// for Safepoint's first crossing to initialize — eagerly
-		// writing it here would erase the SafepointCalls probe signal
-		// tests rely on, for no behavioral gain.
-		st.loopFuelRefill = refill
-		st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(refill)))
-	}
+	st.rearmLoopFuel()
 
 	// base byte offset: R0's byte address in the shared linear memory =
 	//   (value-stack segment word offset stackBaseW + frame base slot) * 8
@@ -494,9 +514,11 @@ func (st *State) Safepoint(base int32, pc int32) int32 {
 	st.gc.MaybeCollect()
 	// Refill loop fuel + charge. When a budget/ctx is armed, use a small quantum
 	// (periodically returning here to check); otherwise use a large amount
-	// (steady-state, unnoticed). The current word value = refill - spent; the
-	// back-edge only crosses when the word <= 0, so spent is roughly the last
-	// refill. Charge precisely using "last refill - current value".
+	// (steady-state, unnoticed). The current word value = loopFuelRefill - spent.
+	// A back edge crosses when the word <= 0 or a collection is pending, and
+	// hostFnChangedFuelConfig lowers the word and loopFuelRefill together, so
+	// spent can be anything from 1 to a whole quantum: charge "loopFuelRefill -
+	// current value".
 	cur := int64(int32(st.arena.WordAt(st.loopBudgetRef)))
 	if st.stepBudget > 0 || st.ctx.Load() != nil {
 		spent := int64(st.loopFuelRefill) - cur
@@ -504,8 +526,8 @@ func (st *State) Safepoint(base int32, pc int32) int32 {
 			spent = 0
 		}
 		st.stepUsed += spent
-		st.loopFuelRefill = loopFuelQuantum
-		st.arena.SetWordAt(st.loopBudgetRef, uint64(uint32(loopFuelQuantum)))
+		st.loopFuelRefill = st.boundedLoopFuel(loopFuelQuantum)
+		st.arena.SetWordAt(st.loopBudgetRef, uint64(st.loopFuelRefill))
 		if st.stepBudget > 0 && st.stepUsed > st.stepBudget {
 			return st.raiseGibbousAtPC(pc, errf("instruction budget exceeded"))
 		}

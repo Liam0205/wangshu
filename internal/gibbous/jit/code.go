@@ -426,6 +426,11 @@ func (c *p4Code) Run(stack []uint64, base uint32) int32 {
 			raxSpec = archCallJITSpec(resumeAddr, jitCtxAddr, vsBaseAddr)
 		}
 
+		if c.specLoopFuelCode != 0 {
+			if st := c.host.SettleSegmentFuel(c.jitCtx, int32(c.retPC)-1); st != 0 {
+				return st
+			}
+		}
 		if raxSpec == c.specDeoptCode {
 			// **PJ4 IC ArrayHit deopt** path: call host.GetTable byte-equal P1
 			// (via IC + hash + __index metamethod chain; preludeOp/Arg/C already
